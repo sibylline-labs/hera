@@ -89,11 +89,13 @@ export function readOutboxFromSqliteDb(
 export function createSqlStorageAdapter(db: NodeSqliteDatabase): SqlStorage {
   return {
     exec(query: string, ...bindings: ReadonlyArray<unknown>) {
+      // `total_changes()` before and after, not `changes()`: a read leaves `changes()` at the last write's count.
+      const totalChanges = () => Number(db.prepare("SELECT total_changes() AS c").get()?.c ?? 0);
+      const before = totalChanges();
       const stmt = db.prepare(query);
       const rawRows = stmt.all(...bindings);
       const rows = rawRows.map((row) => ({ ...row }));
-      const changesRow = db.prepare("SELECT changes() AS c").get();
-      const rowsWritten = Number(changesRow?.c ?? 0);
+      const rowsWritten = totalChanges() - before;
       const columnNames = rows.length > 0 ? Object.keys(rows[0]!) : [];
       return {
         columnNames,

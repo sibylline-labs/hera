@@ -56,7 +56,8 @@ export function isAsyncFiberCause(cause: Cause.Cause<unknown>): boolean {
   return String(squashed).includes("asynchronous Effect")
 }
 
-export function executeSqlCursor(
+/** Runs one statement and drains its cursor; the counts are read after the drain, when workerd's are final. */
+export function readSqlCursor(
   sqlStorage: SqlStorage,
   sql: string,
   params?: ReadonlyArray<unknown>
@@ -71,22 +72,34 @@ export function executeSqlCursor(
   }
 }
 
+export function executeSqlCursor(
+  sqlStorage: SqlStorage,
+  sql: string,
+  params?: ReadonlyArray<unknown>
+): HeraSqlExecResult {
+  return readSqlCursor(sqlStorage, sql, params)
+}
+
+export function decodeSqlRows<Row = Record<string, unknown>>(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  rowSchema?: Schema.Top
+): ReadonlyArray<Row> {
+  if (rowSchema === undefined) {
+    return rows as unknown as ReadonlyArray<Row>
+  }
+  const decodeRow = HeraSchema.decodeUnknownSync(
+    rowSchema as unknown as Schema.Schema<Row>
+  )
+  return rows.map((row) => decodeRow(row))
+}
+
 export function querySqlCursor<Row = Record<string, unknown>>(
   sqlStorage: SqlStorage,
   sql: string,
   params?: ReadonlyArray<unknown>,
   rowSchema?: Schema.Top
 ): ReadonlyArray<Row> {
-  const cursor = sqlStorage.exec(sql, ...(params ?? []))
-  const rawRows = cursor.toArray() as ReadonlyArray<Record<string, unknown>>
-  const normalizedRows = rawRows.map((row) => ({ ...row }))
-  if (rowSchema === undefined) {
-    return normalizedRows as unknown as ReadonlyArray<Row>
-  }
-  const decodeRow = HeraSchema.decodeUnknownSync(
-    rowSchema as unknown as Schema.Schema<Row>
-  )
-  return normalizedRows.map((row) => decodeRow(row))
+  return decodeSqlRows<Row>(readSqlCursor(sqlStorage, sql, params).rows, rowSchema)
 }
 
 export function wrapSqlError(

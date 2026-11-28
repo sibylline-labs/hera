@@ -3,8 +3,8 @@ import * as Effect from "effect/Effect"
 import type * as Schema from "effect/Schema"
 import { HeraError } from "../../../core/errors/index.js"
 import { type OrgId } from "../../../core/schema/index.js"
+import type { HeraLogger } from "../../../core/logger/index.js"
 import {
-  type ExtractSyncYieldError,
   type HeraEnqueueOutbox,
   type HeraKeyedSqlClient,
   type HeraKeyedSyncTx,
@@ -12,92 +12,22 @@ import {
   HeraSqlError,
   type HeraSqlExecResult,
   type SyncEffect,
-  SyncEffectTypeId,
   SyncTxAsyncViolationError,
-  type SyncYieldable,
 } from "../types.js"
 import type { HeraStorageInitializer } from "../migrations/lazy-init.js"
 import type { AnyOutboxEventInput, HeraOrderedOutboxRecord } from "../outbox/types.js"
 import { captureTxContext } from "./carried-context.js"
+import { createSqlCostMeter, type HeraSqlCostMeter, type HeraSqlCostOptions } from "./sql-cost.js"
 import {
-  executeSqlCursor,
+  decodeSqlRows,
   isAsyncFiberCause,
-  querySqlCursor,
+  readSqlCursor,
   summarizeRedactedReason,
   wrapSqlError,
 } from "./storage-adapter.js"
+import { brandSyncEffect, SyncTx } from "./sync-effect.js"
 
-export function brandSyncEffect<A, E = never, R = never>(
-  effect: Effect.Effect<A, E, R>
-): SyncEffect<A, E, R> {
-  try {
-    Object.defineProperty(effect, SyncEffectTypeId, {
-      value: SyncEffectTypeId,
-      enumerable: false,
-      configurable: true,
-    })
-  } catch {
-    // Frozen Effect primitives still carry the compile-time SyncEffect brand.
-  }
-  return effect as SyncEffect<A, E, R>
-}
-
-/**
- * Combinators for constructing synchronous Effects inside `ctx.db.transactSync`
- * and `ctx.db.transactWithOutbox`.
- */
-export const SyncTx = {
-  succeed<A>(value: A): SyncEffect<A> {
-    return brandSyncEffect(Effect.succeed(value))
-  },
-
-  fail<E>(error: E): SyncEffect<never, E> {
-    return brandSyncEffect(Effect.fail(error))
-  },
-
-  die(defect: unknown): SyncEffect<never> {
-    return brandSyncEffect(Effect.die(defect))
-  },
-
-  sync<A>(evaluate: () => A): SyncEffect<A> {
-    return brandSyncEffect(Effect.sync(evaluate))
-  },
-
-  try<A, E = HeraSqlError>(options: {
-    readonly try: () => A
-    readonly catch: (error: unknown) => E
-  }): SyncEffect<A, E> {
-    return brandSyncEffect(Effect.try({ try: options.try, catch: options.catch }))
-  },
-
-  gen<Eff extends SyncYieldable<any, any>, AEff>(
-    body: () => Generator<Eff, AEff, never>
-  ): SyncEffect<AEff, ExtractSyncYieldError<Eff>> {
-    return brandSyncEffect(
-      Effect.gen(
-        body as unknown as () => Generator<
-          Effect.Effect<any, any, never>,
-          AEff,
-          never
-        >
-      )
-    )
-  },
-
-  map<A, B, E>(
-    self: SyncEffect<A, E>,
-    f: (value: A) => B
-  ): SyncEffect<B, E> {
-    return brandSyncEffect(Effect.map(self, f))
-  },
-
-  flatMap<A, B, E1, E2>(
-    self: SyncEffect<A, E1>,
-    f: (value: A) => SyncEffect<B, E2>
-  ): SyncEffect<B, E1 | E2> {
-    return brandSyncEffect(Effect.flatMap(self, f))
-  },
-} as const
+export { brandSyncEffect, SyncTx }
 
 class SyncTxRollbackSignal {
   readonly cause: Cause.Cause<unknown>
@@ -106,33 +36,47 @@ class SyncTxRollbackSignal {
   }
 }
 
+/** Meters the drained statement on `meter` (SQL text and counts only, never `params`). */
+const metered = (
+  meter: HeraSqlCostMeter | undefined,
+  op: "exec" | "query",
+  sql: string,
+  result: HeraSqlExecResult
+): SyncEffect<HeraSqlExecResult> =>
+  meter === undefined ? SyncTx.succeed(result) : brandSyncEffect(Effect.as(meter.statement(op, sql, result), result))
+
 export function execSqlSync(
   sqlStorage: SqlStorage,
   sql: string,
-  params?: ReadonlyArray<unknown>
+  params?: ReadonlyArray<unknown>,
+  meter?: HeraSqlCostMeter
 ): SyncEffect<HeraSqlExecResult, HeraSqlError> {
-  return SyncTx.try({
-    try: () => executeSqlCursor(sqlStorage, sql, params),
+  const read = SyncTx.try({
+    try: () => readSqlCursor(sqlStorage, sql, params),
     catch: wrapSqlError("exec", "SQL exec failed"),
   })
+  return SyncTx.flatMap(read, (result) => metered(meter, "exec", sql, result))
 }
 
 export function querySqlSync<Row = Record<string, unknown>>(
   sqlStorage: SqlStorage,
   sql: string,
   params?: ReadonlyArray<unknown>,
-  rowSchema?: Schema.Top
+  rowSchema?: Schema.Top,
+  meter?: HeraSqlCostMeter
 ): SyncEffect<ReadonlyArray<Row>, HeraSqlError> {
-  return SyncTx.try({
-    try: () => querySqlCursor<Row>(sqlStorage, sql, params, rowSchema),
-    catch: wrapSqlError(
-      rowSchema !== undefined ? "query.decode" : "query",
-      "SQL query failed",
-      rowSchema !== undefined
-        ? "SQL query row failed schema validation"
-        : undefined
-    ),
+  const read = SyncTx.try({
+    try: () => readSqlCursor(sqlStorage, sql, params),
+    catch: wrapSqlError("query", "SQL query failed"),
   })
+  return SyncTx.flatMap(read, (result) =>
+    SyncTx.flatMap(metered(meter, "query", sql, result), ({ rows }) =>
+      SyncTx.try({
+        try: () => decodeSqlRows<Row>(rows, rowSchema),
+        catch: wrapSqlError("query.decode", "SQL query failed", "SQL query row failed schema validation"),
+      })
+    )
+  )
 }
 
 function resolveSyncTxEffect<A, E>(
@@ -170,8 +114,12 @@ export function createHeraSqlClient(options: {
   readonly storageInit: HeraStorageInitializer
   /** True once `purgeStorage()` passed `beforePurge`: every statement is refused from then. */
   readonly isPurged?: (() => boolean) | undefined
+  /** With a logger, every statement and frame is metered and a hot one writes `hera.sql_hot_query`. */
+  readonly logger?: HeraLogger | undefined
+  readonly sqlCost?: HeraSqlCostOptions | undefined
 }): HeraKeyedSqlClient<string> {
   const { storageInit } = options
+  const meter = options.logger === undefined ? undefined : createSqlCostMeter(options.logger, options.sqlCost)
   const isPurged = options.isPurged ?? (() => false)
   const purgedError = (operation: string) => new HeraSqlError({ operation, reason: "Storage was purged; refusing the statement" })
   const unpurged = (operation: string): SyncEffect<void, HeraSqlError> =>
@@ -189,7 +137,7 @@ export function createHeraSqlClient(options: {
     exec: (sql, params) =>
       SyncTx.flatMap(
         SyncTx.flatMap(unpurged("exec"), () => ensureStorage("exec")),
-        () => execSqlSync(options.storage.sql, sql, params)
+        () => execSqlSync(options.storage.sql, sql, params, meter)
       ),
     query: ((
       sql: string,
@@ -197,12 +145,7 @@ export function createHeraSqlClient(options: {
       rowSchema?: Schema.Top
     ) =>
       SyncTx.flatMap(unpurged("query"), () =>
-        querySqlSync(
-          options.storage.sql,
-          sql,
-          params,
-          rowSchema
-        )
+        querySqlSync(options.storage.sql, sql, params, rowSchema, meter)
       )) as HeraKeyedSyncTx["query"],
     // One cast at the overload boundary: the ordered overload's record is the one carrying `seq`.
     enqueueOutbox: ((event: AnyOutboxEventInput) =>
@@ -227,6 +170,8 @@ export function createHeraSqlClient(options: {
       Effect.gen(function* () {
         const carried = yield* captureTxContext // the detached body sees only this
         let committedValue!: A
+        // Opened before the transaction and closed on both exits below, so the frame never strands.
+        const closeFrame = meter?.openFrame() ?? (() => Effect.void)
         try {
           options.storage.transactionSync(() => {
             // Read inside the transaction: no event between a caller's check and the write slips past.
@@ -241,6 +186,7 @@ export function createHeraSqlClient(options: {
             committedValue = exit.value
           })
         } catch (err) {
+          yield* closeFrame(operation)
           if (err instanceof SyncTxRollbackSignal) {
             if (isAsyncFiberCause(err.cause)) {
               return yield* new SyncTxAsyncViolationError({
@@ -269,6 +215,7 @@ export function createHeraSqlClient(options: {
           })
         }
 
+        yield* closeFrame(operation)
         if (armOutboxAlarmOnCommit) {
           options.onAfterOutboxCommit()
         }

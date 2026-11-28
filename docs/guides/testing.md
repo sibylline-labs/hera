@@ -179,6 +179,37 @@ describe("OrderTenantDO", () => {
 
 ---
 
+### SQL cost budgets (`HeraTest.sqlCost`)
+
+`HeraTest.sqlCost(options?)` (`makeTestSqlCost`) from `@sibylline-labs/hera/testing/durable-object` collects the
+SQL cost samples of an object's `this.db` (Durable Objects guide §11). Pass its `options` as the object's
+`sqlCost`; it returns `{ options, samples(), statements(), totals(), reset() }`. `statements()` has one
+sample per `exec` / `query`; `samples()` adds one `frame` sample per transaction; `totals()` sums statements
+only, so a transaction is not counted twice. `options.thresholds` is passed through.
+
+Under the in-memory harness, `rowsRead` is the number of rows a statement returned (`node:sqlite` exposes
+no scanned-row count) and `rowsWritten` is the rows it changed. On workerd `rowsRead` is the rows scanned,
+so an index-less scan shows up only there: pin read budgets in a workerd test.
+
+```ts
+import * as Effect from "effect/Effect";
+import { expect, it } from "vitest";
+import { Hera } from "@sibylline-labs/hera";
+import { HeraTest } from "@sibylline-labs/hera/testing/durable-object";
+
+class NotesDO extends Hera.TenantDurableObject.configure({
+  service: "notes",
+  migrations: [{ version: 1, name: "001_notes", sql: "CREATE TABLE notes (id TEXT PRIMARY KEY)" }],
+}) {}
+
+it("stays under its write budget", () => {
+  const cost = HeraTest.sqlCost();
+  const harness = HeraTest.tenantDoHarness(NotesDO, { sqlCost: cost.options });
+  Effect.runSync(harness.instance.db.exec("INSERT INTO notes (id) VALUES (?)", ["n1"]));
+  expect(cost.totals().rowsWritten).toBeLessThanOrEqual(1);
+});
+```
+
 ## 4. Faking the Authority Verifier (`HeraTest.authority`)
 
 `HeraTest.authority(spec?)` (`makeTestAuthority`) returns `{ layer, requests, grant, refuse }`. Pass `layer` as a verb's or a route's `authority.verifier`. `spec.verbs` maps an authority verb to `{ grant: { id } }` or `{ refuse: { slug, what? } }`; a verb with no rule is refused `authority-not-granted`, so the fake fails closed. With `spec.credential` set, any other credential is refused `authority-credential-rejected`. `requests` logs each `verify` call as `{ verb, params, command }`, never the credential. `grant(verb, grant?)` and `refuse(verb, slug, what?)` change a verb's answer mid-test.

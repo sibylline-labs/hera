@@ -5,6 +5,7 @@ import {
   triggerAlarm,
 } from "./do-harness.js";
 import { makeTestDurableObjectState } from "./do-state-harness.js";
+import { makeTestSqlCost } from "./sql-cost.js";
 import { makeTestLayer } from "./test-layer.js";
 
 /**
@@ -20,4 +21,6 @@ export const HeraTest = {
   tenantDoHarness: makeTestTenantDoHarness,
   makeTestTenantDoHarness,
   makeTestDurableObjectState,
+  sqlCost: makeTestSqlCost,
+  makeTestSqlCost,
 } as const;

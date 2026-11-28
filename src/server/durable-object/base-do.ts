@@ -124,7 +124,7 @@ export abstract class HeraDurableObjectBase<
         getActiveRequestId: () => this.activeRequestId, event }),
       onAfterOutboxCommit: syncAlarmSlot,
       storageInit: this.storageInit,
-      isPurged: () => this.purged,
+      isPurged: () => this.purged, logger: this.logger, sqlCost: options?.sqlCost,
     }) as HeraKeyedSqlClient<Key>
     const jobs = createJobScheduler({
       storage: this.ctx.storage,

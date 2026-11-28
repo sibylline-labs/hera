@@ -8,6 +8,7 @@ import {
 } from "../../core/errors/index.js"
 import { type HeraLogger, type LogSink } from "../../core/logger/index.js"
 import { type OrgId, type RequestId } from "../../core/schema/index.js"
+import type { HeraSqlCostOptions } from "./sql/sql-cost.js"
 import type {
   HeraOrderedOutboxEventInput,
   HeraOrderedOutboxRecord,
@@ -260,6 +261,8 @@ export interface HeraTenantDurableObjectOptions {
   readonly now?: (() => number) | undefined
   readonly logger?: HeraLogger | undefined
   readonly sink?: LogSink | undefined
+  /** Thresholds and an observer for `hera.sql_hot_query`, the per-statement and per-transaction cost line. */
+  readonly sqlCost?: HeraSqlCostOptions | undefined
   /**
    * `TenantDurableObject` only: name each object `org:<OrgId>:run:<runKey>` (`orgRunDoName`), one
    * object per run. The org still fills `orgId` and the tenant context; `runKey` is decoded from the

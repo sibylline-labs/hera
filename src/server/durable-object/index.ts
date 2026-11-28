@@ -25,6 +25,15 @@ export { type HeraOutboxQueueLimits, type QueueSendPlan } from "./outbox/send-ch
 export { SyncTx } from "./sql/sync-tx.js"
 export { hasSqlTable } from "./sql/storage-adapter.js"
 export { hasSqlTableTx } from "./sql/table-probe.js"
+export {
+  HERA_SQL_COST_DEFAULTS,
+  HERA_SQL_HOT_QUERY,
+  type HeraSqlCostOp,
+  type HeraSqlCostOptions,
+  type HeraSqlCostSample,
+  type HeraSqlCostThresholds,
+} from "./sql/sql-cost.js"
+export { normalizeSqlShape, SQL_SHAPE_MAX } from "./sql/sql-shape.js"
 export { type HeraDoorWithin, runDoor, runDoorSync } from "./door.js"
 export * from "./state-machine/index.js"
 export { HeraDurableObjectBase, type HeraDurableObjectIdentity } from "./base-do.js"

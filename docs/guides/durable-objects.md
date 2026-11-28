@@ -1,6 +1,6 @@
 # Multi-Tenant Durable Objects (`TenantDurableObject`, `SyncTx`)
 
-`@sibylline-labs/hera/durable-object` (`src/server/durable-object/`) provides the single-tenant Cloudflare Durable Object base class (`TenantDurableObject`), its non-tenant sibling (`KeyedDurableObject`, §6), named jobs on the alarm (`this.jobs`, §7), canonical tenant naming (`orgDoName`, `parseOrgDoName`, `getTenantStub`, and per run `orgRunDoName`, `parseOrgRunDoName`, `getTenantRunStub`), monotonic SQLite migrations under `blockConcurrencyWhile`, synchronous SQLite transactions (`this.db.transactSync` / `this.db.transactWithOutbox` over `SyncTx` effects), an atomic SQLite-backed transactional outbox with composite alarm scheduling, `HeraOutbox.queueSink`, a queue sink that sends in chunks and rejects oversize records, and `HeraStateMachine.define`, a declared state graph whose transitions are compare-and-set writes (§9).
+`@sibylline-labs/hera/durable-object` (`src/server/durable-object/`) provides the single-tenant Cloudflare Durable Object base class (`TenantDurableObject`), its non-tenant sibling (`KeyedDurableObject`, §6), named jobs on the alarm (`this.jobs`, §7), canonical tenant naming (`orgDoName`, `parseOrgDoName`, `getTenantStub`, and per run `orgRunDoName`, `parseOrgRunDoName`, `getTenantRunStub`), monotonic SQLite migrations under `blockConcurrencyWhile`, synchronous SQLite transactions (`this.db.transactSync` / `this.db.transactWithOutbox` over `SyncTx` effects), an atomic SQLite-backed transactional outbox with composite alarm scheduling, `HeraOutbox.queueSink`, a queue sink that sends in chunks and rejects oversize records, `HeraStateMachine.define`, a declared state graph whose transitions are compare-and-set writes (§9), and per-statement SQL cost metering with the `hera.sql_hot_query` warn line (§11).
 
 ---
 
@@ -620,3 +620,42 @@ the stub itself. Its type, `HeraFilledStub<T>`, makes every optional parameter a
 `X | undefined`, so a caller cannot leave the slot the meta would fall into: write
 `stub.rows(undefined)`, not `stub.rows()`. A door still reads each optional through
 `givenOptional`, for callers that do not use the wrapper.
+
+## 11. SQL Cost and `hera.sql_hot_query`
+
+Every statement `this.db` runs (`exec` and `query`, on the client or a transaction's `tx`) is metered on
+its cursor's `rowsRead` and `rowsWritten`, read after the cursor is drained. A `transactSync` /
+`transactWithOutbox` call totals its statements, nested transactions included, and is sampled once when
+it ends, committed or rolled back. A statement or transaction at or over either threshold writes one
+`warn` line, `hera.sql_hot_query`, whose fields are exactly:
+
+| Field | Value |
+|---|---|
+| `op` | `exec`, `query`, `transactSync` or `transactWithOutbox` |
+| `rows_read` / `rows_written` | the cursor's counts, or the transaction's totals |
+| `sql_shape` | `normalizeSqlShape(sql)`: every string, blob, double-quoted and numeric literal replaced by `?`, comments dropped, whitespace collapsed, cut to `SQL_SHAPE_MAX` (512) characters; a transaction carries its heaviest statement's shape |
+
+Bound parameters never reach the meter, and the line carries no SQL text other than the shape. Work under
+both thresholds writes nothing, so a healthy object adds no log volume. Hera's own bookkeeping SQL
+(migrations, outbox, jobs, the alarm slot) is not metered.
+
+The code defaults are `HERA_SQL_COST_DEFAULTS` (`rowsRead: 250`, `rowsWritten: 50`). The `sqlCost`
+option overrides them per field and can observe every sample. `thresholds` may be a getter, read on every
+sample, so it can follow a managed dial the object already holds; a getter that throws, or a field that is
+not a non-negative number, falls back to the default for that field.
+
+```ts
+import { Hera, type HeraSqlCostThresholds } from "@sibylline-labs/hera"
+
+declare const currentDials: () => HeraSqlCostThresholds
+
+export class LedgerDO extends Hera.TenantDurableObject.configure({
+  service: "ledger",
+  sqlCost: { thresholds: () => currentDials() },
+}) {}
+```
+
+`observe` receives a `HeraSqlCostSample` (`{ kind: "statement" | "frame", op, rowsRead, rowsWritten,
+sqlShape, hot }`) for every statement and transaction. `HeraTest.sqlCost()` (Testing guide §3) wraps it
+for budget assertions.
+
