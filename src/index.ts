@@ -19,7 +19,7 @@ import {
   router,
   tenantRoute,
 } from "./server/routes/index.js";
-import { queueConsumer } from "./server/queue/index.js";
+import { defineEventConsumer, defineEventProducer, queueConsumer, queueProducer } from "./server/queue/index.js";
 import { httpRpcClient, httpRpcMethod, rpcClient, rpcMethod } from "./server/rpc/index.js";
 import { worker } from "./server/worker/index.js";
 
@@ -46,6 +46,9 @@ export const Hera = {
   httpRpcMethod,
   httpRpcClient,
   queueConsumer,
+  queueProducer,
+  defineEventProducer,
+  defineEventConsumer,
   worker,
   TenantDurableObject,
   KeyedDurableObject,

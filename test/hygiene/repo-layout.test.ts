@@ -187,6 +187,7 @@ describe("SDK repository layout & documentation hygiene", () => {
       "docs/guides/agent.md",
       "docs/guides/flags.md",
       "docs/guides/telemetry.md",
+      "docs/guides/hal.md",
     ];
 
     for (const docRel of requiredDocs) {

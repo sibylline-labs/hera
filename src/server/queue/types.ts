@@ -4,6 +4,7 @@ import type * as Schema from "effect/Schema"
 import type { HeraCtx } from "../../core/context/index.js"
 import type { AnyHeraDefinedError, HeraError } from "../../core/errors/index.js"
 import type { HeraLogger } from "../../core/logger/index.js"
+import type { HeraEventConsumerFlow } from "./flow.js"
 
 /** The part of a Workers queue `Message` the consumer reads. */
 export type HeraQueueMessageInput = Pick<Message<unknown>, "id" | "timestamp" | "attempts" | "body">
@@ -66,6 +67,11 @@ export interface HeraQueueConsumerSpec<
   readonly service?: string | undefined
   /** Decodes each body. Omitted: bodies pass through as `unknown` and `invalid` is empty. */
   readonly schema?: S
+  /**
+   * The events this consumer takes (`defineEventConsumer`), read statically so the graph derives its
+   * `consumes` edges. Carried on the returned handler as `.flow`; it does not filter messages.
+   */
+  readonly flow?: HeraEventConsumerFlow | undefined
   /** Delay for a retryable failure that carries no `retryAfter`; defaults to 30. */
   readonly retryDelaySeconds?: number | undefined
   /** Defaults to `createHeraLogger({ service })`. */
@@ -79,8 +85,11 @@ export interface HeraQueueConsumerSpec<
 }
 
 /** The Worker `queue` handler: settles the batch exactly once and never rejects. */
-export type HeraQueueConsumer<Env> = (
+export type HeraQueueConsumer<Env> = ((
   batch: HeraQueueBatchInput,
   env: Env,
   ctx?: { readonly waitUntil: (promise: Promise<unknown>) => void }
-) => Promise<void>
+) => Promise<void>) & {
+  /** The consumer's declared flow, when its spec set one. */
+  readonly flow?: HeraEventConsumerFlow | undefined
+}

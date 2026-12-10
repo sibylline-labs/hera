@@ -86,6 +86,10 @@
       "types": "./src/core/openapi/index.ts",
       "default": "./src/core/openapi/index.ts"
     },
+    "./hal": {
+      "types": "./src/core/hal/index.ts",
+      "default": "./src/core/hal/index.ts"
+    },
     "./server": {
       "types": "./src/server/index.ts",
       "default": "./src/server/index.ts"
@@ -203,6 +207,7 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-durable": "1.4.0",
     "@earendil-works/pi-telemetry": "1.4.0",
+    "@sibylline-labs/pragma": "0.1.2",
     "@total-typescript/ts-reset": "0.6.1",
     "@types/node": "^22.13.0",
     "agents": "0.30.1",

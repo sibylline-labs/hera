@@ -110,6 +110,10 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
    - `scrubExceptionStack` (line 1 `Name: [REDACTED]`) and `logfire.exception.fingerprint`; a token without `baseUrl` is refused
    - Plain-stub Durable Object doors (`runDoor`, `propagatingStub`) trace raw-value calls under the caller's `traceparent` ([guide](guides/durable-objects.md#10-plain-stub-doors-rundoor-propagatingstub))
    - `Hera.worker` guards `fetch` / `queue` / `scheduled` and `ctx.waitUntil` so no raw exception text reaches the runtime.
+16. [**HAL Steering (`HeraHal`, `HeraCli.hal`, `@sibylline-labs/hera/hal`)**](guides/hal.md)
+   - One `_links` contract (`self`, `docs`, `next`, `auth`, `support`, namespaced `<ns>:<name>` rels) with typed action links (`tool` / `verb` + `args`, never shell text)
+   - `LinksMode` budgets (`full`, `next`, `none`) applied by the pure `shapeHalResponse` / `shapeHalLinks`; `_links` is omitted, never `{}`, when no link survives
+   - `HeraCli.hal.resolveAction` turns a `--json` response's `next` link into argv against a verb allowlist, refusing anything else
 
 ---
 
@@ -131,6 +135,7 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
 | `@sibylline-labs/hera/authority` | Core | `HeraAuthorityVerifier`, `HeraAuthorityRefusal`, `refuseAuthority`, `HeraAuthorityCtx` | Product-neutral authority port returning branded `HeraAuthorityCtx<V>` on grant |
 | `@sibylline-labs/hera/flags` | Core | `HeraFlags` (`ofrep`, `fromSource`, `contextKey`, `FALLBACK_EVENT`), `HeraFlagReader` | Per-org feature flags over Logfire OFREP with TTL cache, ETag revalidation, and fail-safe code fallbacks |
 | `@sibylline-labs/hera/telemetry` | Core | `HeraTelemetry` (`make`, `run`, `scoped`, `layer`), `scrubExceptionStack`, `exceptionFingerprint`, `resolveTraceContext` | Per-invocation Effect Tracer + Logger, 48/32 ring with tail promotion, OTLP/JSON export inside `waitUntil` |
+| `@sibylline-labs/hera/hal` | Core | `HeraHal` (`shapeResponse`, `shapeLinks`, `decodeLinks`, `parseLinksMode`), `shapeHalResponse`, `shapeHalLinks`, `HalLinks`, `HalActionLink`, `LinksMode` | HAL `_links` steering contract shaped to a `LinksMode` budget |
 | `@sibylline-labs/hera/server` | Server | `publicRoute`, `authedRoute`, `tenantRoute`, `router`, `prefixRouter`, `HeraWebhook`, `rpcMethod`, `rpcClient`, `queueConsumer`, `TenantDurableObject`, `KeyedDurableObject`, `SyncTx`, `HeraStateMachine` | Full Cloudflare Worker & Durable Object server barrel |
 | `@sibylline-labs/hera/routes` | Server | `publicRoute`, `authedRoute`, `tenantRoute`, `router`, `prefixRouter`, `matchRoutePath`, `matchPrefixRoute`, `resolveRequestId`, `HeraWebhook` | HTTP route builders, authority guard, body caps, routers, and HMAC/Stripe webhook verification |
 | `@sibylline-labs/hera/rpc` | Server | `rpcMethod`, `rpcClient`, `httpRpcMethod`, `httpRpcClient`, `HttpRpcRequest`, `HttpRpcReply`, `toHttpRpcRequest`, `fromHttpRpcRequest`, `toHttpRpcReply`, `fromHttpRpcReply`, `MAX_HTTP_RPC_BYTES`, `propagatingStub`, `HeraFilledStub`, `givenOptional`, `parseTraceparent`, `formatTraceparent` | Typed Worker-to-Worker RPC boundaries with `{ ok }` envelopes, opt-in retry, W3C trace propagation, and HTTP over RPC as structured-clone envelopes (no stream crosses the binding) |

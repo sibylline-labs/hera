@@ -72,14 +72,6 @@ export function readSqlCursor(
   }
 }
 
-export function executeSqlCursor(
-  sqlStorage: SqlStorage,
-  sql: string,
-  params?: ReadonlyArray<unknown>
-): HeraSqlExecResult {
-  return readSqlCursor(sqlStorage, sql, params)
-}
-
 export function decodeSqlRows<Row = Record<string, unknown>>(
   rows: ReadonlyArray<Record<string, unknown>>,
   rowSchema?: Schema.Top
@@ -91,15 +83,6 @@ export function decodeSqlRows<Row = Record<string, unknown>>(
     rowSchema as unknown as Schema.Schema<Row>
   )
   return rows.map((row) => decodeRow(row))
-}
-
-export function querySqlCursor<Row = Record<string, unknown>>(
-  sqlStorage: SqlStorage,
-  sql: string,
-  params?: ReadonlyArray<unknown>,
-  rowSchema?: Schema.Top
-): ReadonlyArray<Row> {
-  return decodeSqlRows<Row>(readSqlCursor(sqlStorage, sql, params).rows, rowSchema)
 }
 
 export function wrapSqlError(

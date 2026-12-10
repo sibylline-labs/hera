@@ -21,6 +21,7 @@ src/
 │   ├── telemetry/           # HeraTelemetry: per-invocation Effect Tracer + Logger, 48/32 ring, tail promotion, OTLP/JSON via waitUntil, scrubExceptionStack + fingerprint
 │   ├── object-store/        # HeraObjectStore: R2 over S3 (SigV4), etags, If-Match / If-None-Match, customMetadata
 │   ├── openapi/             # HeraOpenApi.document: OpenAPI 3.1.0 from Effect schemas (deterministic, one components pool)
+│   ├── hal/                 # HeraHal: HAL `_links` steering contract, LinksMode budgets (full/next/none), pure shapeHalResponse / shapeHalLinks
 │   └── http/                # HeraHttp whole-exchange timeout client, body-reader, retry-after, problem-response, graphql, oauth2/ (HeraOAuth2)
 ├── server/                  # Plane 2: Cloudflare Worker & Durable Object plane
 │   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool, HeraAgentEgress (AI Gateway allowlist + meter), HeraAgentModels
@@ -35,6 +36,7 @@ src/
 │   ├── runtime/             # HeraCli.verb (optional `authority` guard), HeraCli.program (runs a manifest), handler/hook, HeraCliCtx, bounded concurrency pool (forEachBounded)
 │   ├── process/             # Runner subprocess supervisor, process tree snapshot & SIGTERM->SIGKILL escalation
 │   ├── fs/                  # writeFileAtomic, AtomicPairWriter (atomic env-file set) & PID-aware DirLock
+│   ├── hal/                 # HeraCli.hal: --json `_links` shaping and typed next-action resolver (verb allowlist → argv, never shell text)
 │   ├── tui/                 # @sibylline-labs/hera/tui: lazy guided steps (prompt/select/confirm), imports only siblings
 │   └── hera-cli.ts          # HeraCli composite namespace
 └── testing/                 # Plane 4: Test harness plane (@sibylline-labs/hera/testing)

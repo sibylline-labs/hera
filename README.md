@@ -142,7 +142,7 @@ Full subpath exports, optional peers, and ambient type requirements live in the 
 - [Releasing & npm Publishing](docs/dev/RELEASING.md)
 
 ### Guides
-- **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md)
+- **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md) · [HAL Steering](docs/guides/hal.md)
 - **Workers & Agents:** [Worker Routes, Routers, Webhooks, RPC & Queues](docs/guides/workers-and-routes.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md)
 - **CLI & Testing:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md) · [Guided Step TUI](docs/guides/tui.md) · [Testing with `HeraTest`](docs/guides/testing.md)
 

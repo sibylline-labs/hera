@@ -84,6 +84,7 @@ src/
 │   │   ├── metadata.ts                       # key / customMetadata checks, x-amz-meta-* mapping, etag quoting
 │   │   └── errors.ts                         # upstream failures → precondition_failed / rate_limited / upstream_error
 │   ├── openapi/                              # HeraOpenApi
+│   ├── hal/                                  # HeraHal: HAL `_links` steering, LinksMode shaping
 │   │   ├── index.ts                          # HeraOpenApi namespace
 │   │   ├── types.ts                          # HeraOpenApiOperation, HeraOpenApiSpec, HeraOpenApiDocument
 │   │   ├── components.ts                     # Effect schema → OpenAPI JSON Schema; one components.schemas pool, conflicting names throw
@@ -216,6 +217,7 @@ src/
 │   │   ├── lock-helpers.ts                   # PID liveness, lock snapshots (inode + pid) & identity-checked removal
 │   │   ├── break-mutex.ts                    # `<lock>.break` mutex every lock removal runs under
 │   │   └── dir-lock.ts                       # DirLock stale-PID-aware directory lock
+│   ├── hal/                                  # HeraCli.hal: --json `_links` shaping, typed next-action resolver
 │   └── tui/                                  # @sibylline-labs/hera/tui: lazy, dependency-free, vendored into public eris
 │       ├── index.ts                          # HeraTui namespace & barrel
 │       ├── types.ts                          # TuiIo port, step types, TuiAnswers<Steps>

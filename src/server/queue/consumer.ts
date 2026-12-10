@@ -94,7 +94,11 @@ export function queueConsumer<
   const logger = spec.logger ?? createHeraLogger({ service })
   const defaultDelay = spec.retryDelaySeconds ?? DEFAULT_QUEUE_RETRY_DELAY_SECONDS
 
-  return async (input, env, ctx) => {
+  const consume = async (
+    input: HeraQueueBatchInput,
+    env: Env,
+    ctx?: { readonly waitUntil: (promise: Promise<unknown>) => void }
+  ): Promise<void> => {
     const telemetry = typeof spec.telemetry === "function" ? spec.telemetry(env) : spec.telemetry
     const invocation = beginHooked(
       telemetry === undefined || ctx === undefined ? undefined : { telemetry, waitUntil: (p) => ctx.waitUntil(p) },
@@ -158,4 +162,5 @@ export function queueConsumer<
     }
     invocation.end({ defect: exitIsDefect(exit) })
   }
+  return spec.flow === undefined ? consume : Object.assign(consume, { flow: spec.flow })
 }

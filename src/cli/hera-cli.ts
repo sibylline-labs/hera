@@ -38,6 +38,7 @@ import {
   hookPoint,
   operand,
 } from "./manifest/index.js";
+import { halActionArgv, halRespond, resolveHalAction } from "./hal/index.js";
 import type { HeraCliFlags, HeraCliOperands, HeraCliVerbSpec } from "./manifest/types.js";
 import type * as Schema from "effect/Schema";
 import {
@@ -120,4 +121,6 @@ export const HeraCli = {
   forEachBounded,
   resolveConcurrency,
   resolveDeadlineMs,
+  /** HAL steering for `--json` output: shape `_links`, resolve a typed `next` action to argv. */
+  hal: { respond: halRespond, resolveAction: resolveHalAction, argv: halActionArgv },
 } as const;
