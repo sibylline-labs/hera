@@ -116,6 +116,12 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
    - One `_links` contract (`self`, `docs`, `next`, `auth`, `support`, namespaced `<ns>:<name>` rels) with typed action links (`tool` / `verb` + `args`, never shell text)
    - `LinksMode` budgets (`full`, `next`, `none`) applied by the pure `shapeHalResponse` / `shapeHalLinks`; `_links` is omitted, never `{}`, when no link survives
    - `HeraCli.hal.resolveAction` turns a `--json` response's `next` link into argv against a verb allowlist, refusing anything else
+17. [**Ambient Agents (`HeraAmbient`, `@sibylline-labs/hera/ambient`)**](guides/ambient.md)
+   - `HeraAmbient.burstWindow` (`HeraBurstWindow`): event dedup, once-only claims, bursts that flush on quiet, window, cap or summon, and payloads deleted on settle or after the last lease
+   - `HeraAmbient.permit` (`HeraAmbientPermit`): per-scope posture (`shadow` by default, and always for a scope that is not `internal`), daily budgets, `mute`, proposals with one live claim, and floors that rise on bad feedback
+   - `HeraAmbient.params` (`defineAmbientParams`): closed 0 to 100 control settings with org defaults, scope overrides, an `untrusted` ceiling, `set` / `adjust` / `reset`, a sorted `formatPromptBlock`, and `paramsToolContracts` (`get_settings`, `set_setting`) for any agent host
+   - `nextFlushAt` and `nextExpiryAt` feed the object's own jobs; nothing here arms an alarm
+   - `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider`, `AmbientEscalator`: types for the pipeline, with trust and privacy left to the consumer
 
 ---
 
@@ -142,6 +148,7 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
 | `@sibylline-labs/hera/routes` | Server | `publicRoute`, `authedRoute`, `tenantRoute`, `router`, `prefixRouter`, `defineEntrypoint`, `matchRoutePath`, `matchPrefixRoute`, `resolveRequestId`, `HeraWebhook` | HTTP route builders, authority guard, body caps, routers, door descriptors, and HMAC/Stripe webhook verification |
 | `@sibylline-labs/hera/rpc` | Server | `rpcMethod`, `rpcClient`, `httpRpcMethod`, `httpRpcClient`, `HttpRpcRequest`, `HttpRpcReply`, `toHttpRpcRequest`, `fromHttpRpcRequest`, `toHttpRpcReply`, `fromHttpRpcReply`, `MAX_HTTP_RPC_BYTES`, `propagatingStub`, `HeraFilledStub`, `givenOptional`, `parseTraceparent`, `formatTraceparent` | Typed Worker-to-Worker RPC boundaries with `{ ok }` envelopes, opt-in retry, W3C trace propagation, and HTTP over RPC as structured-clone envelopes (no stream crosses the binding) |
 | `@sibylline-labs/hera/durable-object` (`./worker`) | Server | `TenantDurableObject`, `KeyedDurableObject`, `SyncTx`, `HeraJobScheduler`, `HeraOutbox`, `AlarmDriver`, `HeraStateMachine`, `runDoor`, `runDoorSync`, `hasSqlTable`, `hasSqlTableTx` | Multi-tenant and keyed SQLite DOs, lazy migrations, transactional outbox + ordered sequences, composite alarm jobs, state machines, and plain-stub doors |
+| `@sibylline-labs/hera/ambient` | Server | `HeraAmbient`, `HeraBurstWindow`, `HeraAmbientPermit`, `HeraAmbientParams`, `defineAmbientParams`, `paramsToolContracts`, `HeraAmbientConfigError`, `HeraAmbientParamError`, `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider`, `AmbientEscalator` | Durable Object burst coalescing and progressive-trust permit and closed control settings for ambient agents, plus pure pipeline types (no `cloudflare:workers` import, no optional peer) |
 | `@sibylline-labs/hera/agent` | Server | `Hera.agent`, `Hera.agentTool`, `HeraAgentModels`, `HeraAgentEgress`, `HeraAgentMeter` | Pi Durable agent host on `TenantDurableObject`, Schema-typed tools, and AI Gateway egress allowlist + meter |
 | `@sibylline-labs/hera/agent/telemetry` | Server | `HeraAgentTelemetry` (`make`), `scrubAttributes`, `redactSpan`, `isContentKey` | Scrubbed GenAI OTLP/JSON export for Pi agent runs on `HeraTelemetry` (no OpenTelemetry SDK) |
 | `@sibylline-labs/hera/cli` | CLI | `HeraCli`, `HeraCliCtx`, `HeraCliAuthority`, `ErisError`, `Runner`, `AtomicPairWriter`, `writeFileAtomic`, `DirLock`, `forEachBounded` | Standalone CLI host adapter for `bun build --compile` and Node/Bun CLIs |
@@ -164,7 +171,7 @@ A consumer typechecks Hera's `.ts` source under its own `tsconfig` (strict, `mod
 | Subpath | Ambient types it needs |
 |---|---|
 | `/core`, `/schema`, `/config`, `/context` (`/ctx`), `/errors` (`/error`), `/fn`, `/logger`, `/http`, `/object-store`, `/openapi`, `/authority`, `/flags`, `/telemetry`, `/routes`, `/rpc` | None (pure TypeScript) |
-| `.` (root barrel), `/server`, `/durable-object` (`/worker`), `/agent`, `/agent/telemetry` | `@cloudflare/workers-types` |
+| `.` (root barrel), `/server`, `/durable-object` (`/worker`), `/ambient`, `/agent`, `/agent/telemetry` | `@cloudflare/workers-types` |
 | `/cli`, `/cli/errors`, `/cli/fs`, `/cli/process`, `/cli/runtime` | Node types (`@types/node` or `bun-types`) |
 | `/cli/manifest` | None (imports only its own siblings) |
 | `/tui` | None (reaches the host only through `TuiIo`) |

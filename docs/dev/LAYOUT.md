@@ -117,6 +117,14 @@ src/
 │   │   ├── tool/                             # agent-tool (Hera.agentTool, branded HeraAgentTool), registration (the only Pi ToolRegistration builder)
 │   │   ├── host/                             # agent-host (Hera.agent), lifecycle-driver (LifecycleAlarmDriver, hera:composite)
 │   │   └── telemetry/                        # @sibylline-labs/hera/agent/telemetry (not in the root barrel): types, span, content-keys, scrub-span, genai-filter, otlp, pipeline, genai-map, carrier, pi-adapter, agent-telemetry
+│   ├── ambient/
+│   │   ├── index.ts                          # @sibylline-labs/hera/ambient: HeraAmbient, HeraBurstWindow, HeraAmbientPermit, HeraAmbientParams
+│   │   ├── contracts.ts                      # AmbientConsumer / Contextualiser / Decider / Escalator (types only)
+│   │   ├── options.ts                        # HeraAmbientConfigError & option checks
+│   │   ├── types.ts                          # HeraAmbientTx, HeraAmbientReader
+│   │   ├── burst-window/                     # define, schema (DDL), stage (dedup, claim, flushTime, buffer), drain (claimDue, settle, purge), types
+│   │   ├── params/                           # define, specs (checks, bounds, formatPromptBlock), store (SQL, resolution), tool-contracts, errors, types
+│   │   └── permit/                           # define, schema (DDL, post state machine), calibrate (pure), scopes (posture, feedback), posts (reserve, expire), proposals (claim, settle), types
 │   ├── durable-object/
 │   │   ├── index.ts
 │   │   ├── types.ts                          # HeraMigration, HeraOutboxRecord, HeraSyncTx, SyncEffect

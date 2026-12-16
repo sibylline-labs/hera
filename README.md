@@ -32,6 +32,10 @@ Build HTTP APIs, Worker-to-Worker RPC services (typed methods, or HTTP forwarded
 Host long-lived tool-calling agents on a `TenantDurableObject` (per-org or per-run) with Schema-validated tools, AI Gateway egress allowlisting and metering, scrubbed GenAI OTLP span export, and scripted model tests that never import the agent runtime.
 - **Start with:** [Agents](docs/guides/agent.md), [Agent Telemetry](docs/guides/agent-telemetry.md) *(uses optional peer dependencies — see [docs/README.md](docs/README.md#optional-peer-dependencies))*
 
+### Ambient agents that earn their autonomy
+Watch a chat, issue or alert stream without being asked: coalesce events into bursts with dedup and raw text that is purged once judged, and gate every unprompted post behind a per-scope posture (`shadow` → `propose` → `autonomous_safe`), daily budgets, once-only confirmed proposals and floors that rise on bad feedback. Tune its manner with closed 0 to 100 settings that are never free text.
+- **Start with:** [Ambient Agents](docs/guides/ambient.md)
+
 ### Fast standalone TypeScript CLIs (`bun build --compile`)
 Declare each command's flags, operands, and lazy handler once (`HeraCli.program` over `/cli/manifest`) to derive routing, strict argv parsing, `--help`, machine-readable help JSON, and bash/zsh completions without loading handlers or `effect`. Pair with supervised subprocesses (`Runner`), atomic file/env-pair writes, PID-aware directory locks, and guided interactive prompts (`/tui`).
 - **Start with:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md), [Guided Step TUI](docs/guides/tui.md)
@@ -143,7 +147,7 @@ Full subpath exports, optional peers, and ambient type requirements live in the 
 
 ### Guides
 - **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md) · [HAL Steering](docs/guides/hal.md)
-- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md)
+- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md) · [Ambient Agents](docs/guides/ambient.md)
 - **CLI & Testing:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md) · [Guided Step TUI](docs/guides/tui.md) · [Testing with `HeraTest`](docs/guides/testing.md)
 
 ---

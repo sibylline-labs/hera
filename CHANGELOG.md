@@ -7,6 +7,10 @@ the version is 0.x, a minor release may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `@sibylline-labs/hera/ambient`: `HeraAmbient.burstWindow` (event dedup, once-only claims, quiescence / window / cap coalescing, lease-and-purge payloads) and `HeraAmbient.permit` (per-scope `shadow` / `propose` / `autonomous_safe` posture with a trust override, daily budgets, once-only proposal claims, social backoff) over a Durable Object's SQLite, `HeraAmbient.params` (closed 0 to 100 control settings with org defaults, scope overrides, an untrusted ceiling, a sorted prompt block and `get_settings` / `set_setting` tool contracts), plus the `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider` and `AmbientEscalator` types ([guide](docs/guides/ambient.md)).
+
 ## [0.2.2] - 2026-11-26
 
 ### Added

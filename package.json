@@ -98,6 +98,10 @@
       "types": "./src/server/durable-object/index.ts",
       "default": "./src/server/durable-object/index.ts"
     },
+    "./ambient": {
+      "types": "./src/server/ambient/index.ts",
+      "default": "./src/server/ambient/index.ts"
+    },
     "./routes": {
       "types": "./src/server/routes/index.ts",
       "default": "./src/server/routes/index.ts"

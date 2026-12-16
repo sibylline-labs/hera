@@ -9,6 +9,7 @@ import * as ObjectStoreSubpath from "../src/core/object-store/index"
 import * as OpenApiSubpath from "../src/core/openapi/index"
 import * as CliBarrel from "../src/cli/index"
 import * as RootBarrel from "../src/index"
+import * as AmbientSubpath from "../src/server/ambient/index"
 import * as DurableObjectSubpath from "../src/server/durable-object/index"
 import {
   AtomicPairWriter,
@@ -107,6 +108,11 @@ describe("@sibylline-labs/hera entrypoint exports", () => {
     expect(typeof RootBarrel.HeraStateMachine.define).toBe("function")
     expect(DurableObjectSubpath.HeraStateMachine).toBe(RootBarrel.HeraStateMachine)
     expect(DurableObjectSubpath.HeraStateMachineError).toBe(RootBarrel.HeraStateMachineError)
+    expect(AmbientSubpath.HeraAmbient).toBe(RootBarrel.HeraAmbient)
+    expect(AmbientSubpath.HeraAmbient.burstWindow).toBe(AmbientSubpath.HeraBurstWindow.define)
+    expect(AmbientSubpath.HeraAmbient.permit).toBe(AmbientSubpath.HeraAmbientPermit.define)
+    expect(AmbientSubpath.HeraAmbient.params).toBe(AmbientSubpath.defineAmbientParams)
+    expect(AmbientSubpath.HeraAmbientParams.toolContracts).toBe(RootBarrel.paramsToolContracts)
 
     expect(HeraSchema).toBeDefined()
     expect(HeraConfig).toBeDefined()
