@@ -204,6 +204,21 @@ export const getUserRoute = Hera.authedRoute({
 });
 ```
 
+### Doors (`Hera.defineEntrypoint`, `door` on `Hera.router` / `Hera.prefixRouter`)
+
+Every external door states its auth in code. `Hera.defineEntrypoint({ door, exposure?, auth: [{ kind, gate?, verified_by?, because? }], principals, impact_floor?, calls? })` returns a frozen descriptor; pass it as `door` to `Hera.router(routes, { door })` or `Hera.prefixRouter(rows, { door })` (read back as `.door`), or, for a route built per request, export it as a module-level `const`. Values must be literals: `@sibylline-labs/pragma` reads `defineEntrypoint` calls statically into `srn:entrypoint:<service>/<door>` nodes and fails its auth gates on a door with no `auth` / `principals`, an unjustified `none`, or a `delegated` door with no `verified_by`. Omit `exposure` when wrangler derives it. A Durable Object's door is declared on its host Worker, not the class. Guide: `docs/guides/workers-and-routes.md#declaring-a-door-heradefineentrypoint`.
+
+```typescript
+import { Hera } from "@sibylline-labs/hera";
+
+export const webhookGithub = Hera.defineEntrypoint({
+  door: "webhook-github",
+  exposure: "webhook",
+  auth: [{ kind: "delegated", verified_by: "ingest-github" }],
+  principals: ["vendor"],
+});
+```
+
 ### Cloudflare Worker RPC (`Hera.rpcMethod`, `Hera.rpcClient`)
 
 `Hera.rpcMethod` spec: `{ name?, service?, input?, layer?, onDefect?, handler: (input, ctx) => Effect }` (no `output` schema; `ctx` is `{ method, service, requestId, heraCtx, tenant? }`). The wire result is `{ ok: true, value }` or `{ ok: false, status, code, error, message, requestId?, retryAfter?, issues?, fields? }`.
@@ -302,6 +317,10 @@ export class OrderTenantDO extends TenantDurableObject.configure({
 ### Cloudflare Queues consumer (`Hera.queueConsumer`)
 
 `Hera.queueConsumer({ name, service?, schema?, retryDelaySeconds?, logger?, handler: (batch, env) => Effect })` returns the Worker `queue` handler. Each body is decoded with `schema`; one that fails goes to `batch.invalid` (raw body + `{ path, code }` issues) beside `batch.messages`, so it never fails the batch. The handler's exit settles the batch once: success `ackAll()`; a `HeraError` with `fields.retryable === true` `retryAll({ delaySeconds: retryAfter ?? retryDelaySeconds ?? 30 })`; any other failure, a defect or an interrupt `retryAll()` plus an error log. Never call `ackAll`/`retryAll` or `Effect.runPromise` yourself in a queue handler. Guide: `docs/guides/workers-and-routes.md#3-queue-consumers-heraqueueconsumer`.
+
+### Queue event flows (`Hera.defineEventProducer`, `Hera.defineEventConsumer`, `Hera.queueProducer`)
+
+Declare what flows through a queue as literal descriptors pragma reads statically (no pragma comment): `Hera.defineEventProducer({ queue, emits })` (or `{ to, emits }`) and `Hera.defineEventConsumer({ queue, consumes, dead_letter_queue?, subjects?, role? })` (or `{ from, … }`). `Hera.queueProducer(flow).send(binding, kind, body)` is an `Effect` that only sends a declared kind (`bad_request` otherwise, before sending); pass the consumer flow as `Hera.queueConsumer({ name, flow, handler })`, carried on the handler as `.flow` (it does not filter). A Durable Object's `HeraOutbox.queueSink` takes no flow: declare its producer flow as a module-level `const` in the object's service.
 
 ---
 

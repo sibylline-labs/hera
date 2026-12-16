@@ -1,3 +1,4 @@
+import type { HeraDoor } from "./door.js"
 import { isUnderPrefix } from "./path-match.js"
 import { methodNotAllowedResponse, routeNotFoundResponse } from "./refusal.js"
 
@@ -34,6 +35,8 @@ export interface HeraPrefixForward<Row extends HeraPrefixRoute> {
 /** The prefix dispatcher returned by `Hera.prefixRouter`. */
 export interface HeraPrefixRouter<Row extends HeraPrefixRoute> {
   readonly routes: ReadonlyArray<Row>
+  /** The door this router serves, read statically by pragma; carried as metadata only. */
+  readonly door: HeraDoor | undefined
   /** Matches by path and method only; no I/O. */
   match(request: Request): HeraPrefixMatch<Row>
   /**
@@ -84,10 +87,11 @@ function validate(routes: ReadonlyArray<HeraPrefixRoute>): void {
  * Builds a gateway-shaped prefix dispatcher. Matching is longest-prefix on a segment
  * boundary; the access level comes from the row's own `access` keys (`Object.hasOwn`, so a
  * method named like an `Object.prototype` member never reads an inherited value). A prefix that
- * ends in `/` or is listed twice throws at construction.
+ * ends in `/` or is listed twice throws at construction. `door` is carried as metadata only.
  */
 export function prefixRouter<const Row extends HeraPrefixRoute>(
-  routes: ReadonlyArray<Row>
+  routes: ReadonlyArray<Row>,
+  options?: { readonly door?: HeraDoor | undefined }
 ): HeraPrefixRouter<Row> {
   validate(routes)
 
@@ -118,5 +122,5 @@ export function prefixRouter<const Row extends HeraPrefixRoute>(
     }
   }
 
-  return { routes, match, handle }
+  return { routes, door: options?.door, match, handle }
 }

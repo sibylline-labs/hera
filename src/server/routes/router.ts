@@ -1,3 +1,4 @@
+import type { HeraDoor } from "./door.js"
 import { extractPathParams } from "./headers.js"
 import { joinRoutePath, matchRoutePath } from "./path-match.js"
 import { methodNotAllowedResponse, routeNotFoundResponse } from "./refusal.js"
@@ -15,6 +16,8 @@ export interface HeraRouterOptions {
   readonly methodNotAllowed?:
     | ((request: Request, allow: ReadonlyArray<string>) => Response | Promise<Response>)
     | undefined
+  /** The door this router serves, read statically by pragma; carried as metadata only. */
+  readonly door?: HeraDoor | undefined
 }
 
 /**
@@ -25,6 +28,7 @@ export interface HeraRouterOptions {
 export interface HeraRouter<R = never> {
   (request: Request, options?: HeraRouteInvokeOptions<R>): Promise<Response>
   readonly routes: ReadonlyArray<HeraRoute<unknown, R>>
+  readonly door: HeraDoor | undefined
 }
 
 interface CompiledRoute<R> {
@@ -97,5 +101,5 @@ export function router<R = never>(
       : methodNotAllowedResponse(request, allow, requestId)
   }
 
-  return Object.assign(dispatch, { routes })
+  return Object.assign(dispatch, { routes, door: options?.door })
 }

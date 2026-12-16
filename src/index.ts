@@ -14,6 +14,7 @@ import {
 } from "./server/durable-object/index.js";
 import {
   authedRoute,
+  defineEntrypoint,
   prefixRouter,
   publicRoute,
   router,
@@ -49,6 +50,7 @@ export const Hera = {
   queueProducer,
   defineEventProducer,
   defineEventConsumer,
+  defineEntrypoint,
   worker,
   TenantDurableObject,
   KeyedDurableObject,

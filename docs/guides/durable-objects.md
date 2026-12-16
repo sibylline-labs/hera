@@ -291,6 +291,7 @@ export class OrgDO extends Hera.TenantDurableObject.configure<Env>({
 - **The default sink.** A `TenantDurableObject` with no `deliverOutboxBatch` uses the same sink against `env.EVENTS`. It sends Hera's record body, `{ id, orgId, type, payload, requestId, createdAt }`.
 - **Org on every line.** A `TenantDurableObject`'s `this.logger` is bound to `this.orgId`, so every line it writes (alarm and outbox failures such as `hera.alarm.arm_failed`, `hera.alarm.rearm_failed` and `hera.outbox.flush_failed` included) carries it in `org_id`, even off a request. A `KeyedDurableObject` binds none.
 - **Sink context.** Every sink receives `(records, { env, orgId, logger })`, so a sink you write yourself can reach the object's `env` and logger.
+- **Declaring the flow.** `queueSink` takes no flow of its own. To put the object's events on the graph, declare a producer flow with `Hera.defineEventProducer({ queue, emits })` as a module-level `const` in a file the service owns (the object's module is fine): `@sibylline-labs/pragma` reads it statically by callee name, wherever it sits. The consuming Worker passes its `Hera.defineEventConsumer` flow to `Hera.queueConsumer({ flow })` ([guide](workers-and-routes.md#declared-event-flows-heradefineeventproducer-heradefineeventconsumer-heraqueueproducer)).
 
 ---
 
@@ -576,6 +577,8 @@ The declared graph stays readable on the machine (`table`, `pk`, `column`, `stat
 `terminal`, `transitions`, all frozen), and the `define({ … })` literal is what static tooling reads.
 
 ## 10. Plain-Stub Doors (`runDoor`, `propagatingStub`)
+
+These doors are RPC methods behind a binding, reached only through the host Worker. They are not the external doors `Hera.defineEntrypoint` describes. A Durable Object is reached from outside only through the Worker that holds its namespace binding, so declare the external door there: `door` on that Worker's `Hera.router` / `Hera.prefixRouter`, or a module-level `Hera.defineEntrypoint` const in the Worker's module ([guide](workers-and-routes.md#declaring-a-door-heradefineentrypoint)). The object class itself declares none.
 
 A door is a public method a Worker calls through a plain Workers RPC stub that answers a raw value,
 not a `HeraRpcResult` envelope (`Hera.rpcMethod` covers the envelope case). `this.runDoor(name,

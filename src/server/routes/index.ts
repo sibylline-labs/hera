@@ -43,6 +43,15 @@ export {
 } from "./prefix-router.js"
 export { matchRoutePath } from "./path-match.js"
 export {
+  defineEntrypoint,
+  type HeraDoor,
+  type HeraDoorAuth,
+  type HeraDoorAuthKind,
+  type HeraDoorExposure,
+  type HeraDoorImpactFloor,
+  type HeraDoorPrincipal,
+} from "./door.js"
+export {
   HeraWebhook,
   type HeraWebhookAlgo,
   type HeraWebhookEncoding,

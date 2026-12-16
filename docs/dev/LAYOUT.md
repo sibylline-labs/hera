@@ -145,10 +145,18 @@ src/
 │   │   │   ├── storage-adapter.ts            # Cloudflare SqlStorage cursor normalizer
 │   │   │   └── sync-tx.ts                    # SyncTx synchronous transaction token & async-yield guard
 │   │   └── tenant-do.ts                      # TenantDurableObject (OrgId key, tenant ctx)
+│   ├── queue/
+│   │   ├── index.ts
+│   │   ├── consumer.ts                       # queueConsumer(): decode, HeraCtx + span, settle once, `.flow` on the handler
+│   │   ├── flow.ts                           # defineEventProducer / defineEventConsumer descriptors, queueProducer typed send
+│   │   └── ...                               # decode, settle, trace-envelope, types
 │   ├── routes/
 │   │   ├── index.ts
 │   │   ├── types.ts                          # HeraPublicRouteSpec, HeraAuthedRouteSpec, HeraRoute
 │   │   ├── headers.ts                        # Method check, path param extraction, scope & tenant auth validation
+│   │   ├── router.ts                         # router(): method + path dispatch, 404/405 problem+json, optional `door`
+│   │   ├── prefix-router.ts                  # prefixRouter(): longest-prefix gateway rows, per-method access, optional `door`
+│   │   ├── door.ts                           # defineEntrypoint(): frozen door descriptor pragma reads statically (HeraDoor)
 │   │   ├── path-match.ts                     # matchRoutePath (`:param` and `{param}` segments), joinRoutePath, isUnderPrefix
 │   │   ├── body.ts                           # Request params/query/headers/JSON body decoding
 │   │   ├── response.ts                       # Exit-to-Response boundary converter & 503 defect handler

@@ -1,6 +1,6 @@
-# Worker Routes, Routers, Webhooks, Auth Progression, Typed RPC & Queue Consumers (`Hera.publicRoute`, `Hera.authedRoute`, `Hera.router`, `HeraWebhook`, `Hera.rpcClient`, `Hera.httpRpcMethod`, `Hera.queueConsumer`)
+# Worker Routes, Routers, Doors, Webhooks, Auth Progression, Typed RPC & Queue Event Flows (`Hera.publicRoute`, `Hera.authedRoute`, `Hera.router`, `Hera.defineEntrypoint`, `HeraWebhook`, `Hera.rpcClient`, `Hera.httpRpcMethod`, `Hera.queueConsumer`, `Hera.queueProducer`)
 
-`@sibylline-labs/hera/server` (`@sibylline-labs/hera/routes` and `@sibylline-labs/hera/rpc`) provides HTTP route boundaries, compile-time auth capability gates, Worker-to-Worker RPC adapters and Cloudflare Queues consumers (`Hera.queueConsumer`, [section 3](#3-queue-consumers-heraqueueconsumer)) with automatic request validation, ambient request and tenant context, and RFC 7807 `application/problem+json` error responses (see [ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
+`@sibylline-labs/hera/server` (`@sibylline-labs/hera/routes` and `@sibylline-labs/hera/rpc`) provides HTTP route boundaries, compile-time auth capability gates, Worker-to-Worker RPC adapters and door descriptors (`Hera.defineEntrypoint`, [below](#declaring-a-door-heradefineentrypoint)), Cloudflare Queues consumers and declared event flows (`Hera.queueConsumer`, `Hera.queueProducer`, [section 3](#3-queue-consumers-heraqueueconsumer)) with automatic request validation, ambient request and tenant context, and RFC 7807 `application/problem+json` error responses (see [ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
 
 ---
 
@@ -177,7 +177,7 @@ export const DeviceCodeRoute = Hera.publicRoute({
 
 ### Routing a Route Table (`Hera.router`)
 
-`Hera.router(routes, { prefix?, notFound?, methodNotAllowed? })` turns a table of `HeraRoute`s into one `(request, opts?) => Promise<Response>`. It matches each route's `method` and `path` (literal segments and `:param` or OpenAPI-form `{param}` segments, same segment count), calls the first match in table order with `opts` plus the extracted `params`, and answers:
+`Hera.router(routes, { prefix?, notFound?, methodNotAllowed?, door? })` turns a table of `HeraRoute`s into one `(request, opts?) => Promise<Response>`. It matches each route's `method` and `path` (literal segments and `:param` or OpenAPI-form `{param}` segments, same segment count), calls the first match in table order with `opts` plus the extracted `params`, and answers:
 
 - an unmatched path with `404 route_not_found` as `application/problem+json`;
 - a matched path whose routes take other methods with `405 method_not_allowed` and an `Allow` header listing them in table order.
@@ -255,6 +255,61 @@ declare const verifyAndForward: (
 export const fetchGateway = (request: Request): Promise<Response> =>
   gateway.handle(request, ({ route, access }) => verifyAndForward(request, route.binding, access));
 ```
+
+### Declaring a Door (`Hera.defineEntrypoint`)
+
+A door is one way into a Worker from outside: a public API, a vendor webhook, an OAuth callback, a service binding. `Hera.defineEntrypoint({ door, exposure?, auth, principals, impact_floor?, calls? })` states, next to the code that serves it, how the door checks its caller and who may call it. It returns a frozen copy of the descriptor, with its literal types kept.
+
+| Field | Values |
+|---|---|
+| `door` | the door's name, `/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/` |
+| `exposure` | `"public"`, `"webhook"` or `"binding"`; omit it when the Worker's wrangler config already derives it |
+| `auth` | one or more `{ kind, gate?, verified_by?, because? }`; `kind` is `bearer`, `session-cookie`, `webhook-hmac`, `oauth-callback`, `delegated` or `none` |
+| `principals` | `anonymous`, `user`, `admin`, `service`, `vendor`, `operator` |
+| `impact_floor` | `"U0"` to `"U3"` |
+| `calls` | the services or SRNs the door hands requests to |
+
+Attach the descriptor where the door is served: `door` on `Hera.router`'s options, or `Hera.prefixRouter(rows, { door })`. Both routers carry it back as `.door` (`undefined` when none was given) and change nothing else about dispatch. A door served by a per-request closure, such as a `fetch` handler that builds its routes inside the request, has no options object to hang it on, so declare it as a module-level `const` instead:
+
+```ts
+import * as Effect from "effect/Effect";
+import { Hera } from "@sibylline-labs/hera";
+
+const HealthRoute = Hera.publicRoute({
+  method: "GET",
+  path: "/healthz",
+  service: "billing",
+  handler: () => Effect.succeed({ ok: true }),
+});
+
+export const api = Hera.router([HealthRoute], {
+  prefix: "/v1",
+  door: Hera.defineEntrypoint({
+    door: "api",
+    auth: [{ kind: "bearer", gate: "srn:contract:billing/object/token" }],
+    principals: ["user", "admin"],
+  }),
+});
+
+export const edge = Hera.prefixRouter([{ prefix: "/v1/billing", binding: "BILLING", access: { GET: "read" } }], {
+  door: Hera.defineEntrypoint({
+    door: "edge",
+    auth: [{ kind: "session-cookie" }],
+    principals: ["user"],
+    calls: ["srn:service:billing"],
+  }),
+});
+
+// The webhook route is built per request, so its door is a module-level const.
+export const webhookGithub = Hera.defineEntrypoint({
+  door: "webhook-github",
+  exposure: "webhook",
+  auth: [{ kind: "webhook-hmac" }],
+  principals: ["vendor"],
+});
+```
+
+`@sibylline-labs/pragma` reads these calls statically, by the callee name `defineEntrypoint`, so the descriptor needs no pragma comment. Each one becomes an `srn:entrypoint:<service>/<door>` node in the graph, where `<service>` is the service whose discover paths own the file, and pragma runs its auth gates over it: a door must state `auth` and `principals`, a `none` door needs a `because` and must admit `anonymous`, a `delegated` door names a `verified_by` service that terminates auth concretely, and a Worker its wrangler config exposes publicly must declare at least one door. Pragma never evaluates code, so every value must be a string literal, an array or a nested object literal; a spread, a variable or a computed value is reported unreadable.
 
 ### Verifying Signed Webhooks (`HeraWebhook.verifyHmac`)
 
@@ -494,3 +549,39 @@ export default {
 - **Without `schema`,** bodies pass through as `unknown` and `batch.invalid` is always empty.
 - **One consumer per queue shape.** A Worker bound to several queues dispatches on `batch.queue` and calls the matching consumer.
 - **Producer links.** A body sent by `HeraOutbox.queueSink({ trace: true })` arrives as `{ __heraTrace: { v: 1, traceparent?, requestId? }, payload }`. The consumer unwraps it before decode (the schema sees `payload`), sets `traceparent` and `requestId` on the message, and opens its batch span (`kind: "consumer"`) with one `SpanLink` per message whose `traceparent` is valid, so the batch links back to every producer trace. When every traced message carries the same `requestId`, the batch's `HeraCtx` uses it instead of minting one. A body without a well-formed envelope passes through unchanged.
+
+### Declared Event Flows (`Hera.defineEventProducer`, `Hera.defineEventConsumer`, `Hera.queueProducer`)
+
+A flow states, once in code, which event kinds a producer sends and which a consumer handles, so the graph draws `emits` and `consumes` edges with no pragma comment. `@sibylline-labs/pragma` reads `defineEventProducer` / `defineEventConsumer` calls statically, so the same literal-only rule as door descriptors applies.
+
+- `Hera.defineEventProducer({ queue, emits })` (or `{ to, emits }` for a service such as a bus) declares a producer. The result is frozen.
+- `Hera.defineEventConsumer({ queue, consumes, dead_letter_queue?, subjects?, role? })` (or `{ from, consumes, … }`) declares a consumer. `role` is `"handle"`, `"archive"` or `"relay"`.
+- `Hera.queueProducer(flow)` builds a typed producer: `send(binding, kind, body, options?)` is an `Effect` that sends only the kinds `flow.emits` lists. Any other kind does not type-check; one that reaches run time anyway fails with `bad_request` before anything is sent. A failed send fails with `internal_error`, with the binding's error as its cause.
+- `Hera.queueConsumer({ name, flow, handler })` carries the consumer flow on the returned handler as `.flow`. It does not filter messages: a kind outside `consumes` still reaches the handler.
+
+```ts
+import * as Effect from "effect/Effect";
+import { Hera, type HeraQueueSendBinding } from "@sibylline-labs/hera";
+
+export const jobsOut = Hera.defineEventProducer({ queue: "jobs", emits: ["job.queued@1", "job.cancelled@1"] });
+export const jobsIn = Hera.defineEventConsumer({
+  queue: "jobs",
+  consumes: ["job.queued@1"],
+  dead_letter_queue: "jobs-dlq",
+  role: "handle",
+});
+
+const jobs = Hera.queueProducer(jobsOut);
+
+interface Env {
+  readonly JOBS: HeraQueueSendBinding<{ readonly id: string }>;
+}
+
+export const enqueue = (env: Env, id: string) => jobs.send(env.JOBS, "job.queued@1", { id });
+
+export const consumeJobs = Hera.queueConsumer({
+  name: "Jobs.consume",
+  flow: jobsIn,
+  handler: () => Effect.void,
+});
+```
