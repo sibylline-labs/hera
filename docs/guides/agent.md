@@ -9,7 +9,7 @@ Five pieces make up the plane:
 | `Hera.agent(def)` | an abstract `TenantDurableObject` class with `submit`, `cancel`, `dispose` and `purgeStorage` doors |
 | `Hera.agentTool({ name, description, input, execute })` | a tool over an Effect Schema input, decoded strictly from the model's raw arguments |
 | `HeraAgentEgress` | the Gemini API route through the gateway, with a host allowlist and one meter row per request |
-| `HeraAgentModels` | the closed model catalog: `gemma-4-26b-a4b-it` by default, `gemini-4-argon` at thinking `low` as the only fallback |
+| `HeraAgentModels`, `HeraAgentModelDial` | the model catalog (`gemma-4-26b-a4b-it` by default, `gemini-4-argon` at thinking `low` as the fallback) and the managed variable that changes a model without a deploy |
 | `HeraAgentTest` (`@sibylline-labs/hera/testing/agent`) | a scripted model served at the egress seam, so tests never import Pi |
 
 **Install the agent packages yourself.** `agents@0.30.1` and `@earendil-works/chord`, `pi-ai`, `pi-durable` and `pi-telemetry` at `1.4.0` are Hera's optional peer dependencies, not hard ones, so a consumer that only uses the CLI or core planes never downloads them. A consumer of `@sibylline-labs/hera/agent`, `/agent/telemetry` or `/testing/agent` adds them to its own `package.json` at exactly these versions:
@@ -117,7 +117,75 @@ Model requests go to `https://gateway.ai.cloudflare.com/v1/<accountId>/<gateway>
 
 ## 4. Models and thinking levels
 
-`HeraAgentModelId` is the closed union `"gemma-4-26b-a4b-it" | "gemini-4-argon" | "gemini-4-hydrogen"`. Dan's rev-3 ruling sets the default to Gemma, and the only fallback to Argon at thinking `low`. `gemini-4-hydrogen` is selectable by name (thinking `low` to `high`; the provider's `xhigh` is not reachable through the pinned Pi) and is neither default nor fallback. `gemini-2.5-flash` is not in the catalog and cannot be selected. The catalog's thinking level wins over the session's: Argon runs at `thinkingLevel: "LOW"` on the wire, and Gemma runs with thinking off. A primary that fails before any content is re-issued once on the fallback, and each request is metered separately. Pass `fallback: null` to run with no fallback.
+The catalog holds the ids whose limits, prices and thinking levels are pinned in Hera:
+
+| Id | Thinking levels | Use |
+|---|---|---|
+| `gemma-4-26b-a4b-it` | `minimal`, `high`, or off | the default, with thinking off |
+| `gemini-4-argon` | `low` to `high` | the default fallback, at `low` |
+| `gemini-4-hydrogen` | `low` to `high` | by name |
+| `gemini-helium` | `minimal` to `high` | by name; replaces Hydrogen |
+| `gemini-4-neon` | `low` to `high` | by name |
+
+Any other well-formed `gemini-*` or `gemma-*` id works too. It gets a 1,048,576-token context window, 65,536 output tokens, the levels `minimal` to `high`, and a cost of 0 because its price is unknown, so price such a run from the meter's token counts. `gemini-2.5-flash` and its variants, a malformed id and an unknown level are refused with `agent_model_refused`.
+
+Hera's thinking level wins over the session's: Argon runs at `thinkingLevel: "LOW"` on the wire, and Gemma runs with thinking off. No Gemini model in the catalog can stop thinking. A primary that fails before any content is re-issued once on the fallback, and each request is metered separately, under the id that ran. Pass `fallback: null` to run with no fallback.
+
+`HeraAgentModelId` stays the closed union of the first three ids, so a table typed `Record<HeraAgentModelId, …>` keeps compiling. `HeraKnownAgentModelId` covers the whole catalog.
+
+### Changing the model without a deploy
+
+Wire `variables` and each new run reads its model from a Logfire managed variable. `model` and `fallback` are then the code defaults.
+
+```ts
+import { HeraConfig } from "@sibylline-labs/hera/config"
+import { Hera, type HeraAgentEgressConfig } from "@sibylline-labs/hera/agent"
+
+interface Env {
+  readonly LOGFIRE_READ_TOKEN: string
+  readonly LOGFIRE_BASE_URL: string
+  readonly MODEL_EGRESS: HeraAgentEgressConfig
+}
+
+// One per isolate: every agent shares its cache, so a variable costs one read a minute.
+const readers = HeraConfig.dialReaders()
+
+export class TriageAgent extends Hera.agent<Env>({
+  service: "support-agents",
+  agent: "support.triage@2", // reads agents_support_triage_model
+  instructions: "Triage the ticket.",
+  tools: () => [],
+  model: { id: "gemini-helium", thinkingLevel: "medium" },
+  variables: (env) => readers.reader({ token: env.LOGFIRE_READ_TOKEN, base: env.LOGFIRE_BASE_URL }),
+  egress: (env) => env.MODEL_EGRESS,
+}) {}
+```
+
+- **Name.** The default is `agents_<agent>_model`, with the agent in snake_case and a trailing `@<version>` dropped. Set `modelVariable` for another name.
+- **Value.** An id (`"gemini-helium"`) or `{ "id": "gemini-helium", "thinking": "medium", "fallback": "gemini-4-argon" }`. `fallback` takes the same two forms, or `null` for none; left out, the code's fallback applies.
+- **Level.** A value with no `thinking` takes the code default's level if the model has it, else `low`, else off.
+- **Failure.** An unset or unreachable variable, a refused id, a level the model lacks and a malformed value each run the code default whole. All but an unset variable or a missing token write a `hera.agent.model_dial_fallback` warning with the variable and the reason. The read never fails, and waits at most 1.5 s.
+- **Pinning.** `submit` pins the model to the operation in `_hera_agent_run_models` and answers it as `receipt.model`. A run keeps its model and level through a changed variable and an eviction, a queued run keeps its own, and a resubmit answers the first pin. The pin overrides `session.setModel`. `purgeStorage()` removes it.
+
+To store the choice before the run starts, call `resolveModel()` from a method of the class and pass the answer on: `this.submit({ operationId, prompt, model })`. An explicit `model` pins the run the same way and skips the variable. It also works without `variables`, but it moves the session, so a later `submit` with no `model` stays on it.
+
+Without `variables` or `submit({ model })` nothing is pinned, and a run uses its session's model.
+
+### Using the dial without an agent
+
+`@sibylline-labs/hera/agent/models` holds the ids and the dial and imports no Pi package, so a Worker that calls Gemini directly reads its model the same way:
+
+```ts
+import { HeraConfig } from "@sibylline-labs/hera/config"
+import { HeraAgentModelDial } from "@sibylline-labs/hera/agent/models"
+
+const readers = HeraConfig.dialReaders()
+const draftModel = HeraAgentModelDial.make({ name: "draft_model", model: { id: "gemini-helium", thinkingLevel: "low" } })
+
+/** An Effect of `{ model: { id, thinkingLevel?, fallback }, source }`; it never fails. */
+export const currentDraftModel = (env: { readonly LOGFIRE_READ_TOKEN?: string; readonly LOGFIRE_BASE_URL?: string }) =>
+  draftModel.read(readers.reader({ token: env.LOGFIRE_READ_TOKEN, base: env.LOGFIRE_BASE_URL }))
+```
 
 ## 5. Testing without Pi
 
@@ -154,6 +222,8 @@ export class TestReportAgent extends ReportAgent {
 
 A step is picked by the number of assistant replies already in the transcript. A script is therefore stateless, and a request re-issued after an eviction gets the same step and the same call ids (`call_<step>_<n>`). Each reply also emits a Gemini-shaped chunk with `usageMetadata` and a `cf-aig-log-id`, so the allowlist, thinking level and meter run unchanged. `HeraAgentTest.meterRows(sql)` reads the rows back.
 
+To test a dialled model, override `createModelVariables()` with any `HeraManagedVariables`, for example `HeraConfig.managedVariables` over a fake `fetch`.
+
 Bundle with esbuild (as wrangler does), not `bun build`. Bun's bundler wraps pi-ai's cyclic modules in lazy initialisers whose order breaks pi-ai's telemetry. `test/workerd/agent-host.test.ts` shows the esbuild settings: `platform: "neutral"`, the `workerd` / `worker` / `browser` conditions, and Node builtins external under `nodejs_compat`.
 
 ## 6. Bundle size
@@ -165,5 +235,6 @@ Reading from `wrangler@4.113.0 deploy --dry-run` on `test/workerd/fixture/agent-
 | Code | Status | Raised when |
 |---|---|---|
 | [`agent_tool_input_invalid`](../ERRORS.md#agent_tool_input_invalid) | 400 | the raw tool arguments fail the input schema |
+| [`agent_model_refused`](../ERRORS.md#agent_model_refused) | 400 | a model id, a thinking level or the model variable's name is not allowed in code |
 | [`agent_egress_host_denied`](../ERRORS.md#agent_egress_host_denied) | 403 | a model request targets a host off the allowlist |
 | [`agent_egress_unconfigured`](../ERRORS.md#agent_egress_unconfigured) | 503 | the egress config lacks a required value |

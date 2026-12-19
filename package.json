@@ -146,6 +146,10 @@
       "types": "./src/server/agent/telemetry/index.ts",
       "default": "./src/server/agent/telemetry/index.ts"
     },
+    "./agent/models": {
+      "types": "./src/server/agent/models/index.ts",
+      "default": "./src/server/agent/models/index.ts"
+    },
     "./agent": {
       "types": "./src/server/agent/index.ts",
       "default": "./src/server/agent/index.ts"

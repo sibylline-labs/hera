@@ -110,12 +110,12 @@ src/
 ├── server/                                   # Plane 2: Cloudflare Worker & Durable Object plane
 │   ├── index.ts
 │   ├── agent/
-│   │   ├── index.ts                          # @sibylline-labs/hera/agent: Hera (fn, agent, agentTool), HeraAgentModels, HeraAgentEgress, errors
-│   │   ├── errors.ts                         # agent_tool_input_invalid, agent_egress_host_denied, agent_egress_unconfigured
-│   │   ├── models/catalog.ts                 # closed HeraAgentModelId catalog (gemma default, argon@low fallback)
-│   │   ├── egress/                           # config (gateway route, headers), allowlist, provider-chunk, metered-streams, meter, egress
+│   │   ├── index.ts                          # @sibylline-labs/hera/agent: Hera (fn, agent, agentTool), HeraAgentModels, HeraAgentModelDial, HeraAgentEgress, errors
+│   │   ├── errors.ts                         # agent_tool_input_invalid, agent_model_refused, agent_egress_host_denied, agent_egress_unconfigured
+│   │   ├── models/                           # @sibylline-labs/hera/agent/models (no Pi import): model-id (ids, levels, checks, defaults), dial (HeraAgentModelDial); catalog (the pi-ai rows, agent plane only)
+│   │   ├── egress/                           # config (gateway route, headers), allowlist, provider-chunk, metered-streams, thinking (level on the wire), sign-history (unsigned tool calls), meter, egress
 │   │   ├── tool/                             # agent-tool (Hera.agentTool, branded HeraAgentTool), registration (the only Pi ToolRegistration builder)
-│   │   ├── host/                             # agent-host (Hera.agent), lifecycle-driver (LifecycleAlarmDriver, hera:composite)
+│   │   ├── host/                             # agent-host (Hera.agent), types, run-models (_hera_agent_run_models), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
 │   │   └── telemetry/                        # @sibylline-labs/hera/agent/telemetry (not in the root barrel): types, span, content-keys, scrub-span, genai-filter, otlp, pipeline, genai-map, carrier, pi-adapter, agent-telemetry
 │   ├── ambient/
 │   │   ├── index.ts                          # @sibylline-labs/hera/ambient: HeraAmbient, HeraBurstWindow, HeraAmbientPermit, HeraAmbientParams

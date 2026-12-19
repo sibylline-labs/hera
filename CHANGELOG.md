@@ -10,6 +10,19 @@ the version is 0.x, a minor release may break the API.
 ### Added
 
 - `@sibylline-labs/hera/ambient`: `HeraAmbient.burstWindow` (event dedup, once-only claims, quiescence / window / cap coalescing, lease-and-purge payloads) and `HeraAmbient.permit` (per-scope `shadow` / `propose` / `autonomous_safe` posture with a trust override, daily budgets, once-only proposal claims, social backoff) over a Durable Object's SQLite, `HeraAmbient.params` (closed 0 to 100 control settings with org defaults, scope overrides, an untrusted ceiling, a sorted prompt block and `get_settings` / `set_setting` tool contracts), plus the `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider` and `AmbientEscalator` types ([guide](docs/guides/ambient.md)).
+- `Hera.agent` reads its model from a Logfire managed variable: `variables: (env) => HeraManagedVariables`, with `modelVariable` (default `agents_<agent>_model`) over the `model` and `fallback` code defaults. Each run is pinned to the model it was accepted with, across variable changes and evictions, and `submit` answers it as `receipt.model`. `resolveModel()` and `submit({ model })` let a consumer store the choice first ([guide](docs/guides/agent.md#changing-the-model-without-a-deploy)).
+- `@sibylline-labs/hera/agent/models`: `HeraAgentModelDial` and the model ids, with no Pi import, for a Worker that calls Gemini without an agent.
+- `gemini-helium` and `gemini-4-neon` in the agent catalog, and any other well-formed `gemini-*` or `gemma-*` id at a standard row. `HeraAgentModels.isAllowed` checks an untrusted id, and a refused one throws `AgentModelRefusedError` (`agent_model_refused`).
+- `HeraKnownAgentModelId` (every catalog id). `HeraAgentModelId` is unchanged.
+
+### Changed
+
+- `HeraAgentModel.id` accepts any `gemini-*` or `gemma-*` id. A banned id is now refused when the agent class is defined, instead of by the compiler.
+
+### Fixed
+
+- A thinking level now reaches Google for a model id with no version number. pi-ai sent such an id a token budget instead.
+- A session that moves to a Gemini model no longer fails on tool calls another model wrote: turns of unsigned calls carry Google's placeholder signature, which only the fallback request did before.
 
 ## [0.2.2] - 2026-11-26
 

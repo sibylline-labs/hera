@@ -1,19 +1,28 @@
 import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { PiHarness } from "agents/harness/pi"
 import { Lifecycle } from "agents/lifecycle"
+import type { ConversationId } from "@earendil-works/pi-durable"
 import type { TelemetryCarrier } from "@earendil-works/pi-telemetry"
+import * as Effect from "effect/Effect"
+import type { HeraDialSource } from "../../../core/config/dials.js"
+import type { HeraManagedVariables } from "../../../core/config/managed-variables.js"
+import { fn } from "../../../core/fn/index.js"
 import type { AlarmDriver } from "../../durable-object/alarm-driver.js"
 import { TenantDurableObject } from "../../durable-object/tenant-do.js"
-import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
-import type { HeraAgentEgressConfig } from "../egress/config.js"
-import { HeraAgentEgress, type HeraAgentUpstream } from "../egress/egress.js"
+import { HeraAgentEgress, type HeraAgentEgressModels, type HeraAgentUpstream } from "../egress/egress.js"
 import { HeraAgentMeter } from "../egress/meter.js"
-import { HERA_AGENT_PROVIDER, type HeraAgentModel, HeraAgentModels } from "../models/catalog.js"
-import { HeraAgentTelemetry, type HeraAgentTelemetryOptions } from "../telemetry/index.js"
-import type { HeraAgentTool } from "../tool/agent-tool.js"
+import { HERA_AGENT_PROVIDER } from "../models/catalog.js"
+import { HeraAgentModelDial, runModel } from "../models/dial.js"
+import { HeraAgentModels, type HeraAgentRunModel } from "../models/model-id.js"
+import { HeraAgentTelemetry } from "../telemetry/index.js"
 import { toRegistration } from "../tool/registration.js"
 import { HERA_COMPOSITE_JOB, LifecycleAlarmDriver } from "./lifecycle-driver.js"
 import { makeOperationResolver } from "./operation-resolver.js"
+import { type HeraAgentRunModels, runModels } from "./run-models.js"
+import type { HeraAgentDef, HeraAgentHost, HeraAgentReceipt, HeraAgentSubmit } from "./types.js"
+
+/** Readings that are not a fault: the variable answered, or nobody has set one. */
+const QUIET_SOURCES: ReadonlySet<HeraDialSource> = new Set<HeraDialSource>(["variable", "absent", "unconfigured"])
 
 /**
  * `PiHarness` whose job dispatch ends in a telemetry flush. Pi's work runs in memory between alarm
@@ -37,49 +46,6 @@ class FlushingPiHarness extends PiHarness {
   }
 }
 
-/** What the host's telemetry needs from the consumer; Hera fills in service, tenant and `waitUntil`. */
-export type HeraAgentTelemetryConfig = Omit<HeraAgentTelemetryOptions, "service" | "tenant" | "waitUntil">
-
-export interface HeraAgentDef<Env> {
-  /** The Worker service name (logs, gateway metadata, span resource). */
-  readonly service: string
-  /** The agent's name: its registry extension and `gen_ai.agent.name`. */
-  readonly agent: string
-  /** The system instructions every request starts with. */
-  readonly instructions: string
-  /** The tools, built once per open. Only `Hera.agentTool` builds a `HeraAgentTool`. */
-  readonly tools: (host: HeraAgentHost<Env>) => ReadonlyArray<HeraAgentTool>
-  /** Default `HeraAgentModels.default` (Gemma, thinking off). */
-  readonly model?: HeraAgentModel | undefined
-  /** Default `HeraAgentModels.fallback` (Argon at `low`); `null` runs with no fallback. */
-  readonly fallback?: HeraAgentModel | null | undefined
-  /** The model egress, read from the consumer's own env (the Gemini key is its Worker secret). */
-  readonly egress: (env: Env) => HeraAgentEgressConfig
-  /** GenAI span export; omitted, Pi runs with no telemetry. */
-  readonly telemetry?: ((env: Env) => HeraAgentTelemetryConfig | undefined) | undefined
-  readonly durableObject?: Omit<HeraTenantDurableObjectOptions, "service"> | undefined
-}
-
-/** A durable submission: its id is the idempotency key, so a resubmit answers `accepted: false`. */
-export interface HeraAgentReceipt {
-  readonly operationId: string
-  readonly session: string
-  readonly accepted: boolean
-}
-
-export interface HeraAgentSubmit {
-  readonly operationId: string
-  readonly prompt: string
-  readonly session?: string | undefined
-}
-
-/** The doors and seams every `Hera.agent` class has. */
-export interface HeraAgentHost<Env> extends TenantDurableObject<Env> {
-  submit(input: HeraAgentSubmit): Promise<HeraAgentReceipt>
-  cancel(input: { readonly operationId: string; readonly session?: string | undefined }): Promise<{ readonly cancelled: boolean }>
-  dispose(): Promise<void>
-}
-
 /**
  * Hosts Pi Durable on a `TenantDurableObject`. Pi's `Lifecycle` is installed lazily on
  * first use (`Lifecycle.install(this).use(harness)`; the constructor writes nothing) and owns the platform alarm; Hera's composite pass runs as its one host job
@@ -88,7 +54,11 @@ export interface HeraAgentHost<Env> extends TenantDurableObject<Env> {
  */
 export function agent<Env = Record<string, unknown>>(def: HeraAgentDef<Env>) {
   const model = def.model ?? HeraAgentModels.default
-  const fallback = def.fallback === null ? undefined : (def.fallback ?? HeraAgentModels.fallback)
+  const codeDefault = runModel(model, def.fallback)
+  const makeDial = () =>
+    HeraAgentModelDial.make({ name: def.modelVariable ?? HeraAgentModelDial.variableName(def.agent), model, fallback: def.fallback })
+  // Built here when the variable is in use, so a bad name fails when the class is defined.
+  let dial = def.variables === undefined && def.modelVariable === undefined ? undefined : makeDial()
 
   abstract class HeraAgentObject
     extends TenantDurableObject.configure<Env>({ ...def.durableObject, service: def.service })
@@ -98,10 +68,68 @@ export function agent<Env = Record<string, unknown>>(def: HeraAgentDef<Env>) {
     #harness: PiHarness | undefined
     #meter: HeraAgentMeter | undefined
     #telemetry: HeraAgentTelemetry | null | undefined
+    #variables: HeraManagedVariables | null | undefined
+    #runModels: HeraAgentRunModels | undefined
+    #models: HeraAgentEgressModels | undefined
+    #submitted: ((session: string, operationId: string) => Promise<boolean>) | undefined
 
     /** The model upstream; a test subclass answers `HeraAgentTest.script([...])`. */
     protected createEgressUpstream(): HeraAgentUpstream | undefined {
       return undefined
+    }
+
+    /** The reader for the model variable, built once; a test subclass answers its own. */
+    protected createModelVariables(): HeraManagedVariables | undefined {
+      return def.variables?.(this.env)
+    }
+
+    get #modelVariables(): HeraManagedVariables | undefined {
+      if (this.#variables === undefined) this.#variables = this.createModelVariables() ?? null
+      return this.#variables ?? undefined
+    }
+
+    get #pins(): HeraAgentRunModels {
+      return (this.#runModels ??= runModels(this.ctx.storage.sql))
+    }
+
+    /**
+     * The model a run started now would use: the variable's, or the code default when the variable is
+     * unset, unreachable or refused. Never fails. Pass the answer to `submit({ model })` to start a run
+     * on it later.
+     */
+    protected async resolveModel(): Promise<HeraAgentRunModel> {
+      const variables = this.#modelVariables
+      if (variables === undefined) return codeDefault
+      const reader = (dial ??= makeDial())
+      const { logger } = this
+      const resolve = fn("HeraAgent.resolveModel")(function* () {
+        const reading = yield* reader.read(variables)
+        if (!QUIET_SOURCES.has(reading.source)) {
+          yield* logger.warn("hera.agent.model_dial_fallback", { agent: def.agent, variable: reader.name, reason: reading.source })
+        }
+        return reading.model
+      })
+      return Effect.runPromise(resolve())
+    }
+
+    /** Pins the operation's model before Pi sees its prompt; `undefined` leaves it on the session's model. */
+    async #pinRun(harness: PiHarness, input: HeraAgentSubmit): Promise<HeraAgentRunModel | undefined> {
+      const session = harness.session(input.session)
+      const pinned = this.#pins.get(session.id, input.operationId)
+      if (pinned !== undefined) return pinned
+      if (input.model === undefined && this.#modelVariables === undefined) return undefined
+      // Pi already holds this operation unpinned: a pin now would move it in flight.
+      if (await this.#submitted?.(session.id, input.operationId)) return undefined
+      const chosen =
+        input.model === undefined
+          ? await this.resolveModel()
+          : runModel(input.model, "fallback" in input.model ? input.model.fallback : def.fallback)
+      const run = this.#pins.pin(session.id, input.operationId, chosen)
+      this.#models?.register(run)
+      // Pi sizes compaction and names spans by the session's model. A busy session keeps its own until
+      // a later submit; the egress runs each pinned run on its pin either way.
+      if (!(await session.busy())) await session.setModel({ provider: HERA_AGENT_PROVIDER, id: run.id })
+      return run
     }
 
     /** One usage row per model request, in this object's SQLite (`_hera_agent_meter`). */
@@ -130,15 +158,23 @@ export function agent<Env = Record<string, unknown>>(def: HeraAgentDef<Env>) {
             sections: [{ key: "preamble", render: () => def.instructions, tag: false }],
             tools: def.tools(this).map((tool) => toRegistration(tool, operations)),
           })
+          this.#submitted = async (session, operationId) =>
+            (await storage.submissionByRequest(Number(session) as ConversationId, operationId, context)) !== undefined
           const models = HeraAgentEgress.make({
             config: def.egress(this.env),
             metadata: { tenant: this.orgId, agent: def.agent, service: def.service },
             model,
-            fallback,
+            fallback: codeDefault.fallback ?? undefined,
             meter: this.agentMeter,
             operationFor: async (sessionId) => (await operations.forProviderSession(sessionId))?.operationId,
+            runModelFor: async (sessionId) => {
+              const operation = await operations.forProviderSession(sessionId)
+              return operation === undefined ? undefined : this.#pins.get(operation.session, operation.operationId)
+            },
             upstream: this.createEgressUpstream(),
           })
+          for (const pinned of this.#pins.all()) models.register(pinned)
+          this.#models = models
           const telemetry = this.agentTelemetry?.context
           return Harness.open(
             storage,
@@ -192,13 +228,14 @@ export function agent<Env = Record<string, unknown>>(def: HeraAgentDef<Env>) {
     async submit(input: HeraAgentSubmit): Promise<HeraAgentReceipt> {
       const harness = await this.pi()
       try {
+        const run = await this.#pinRun(harness, input)
         const receipt = await harness.submit(input.prompt, {
           operationId: input.operationId,
           ...(input.session === undefined ? {} : { session: input.session }),
         })
         // Export the run's spans once it settles, even when it settles inside this invocation.
         this.ctx.waitUntil(harness.wait(receipt.operationId, { session: receipt.session }).then(() => this.#flush(), () => this.#flush()))
-        return { operationId: receipt.operationId, session: receipt.session, accepted: receipt.accepted }
+        return { operationId: receipt.operationId, session: receipt.session, accepted: receipt.accepted, ...(run === undefined ? {} : { model: run }) }
       } finally {
         this.#flush()
       }

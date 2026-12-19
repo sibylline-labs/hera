@@ -101,6 +101,7 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
    - `Hera.agent(def)`: Pi Durable on a `TenantDurableObject`, with Lifecycle installed lazily and Hera's composite pass as its one host job. It has `submit` / `cancel` / `dispose` doors, and `purgeStorage()` runs dispose → deleteAll → abort
    - `Hera.agentTool`: Effect Schema input decoded strictly from the model's raw arguments (Pi coerces), `replay: "safe"` by default, `callId` passed to the handler; lint `hera-agent-tool-via-hera`
    - `HeraAgentEgress`: the Gemini API via the AI Gateway `google-ai-studio` route, a host allowlist, one meter row per request keyed by `cf-aig-log-id`, and `cf-aig-authorization` only when a gateway token is set; `HeraAgentTest` scripts the model in tests.
+   - `variables` / `modelVariable`: each new run reads its model from a Logfire managed variable over the code default and is pinned to it; `HeraAgentModelDial` (`@sibylline-labs/hera/agent/models`) is the same dial for a Worker with no agent
 14. [**Feature Flags (`HeraFlags`, `@sibylline-labs/hera/flags`)**](guides/flags.md)
    - `HeraFlags.ofrep({ token, base, ttlMs?, timeoutMs?, maxContexts? })` → `{ bool, value, evaluate }`: per-org flags from Logfire managed variables over OFREP, the org as `targetingKey` and `org_id`
    - One bulk read per context per TTL in a reader-owned `HeraCache`, revalidated with the context's `ETag`; `base` is required
@@ -150,6 +151,7 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
 | `@sibylline-labs/hera/durable-object` (`./worker`) | Server | `TenantDurableObject`, `KeyedDurableObject`, `SyncTx`, `HeraJobScheduler`, `HeraOutbox`, `AlarmDriver`, `HeraStateMachine`, `runDoor`, `runDoorSync`, `hasSqlTable`, `hasSqlTableTx` | Multi-tenant and keyed SQLite DOs, lazy migrations, transactional outbox + ordered sequences, composite alarm jobs, state machines, and plain-stub doors |
 | `@sibylline-labs/hera/ambient` | Server | `HeraAmbient`, `HeraBurstWindow`, `HeraAmbientPermit`, `HeraAmbientParams`, `defineAmbientParams`, `paramsToolContracts`, `HeraAmbientConfigError`, `HeraAmbientParamError`, `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider`, `AmbientEscalator` | Durable Object burst coalescing and progressive-trust permit and closed control settings for ambient agents, plus pure pipeline types (no `cloudflare:workers` import, no optional peer) |
 | `@sibylline-labs/hera/agent` | Server | `Hera.agent`, `Hera.agentTool`, `HeraAgentModels`, `HeraAgentEgress`, `HeraAgentMeter` | Pi Durable agent host on `TenantDurableObject`, Schema-typed tools, and AI Gateway egress allowlist + meter |
+| `@sibylline-labs/hera/agent/models` | Server | `HeraAgentModels`, `HeraAgentModelDial` (`make`, `variableName`), `AgentModelRefusedError` | Gemini and Gemma model ids and the managed-variable model dial (no Pi package, no optional peer) |
 | `@sibylline-labs/hera/agent/telemetry` | Server | `HeraAgentTelemetry` (`make`), `scrubAttributes`, `redactSpan`, `isContentKey` | Scrubbed GenAI OTLP/JSON export for Pi agent runs on `HeraTelemetry` (no OpenTelemetry SDK) |
 | `@sibylline-labs/hera/cli` | CLI | `HeraCli`, `HeraCliCtx`, `HeraCliAuthority`, `ErisError`, `Runner`, `AtomicPairWriter`, `writeFileAtomic`, `DirLock`, `forEachBounded` | Standalone CLI host adapter for `bun build --compile` and Node/Bun CLIs |
 | `@sibylline-labs/hera/cli/errors`, `/cli/fs`, `/cli/process`, `/cli/runtime` | CLI | Granular CLI plane modules (`ErisError` + `scrubFreeText`, `DirLock` + `AtomicPairWriter` + `writeFileAtomic`, `Runner`, verb runtime + `program`) | Subpath imports for CLIs that do not want the full `/cli` barrel |
@@ -170,7 +172,7 @@ A consumer typechecks Hera's `.ts` source under its own `tsconfig` (strict, `mod
 
 | Subpath | Ambient types it needs |
 |---|---|
-| `/core`, `/schema`, `/config`, `/context` (`/ctx`), `/errors` (`/error`), `/fn`, `/logger`, `/http`, `/object-store`, `/openapi`, `/authority`, `/flags`, `/telemetry`, `/routes`, `/rpc` | None (pure TypeScript) |
+| `/core`, `/schema`, `/config`, `/context` (`/ctx`), `/errors` (`/error`), `/fn`, `/logger`, `/http`, `/object-store`, `/openapi`, `/authority`, `/flags`, `/telemetry`, `/routes`, `/rpc`, `/agent/models` | None (pure TypeScript) |
 | `.` (root barrel), `/server`, `/durable-object` (`/worker`), `/ambient`, `/agent`, `/agent/telemetry` | `@cloudflare/workers-types` |
 | `/cli`, `/cli/errors`, `/cli/fs`, `/cli/process`, `/cli/runtime` | Node types (`@types/node` or `bun-types`) |
 | `/cli/manifest` | None (imports only its own siblings) |

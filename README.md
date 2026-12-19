@@ -29,7 +29,7 @@ Build HTTP APIs, Worker-to-Worker RPC services (typed methods, or HTTP forwarded
 - **Start with:** [Worker Routes, Routers, Webhooks & RPC](docs/guides/workers-and-routes.md), [Multi-Tenant Durable Objects](docs/guides/durable-objects.md), [Schemas & 3-State Config](docs/guides/schema-and-config.md), [Telemetry](docs/guides/telemetry.md)
 
 ### Durable AI agents on Workers
-Host long-lived tool-calling agents on a `TenantDurableObject` (per-org or per-run) with Schema-validated tools, AI Gateway egress allowlisting and metering, scrubbed GenAI OTLP span export, and scripted model tests that never import the agent runtime.
+Host long-lived tool-calling agents on a `TenantDurableObject` (per-org or per-run) with Schema-validated tools, models switched from a Logfire managed variable, AI Gateway egress allowlisting and metering, scrubbed GenAI OTLP span export, and scripted model tests that never import the agent runtime.
 - **Start with:** [Agents](docs/guides/agent.md), [Agent Telemetry](docs/guides/agent-telemetry.md) *(uses optional peer dependencies — see [docs/README.md](docs/README.md#optional-peer-dependencies))*
 
 ### Ambient agents that earn their autonomy

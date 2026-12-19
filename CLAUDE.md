@@ -25,6 +25,7 @@ src/
 │   └── http/                # HeraHttp whole-exchange timeout client, body-reader, retry-after, problem-response, graphql, oauth2/ (HeraOAuth2)
 ├── server/                  # Plane 2: Cloudflare Worker & Durable Object plane
 │   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool, HeraAgentEgress (AI Gateway allowlist + meter), HeraAgentModels
+│   ├── agent/models/        # @sibylline-labs/hera/agent/models: model ids and HeraAgentModelDial, the managed-variable model dial (model-id.ts and dial.ts import no Pi package)
 │   ├── agent/telemetry/     # @sibylline-labs/hera/agent/telemetry: HeraAgentTelemetry: Pi adapter, span records, scrub/GenAI-filter/export pipeline on core telemetry (subpath only, never in a barrel)
 │   ├── ambient/             # @sibylline-labs/hera/ambient: HeraAmbient.burstWindow (dedup, bursts, lease-and-purge), HeraAmbient.permit (posture, budgets, proposals, backoff), HeraAmbient.params (closed 0-100 settings, prompt block, tool contracts), Ambient* pipeline types
 │   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema), sql/sync-tx

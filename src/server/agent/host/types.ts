@@ -1,0 +1,61 @@
+import type { HeraManagedVariables } from "../../../core/config/managed-variables.js"
+import type { TenantDurableObject } from "../../durable-object/tenant-do.js"
+import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
+import type { HeraAgentEgressConfig } from "../egress/config.js"
+import type { HeraAgentModel, HeraAgentRunModel } from "../models/model-id.js"
+import type { HeraAgentTelemetryOptions } from "../telemetry/index.js"
+import type { HeraAgentTool } from "../tool/agent-tool.js"
+
+/** What the host's telemetry needs from the consumer; Hera fills in service, tenant and `waitUntil`. */
+export type HeraAgentTelemetryConfig = Omit<HeraAgentTelemetryOptions, "service" | "tenant" | "waitUntil">
+
+export interface HeraAgentDef<Env> {
+  /** The Worker service name (logs, gateway metadata, span resource). */
+  readonly service: string
+  /** The agent's name: its registry extension and `gen_ai.agent.name`. */
+  readonly agent: string
+  /** The system instructions every request starts with. */
+  readonly instructions: string
+  /** The tools, built once per open. Only `Hera.agentTool` builds a `HeraAgentTool`. */
+  readonly tools: (host: HeraAgentHost<Env>) => ReadonlyArray<HeraAgentTool>
+  /**
+   * The managed-variable reader (`HeraConfig.dialReaders().reader(...)`) each new run's model is read
+   * through. Omitted, every run uses the session's model, which starts as `model`.
+   */
+  readonly variables?: ((env: Env) => HeraManagedVariables) | undefined
+  /** The variable's name. Default `agents_<agent in snake_case, without @version>_model`. */
+  readonly modelVariable?: string | undefined
+  /** The code default, in force when the variable gives no valid model. Default `HeraAgentModels.default` (Gemma, thinking off). */
+  readonly model?: HeraAgentModel | undefined
+  /** Default `HeraAgentModels.fallback` (Argon at `low`); `null` runs with no fallback. */
+  readonly fallback?: HeraAgentModel | null | undefined
+  /** The model egress, read from the consumer's own env (the Gemini key is its Worker secret). */
+  readonly egress: (env: Env) => HeraAgentEgressConfig
+  /** GenAI span export; omitted, Pi runs with no telemetry. */
+  readonly telemetry?: ((env: Env) => HeraAgentTelemetryConfig | undefined) | undefined
+  readonly durableObject?: Omit<HeraTenantDurableObjectOptions, "service"> | undefined
+}
+
+/** A durable submission: its id is the idempotency key, so a resubmit answers `accepted: false`. */
+export interface HeraAgentReceipt {
+  readonly operationId: string
+  readonly session: string
+  readonly accepted: boolean
+  /** The model the run is pinned to; absent when the run uses its session's model (no `variables`, no `submit({ model })`). */
+  readonly model?: HeraAgentRunModel | undefined
+}
+
+export interface HeraAgentSubmit {
+  readonly operationId: string
+  readonly prompt: string
+  readonly session?: string | undefined
+  /** Runs on this model instead of reading the variable: a choice `resolveModel()` answered earlier. */
+  readonly model?: HeraAgentModel | HeraAgentRunModel | undefined
+}
+
+/** The doors and seams every `Hera.agent` class has. */
+export interface HeraAgentHost<Env> extends TenantDurableObject<Env> {
+  submit(input: HeraAgentSubmit): Promise<HeraAgentReceipt>
+  cancel(input: { readonly operationId: string; readonly session?: string | undefined }): Promise<{ readonly cancelled: boolean }>
+  dispose(): Promise<void>
+}

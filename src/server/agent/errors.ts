@@ -17,6 +17,14 @@ export const AgentEgressHostDeniedError = HeraError.define("AgentEgressHostDenie
 })
 export type AgentEgressHostDeniedError = InstanceType<typeof AgentEgressHostDeniedError>
 
+/** A model id, thinking level or model variable no Hera agent may use; names the field, never its value. */
+export const AgentModelRefusedError = HeraError.define("AgentModelRefusedError", {
+  code: "agent_model_refused",
+  publicMessage: "Agent model is not allowed",
+  fields: { field: Schema.String },
+})
+export type AgentModelRefusedError = InstanceType<typeof AgentModelRefusedError>
+
 /** `HeraAgentEgress` was built without a required value; names the field, never its value. */
 export const AgentEgressUnconfiguredError = HeraError.define("AgentEgressUnconfiguredError", {
   code: "agent_egress_unconfigured",

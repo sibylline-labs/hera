@@ -3,6 +3,7 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   Model,
+  ModelThinkingLevel,
   ProviderStreams,
   SimpleStreamOptions,
   StreamOptions,
@@ -12,11 +13,25 @@ import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream,
 } from "@earendil-works/pi-ai/utils/event-stream"
-import { thinkingLevelFor, type HeraAgentModel } from "../models/catalog.js"
+import { thinkingLevelFor } from "../models/catalog.js"
+import type { HeraAgentModel } from "../models/model-id.js"
 import { recordChatContent } from "../telemetry/content-recorder.js"
 import { deniedEgressHost } from "./allowlist.js"
 import type { HeraAgentMeter } from "./meter.js"
 import { EMPTY_READING, foldReading, readChunk, type ChunkReading } from "./provider-chunk.js"
+import { withSignedForeignTurns, withSignedFunctionCalls } from "./sign-history.js"
+import { withThinking } from "./thinking.js"
+
+/** A pi-ai model and the level its requests run at; `undefined` for thinking off. */
+export interface LevelledModel {
+  readonly model: Model<Api>
+  readonly level: ModelThinkingLevel | undefined
+}
+
+/** The models a run was pinned to when it was accepted. */
+export interface PinnedRun extends LevelledModel {
+  readonly fallback: LevelledModel | undefined
+}
 
 export interface MeteredStreamsDeps {
   readonly meter: HeraAgentMeter
@@ -27,52 +42,15 @@ export interface MeteredStreamsDeps {
   readonly now: () => number
   /** Which operation a request belongs to, by pi-ai's `options.sessionId`; absent, rows carry no `operationId`. */
   readonly operationFor?: ((sessionId: string | undefined) => Promise<string | undefined>) | undefined
+  /**
+   * The models the request's run is pinned to, by pi-ai's `options.sessionId`. They replace the
+   * requested model, which Pi reads from the session and so can change during a run. `undefined` runs
+   * the requested model. A rejection fails the request: an unreadable pin never runs another model.
+   */
+  readonly pinnedRun?: ((sessionId: string | undefined) => Promise<PinnedRun | undefined>) | undefined
 }
 
 type Options = StreamOptions | SimpleStreamOptions | undefined
-
-/**
- * Google's documented placeholder for a `functionCall` part whose thought signature is unknown
- * (https://ai.google.dev/gemini-api/docs/thought-signatures). pi-ai drops another model's
- * signatures when it replays history, and `gemini-4-argon` refuses unsigned tool-call history
- * with `400 Function call is missing a thought_signature`.
- */
-const UNSIGNED_FUNCTION_CALL = "skip_thought_signature_validator"
-
-type PayloadPart = { readonly functionCall?: unknown; readonly thoughtSignature?: unknown }
-type PayloadContent = { readonly parts?: ReadonlyArray<PayloadPart> }
-
-/** `payload` with every unsigned `functionCall` part carrying the placeholder signature. */
-function signFunctionCalls(payload: unknown): unknown {
-  if (typeof payload !== "object" || payload === null) return payload
-  const contents = (payload as { readonly contents?: unknown }).contents
-  if (!Array.isArray(contents)) return payload
-  return {
-    ...payload,
-    contents: (contents as ReadonlyArray<PayloadContent>).map((content) =>
-      Array.isArray(content.parts)
-        ? {
-            ...content,
-            parts: content.parts.map((part) =>
-              part.functionCall !== undefined && part.thoughtSignature === undefined
-                ? { ...part, thoughtSignature: UNSIGNED_FUNCTION_CALL }
-                : part
-            ),
-          }
-        : content
-    ),
-  }
-}
-
-/** The fallback's options: the caller's `onPayload` runs first, then the unsigned calls are signed. */
-function withSignedFunctionCalls(options: Options): Options {
-  const onPayload = options?.onPayload
-  return {
-    ...options,
-    onPayload: async (payload: unknown, model: Model<Api>) =>
-      signFunctionCalls((await onPayload?.(payload, model)) ?? payload),
-  }
-}
 
 const EMPTY_USAGE = {
   input: 0,
@@ -111,7 +89,7 @@ function issue(
   inner: ProviderStreams,
   deps: MeteredStreamsDeps,
   simple: boolean,
-  model: Model<Api>,
+  { model, level }: LevelledModel,
   context: TranscriptContext,
   options: Options
 ): { readonly stream: AssistantMessageEventStream; readonly settle: () => void; readonly refused: boolean } {
@@ -131,7 +109,7 @@ function issue(
   let stream: AssistantMessageEventStream
   try {
     stream = simple
-    ? inner.streamSimple(model, context, withThinking(observed as SimpleStreamOptions, model.id, deps.selection))
+    ? inner.streamSimple(model, context, withThinking(observed as SimpleStreamOptions, model, level))
     : inner.stream(model, context, observed)
   } catch (error) {
     // An adapter that throws before streaming (the Google one does for a missing key) fails the request.
@@ -162,17 +140,6 @@ function issue(
     else void operation.then(write)
   }
   return { stream, settle, refused: false }
-}
-
-/** The catalog's thinking level wins over whatever the session asked for; none means thinking off. */
-function withThinking(
-  options: SimpleStreamOptions,
-  modelId: string,
-  selection: ReadonlyArray<HeraAgentModel>
-): SimpleStreamOptions {
-  const { reasoning: _requested, ...rest } = options
-  const level = thinkingLevelFor(modelId, selection)
-  return level === undefined || level === "off" ? rest : { ...rest, reasoning: level }
 }
 
 type Events = AsyncIterator<AssistantMessageEvent>
@@ -215,16 +182,21 @@ async function drain(
 /**
  * Wraps a `ProviderStreams` with Hera's egress rules:
  *  - a model whose `baseUrl` host is off the allowlist fails closed, before any request;
- *  - `streamSimple` runs at the catalog's thinking level for the model, or with thinking off;
+ *  - a pinned run's request goes to the run's model, whatever the session's model is by then;
+ *  - `streamSimple` runs at Hera's thinking level for the model, or with thinking off;
  *  - one meter row per request from the last `usageMetadata` chunk, keyed `cf-aig-log-id`;
- *  - a primary that fails before any content is re-issued once on the catalog fallback, with every
+ *  - tool calls another model wrote are signed with the placeholder, which Gemini requires;
+ *  - a primary that fails before any content is re-issued once on the fallback, with every
  *    unsigned `functionCall` part of its history signed with the placeholder.
  */
 export function meteredStreams(inner: ProviderStreams, deps: MeteredStreamsDeps): ProviderStreams {
-  const run = (simple: boolean) => (model: Model<Api>, context: TranscriptContext, options?: Options) => {
+  const levelled = (model: Model<Api>): LevelledModel => ({ model, level: thinkingLevelFor(model.id, deps.selection) })
+  const run = (simple: boolean) => (requested: Model<Api>, context: TranscriptContext, options?: Options) => {
     const out = createAssistantMessageEventStream()
     const forward = async () => {
-      const primary = issue(inner, deps, simple, model, context, options)
+      const pinned = await deps.pinnedRun?.(options?.sessionId)
+      const chosen = pinned ?? levelled(requested)
+      const primary = issue(inner, deps, simple, chosen, context, withSignedForeignTurns(options, chosen.model))
       const events = primary.stream[Symbol.asyncIterator]()
       const held: AssistantMessageEvent[] = []
       let next = await events.next()
@@ -232,10 +204,10 @@ export function meteredStreams(inner: ProviderStreams, deps: MeteredStreamsDeps)
         held.push(next.value)
         next = await events.next()
       }
-      const fallback = deps.fallback
+      const fallback = pinned !== undefined ? pinned.fallback : deps.fallback && levelled(deps.fallback)
       const failedEmpty = !next.done && next.value.type === "error" && next.value.reason === "error"
       // A refusal is Hera's own decision, not a model failure: it never falls back.
-      if (failedEmpty && !primary.refused && fallback !== undefined && fallback.id !== model.id) {
+      if (failedEmpty && !primary.refused && fallback !== undefined && fallback.model.id !== chosen.model.id) {
         primary.settle()
         const second = issue(inner, deps, simple, fallback, context, withSignedFunctionCalls(options))
         return drain(out, second.stream[Symbol.asyncIterator](), undefined, [], second.settle, { context, options })
@@ -243,7 +215,7 @@ export function meteredStreams(inner: ProviderStreams, deps: MeteredStreamsDeps)
       return drain(out, events, next, held, primary.settle, { context, options })
     }
     forward().catch((error: unknown) => {
-      const failed = refusedStream(model, `agent_egress_failed: ${error instanceof Error ? error.name : "unknown"}`)
+      const failed = refusedStream(requested, `agent_egress_failed: ${error instanceof Error ? error.name : "unknown"}`)
       void drain(out, failed[Symbol.asyncIterator](), undefined, [], () => {})
     })
     return out

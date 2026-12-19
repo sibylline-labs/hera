@@ -1,17 +1,10 @@
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
-
-/**
- * The closed set of models a Hera agent can run. Dan's rev-3 ruling: Gemini API (not
- * Vertex), `gemma-4-26b-a4b-it` by default, `gemini-4-argon` at thinking `low` as the only fallback,
- * and never `gemini-2.5-flash`. Widening the set is an edit here, never a string at a call site.
- */
-export type HeraAgentModelId = "gemma-4-26b-a4b-it" | "gemini-4-argon" | "gemini-4-hydrogen"
-
-/** A model choice: a catalog id and, when the model thinks, the level it thinks at. */
-export interface HeraAgentModel {
-  readonly id: HeraAgentModelId
-  readonly thinkingLevel?: ModelThinkingLevel | undefined
-}
+import {
+  type HeraAgentModel,
+  type HeraGeminiModelId,
+  type HeraKnownAgentModelId,
+  isKnownModelId,
+} from "./model-id.js"
 
 /** The pi-ai provider id every catalog model is registered under. */
 export const HERA_AGENT_PROVIDER = "google"
@@ -29,6 +22,9 @@ const INPUT_LIMITS = {
  * cache read $0.075 per 1M tokens) were read from https://ai.google.dev/gemini-api/docs/models,
  * /pricing and /thinking on Nov-18-2026. `xhigh` is left unmapped: pi-ai@1.4.0 resolves Google levels
  * only up to `high` and throws on `xhigh`.
+ *
+ * `gemini-helium` and `gemini-4-neon`: limits read from the Gemini API's `models/<id>`, and each thinking
+ * level run against it, on Dec-19-2026. Neon refuses `minimal`; neither model can stop thinking.
  */
 
 /**
@@ -36,7 +32,7 @@ const INPUT_LIMITS = {
  * bump cannot move a context window, cost or thinking map under a consumer (the pins check moves Pi
  * as one group; this table moves with it by hand).
  */
-const ROWS: Readonly<Record<HeraAgentModelId, CatalogRow>> = {
+const ROWS: Readonly<Record<HeraKnownAgentModelId, CatalogRow>> = {
   "gemma-4-26b-a4b-it": {
     id: "gemma-4-26b-a4b-it",
     name: "Gemma 4 26B A4B IT",
@@ -76,21 +72,48 @@ const ROWS: Readonly<Record<HeraAgentModelId, CatalogRow>> = {
     maxTokens: 32_768,
     inputLimits: INPUT_LIMITS,
   },
+  "gemini-helium": {
+    id: "gemini-helium",
+    name: "Gemini Helium",
+    api: "google-generative-ai",
+    provider: HERA_AGENT_PROVIDER,
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    input: ["text", "image"],
+    cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    inputLimits: INPUT_LIMITS,
+  },
+  "gemini-4-neon": {
+    id: "gemini-4-neon",
+    name: "Gemini 4 Neon",
+    api: "google-generative-ai",
+    provider: HERA_AGENT_PROVIDER,
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    input: ["text", "image"],
+    cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    inputLimits: INPUT_LIMITS,
+  },
 }
 
-/** The ruled defaults: Gemma with thinking off, and Argon at `low` as the only fallback. */
-export const HeraAgentModels = {
-  default: { id: "gemma-4-26b-a4b-it" } as HeraAgentModel,
-  fallback: { id: "gemini-4-argon", thinkingLevel: "low" } as HeraAgentModel,
-  ids: Object.keys(ROWS) as ReadonlyArray<HeraAgentModelId>,
-} as const
+/**
+ * The row of an id with no catalog entry. Its cost is 0 because its price is unknown; the meter's
+ * token counts stay exact, so price such a run from them.
+ */
+function uncataloguedRow(id: HeraGeminiModelId): CatalogRow {
+  return { ...ROWS["gemini-helium"], id, name: id, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+}
 
-/** The pi-ai `Model` for a catalog id, routed at `baseUrl` with `headers`. */
+/** The pi-ai `Model` for an id, from its catalog row or the standard one, routed at `baseUrl` with `headers`. */
 export function catalogModel(
-  id: HeraAgentModelId,
+  id: HeraGeminiModelId,
   route: { readonly baseUrl: string; readonly headers: Readonly<Record<string, string>> }
 ): Model<Api> {
-  return { ...ROWS[id], baseUrl: route.baseUrl, headers: { ...route.headers } }
+  return { ...(isKnownModelId(id) ? ROWS[id] : uncataloguedRow(id)), baseUrl: route.baseUrl, headers: { ...route.headers } }
 }
 
 /** The thinking level a stream for `modelId` must run at, or `undefined` for thinking off. */

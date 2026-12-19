@@ -55,6 +55,10 @@ export const HERA_ERROR_CATALOG = {
     status: 400,
     publicMessage: "Agent tool input does not match its schema",
   },
+  agent_model_refused: {
+    status: 400,
+    publicMessage: "Agent model is not allowed",
+  },
 
   // 401 Unauthorized
   unauthorized: { status: 401, publicMessage: "Unauthorized" },

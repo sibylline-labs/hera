@@ -14,7 +14,7 @@
 
 | Factory Method | Default Code | HTTP Status | Selected Catalog Codes in Band |
 |---|---|---|---|
-| `HeraError.badRequest(msg?, opts?)` | `bad_request` | `400` | `bad_request`, `invalid_request`, `invalid_body`, `invalid_query`, `invalid_headers`, `invalid_params`, `invalid_json`, `invalid_rpc_input`, `invalid_cursor`, `agent_tool_input_invalid` |
+| `HeraError.badRequest(msg?, opts?)` | `bad_request` | `400` | `bad_request`, `invalid_request`, `invalid_body`, `invalid_query`, `invalid_headers`, `invalid_params`, `invalid_json`, `invalid_rpc_input`, `invalid_cursor`, `agent_tool_input_invalid`, `agent_model_refused` |
 | `HeraError.unauthorized(msg?, opts?)` | `unauthorized` | `401` | `unauthorized`, `invalid_token`, `revoked`, `org_mismatch`, `invalid_session`, `invalid_signature`, `token_expired` |
 | `HeraError.paymentRequired(msg?, opts?)` | `entitlement_lapsed` | `402` | `entitlement_lapsed`, `no_seat` |
 | `HeraError.forbidden(msg?, opts?)` | `forbidden` | `403` | `forbidden`, `scope_denied`, `insufficient_scope`, `origin_denied`, `admin_required`, `actor_kind_denied`, `linear_input_forbidden`, `agent_egress_host_denied` |
@@ -36,6 +36,10 @@ These codes are raised inside an agent Durable Object. They never reach an HTTP 
 #### `agent_tool_input_invalid`
 
 `400`. The model's raw tool arguments failed the tool's Effect Schema. Hera decodes the raw arguments strictly in Pi's `prepareArguments`, before Pi coerces them (for example, `{key:3}` against a string schema). Pi records the call as an error tool result for the model, and `execute` never runs. Fix: correct the tool's `input` schema or the prompt. The issue summary goes to the model and never to logs.
+
+#### `agent_model_refused`
+
+`400`. A model given in code (`Hera.agent`, `submit({ model })`, `HeraAgentEgress.make`, `HeraAgentModelDial.make`) has a malformed or banned `id` (`gemini-2.5-flash`) or an unknown `thinkingLevel`, or the model variable's name is not snake_case. The error names the field, never the value. A bad value in the managed variable itself never raises it: the run uses the code default. Fix: correct the value; check an untrusted id first with `HeraAgentModels.isAllowed`.
 
 #### `agent_egress_host_denied`
 

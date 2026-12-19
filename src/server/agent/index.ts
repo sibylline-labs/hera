@@ -4,9 +4,9 @@ import { agentTool } from "./tool/agent-tool.js"
 
 export { AI_GATEWAY_HOST, type HeraAgentEgressConfig } from "./egress/config.js"
 export { HERA_AGENT_EGRESS_HOSTS } from "./egress/allowlist.js"
-export { HeraAgentEgress, type HeraAgentEgressOptions, type HeraAgentUpstream } from "./egress/egress.js"
+export { HeraAgentEgress, type HeraAgentEgressModels, type HeraAgentEgressOptions, type HeraAgentUpstream } from "./egress/egress.js"
 export { HERA_AGENT_METER_TABLE, HeraAgentMeter, type HeraAgentMeterRow } from "./egress/meter.js"
-export { type HeraAgentModel, type HeraAgentModelId, HeraAgentModels } from "./models/catalog.js"
+export * from "./models/index.js"
 export {
   AgentEgressHostDeniedError,
   AgentEgressUnconfiguredError,
@@ -18,7 +18,7 @@ export type {
   HeraAgentReceipt,
   HeraAgentSubmit,
   HeraAgentTelemetryConfig,
-} from "./host/agent-host.js"
+} from "./host/types.js"
 export { HERA_COMPOSITE_JOB } from "./host/lifecycle-driver.js"
 export type { HeraAgentTool, HeraAgentToolContext, HeraAgentToolDef, HeraAgentToolOutput } from "./tool/agent-tool.js"
 
