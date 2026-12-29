@@ -25,6 +25,7 @@ export * from "./secret.js";
 export * from "./hex-key.js";
 export * from "./keyring.js";
 export * from "./primitives.js";
+export type { HeraSourceOutage, HeraStaleRead } from "./last-good.js";
 export * from "./managed-variables.js";
 export * from "./dials.js";
 

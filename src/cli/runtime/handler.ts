@@ -13,6 +13,7 @@ import type {
 import type { HeraCliAuthorityFor } from "./authority.js";
 import type { HeraCliCtxShape } from "./cli-ctx.js";
 import type { HeraCliHookEnv, HeraCliHookFn } from "./hooks.js";
+import type { HeraCliVerbLayer } from "./verb.js";
 
 type ArgsOfSpec<S> = S extends { readonly flags: infer F extends HeraCliFlags; readonly operands: infer O extends HeraCliOperands }
   ? HeraCliArgsOf<F, O>
@@ -31,7 +32,28 @@ export interface HeraCliHandler<A> extends HeraCliLoadedHandler<A> {
   readonly authority?: HeraCliAuthorityFor<A, string> | undefined;
 }
 
-type Run<A, R> = (args: A, ctx: HeraCliCtxShape) => Effect.Effect<unknown, ErisError, R | HeraCliHookEnv>;
+type Run<A, R> = (args: A, ctx: HeraCliCtxShape) => Effect.Effect<unknown, ErisError, R>;
+
+type HandlerOptionsArgs<R> = [Exclude<R, HeraCliHookEnv>] extends [never]
+  ? [options?: { readonly layer?: Layer.Layer<never, ErisError, never> | undefined }]
+  : [
+      options: {
+        readonly layer: Layer.Layer<
+          NoInfer<Exclude<R, HeraCliHookEnv>>,
+          ErisError,
+          never
+        >;
+      },
+    ];
+
+interface HeraCliAuthorizedHandlerBaseConfig<S, R, V extends string> {
+  readonly authority: HeraCliAuthorityFor<ArgsOfSpec<S>, V>;
+  readonly run: (
+    args: ArgsOfSpec<S>,
+    ctx: HeraCliCtxShape,
+    authority: HeraAuthorityCtx<NoInfer<V>>,
+  ) => Effect.Effect<unknown, ErisError, R>;
+}
 
 /**
  * A lazy verb's handler, typed by the verb's args spec (`defineArgs`), so the handler module and
@@ -41,19 +63,11 @@ type Run<A, R> = (args: A, ctx: HeraCliCtxShape) => Effect.Effect<unknown, ErisE
 export function handler<S, R = never>(
   spec: S,
   run: Run<ArgsOfSpec<S>, R>,
-  options?: { readonly layer?: Layer.Layer<R, ErisError, never> | undefined },
+  ...options: HandlerOptionsArgs<R>
 ): HeraCliHandler<ArgsOfSpec<S>>;
-export function handler<S, R, const V extends string>(
+export function handler<S, R = never, const V extends string = string>(
   spec: S,
-  config: {
-    readonly authority: HeraCliAuthorityFor<ArgsOfSpec<S>, V>;
-    readonly layer?: Layer.Layer<R, ErisError, never> | undefined;
-    readonly run: (
-      args: ArgsOfSpec<S>,
-      ctx: HeraCliCtxShape,
-      authority: HeraAuthorityCtx<NoInfer<V>>,
-    ) => Effect.Effect<unknown, ErisError, R | HeraCliHookEnv>;
-  },
+  config: HeraCliAuthorizedHandlerBaseConfig<S, R, V> & HeraCliVerbLayer<R>,
 ): HeraCliHandler<ArgsOfSpec<S>>;
 export function handler(
   _spec: unknown,

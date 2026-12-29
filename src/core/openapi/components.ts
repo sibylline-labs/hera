@@ -1,13 +1,18 @@
 /**
  * Effect schemas → OpenAPI 3.1 JSON Schemas sharing one `components.schemas` pool.
  *
- * Effect generates each schema (`Schema.toJsonSchemaDocument`) and rewrites its refs to
- * `#/components/schemas/<name>` (`JsonSchema.toMultiDocumentOpenApi3_1`); this module only merges
- * the per-schema definitions, refusing two different definitions under one name.
+ * Wire-side `Undefined` branches (`Schema.optional`, `Schema.withDecodingDefault`,
+ * `Schema.OptionFromOptional`, `Schema.UndefinedOr`) are normalized out of the schema's wire AST
+ * first so optional fields document as absent-or-`T` matching `HeraSchema` decoders. Effect then
+ * generates each schema (`Schema.toJsonSchemaDocument`) and rewrites its refs to
+ * `#/components/schemas/<name>` (`JsonSchema.toMultiDocumentOpenApi3_1`); this module merges the
+ * per-schema definitions, refusing two different definitions under one name.
  */
 
 import * as JsonSchema from "effect/JsonSchema"
 import * as Schema from "effect/Schema"
+import { assertExportablePatterns } from "../schema/json-schema/pattern-guard.js"
+import { wireSchema } from "../schema/json-schema/wire-ast.js"
 
 const COMPONENT_REF_PREFIX = "#/components/schemas/"
 
@@ -17,7 +22,8 @@ export class HeraOpenApiComponents {
 
   /** The OpenAPI JSON Schema for `schema`, with its definitions merged into the pool. */
   add(schema: Schema.Top, owner: string): JsonSchema.JsonSchema {
-    const doc = Schema.toJsonSchemaDocument(schema)
+    assertExportablePatterns(schema, owner)
+    const doc = Schema.toJsonSchemaDocument(wireSchema(schema))
     const openApi = JsonSchema.toMultiDocumentOpenApi3_1({
       dialect: doc.dialect,
       schemas: [doc.schema],

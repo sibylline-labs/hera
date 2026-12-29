@@ -1,4 +1,8 @@
 export {
+  type DetachedResult,
+  type DetachedSpec,
+  type InteractiveResult,
+  type InteractiveSpec,
   type RunCommandOptions,
   type RunCommandResult,
   type RunResult,

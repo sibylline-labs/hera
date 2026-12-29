@@ -1,12 +1,25 @@
 import "@total-typescript/ts-reset"
+import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { Hera, OrgId, type HeraRpcClient, type HeraRpcMethod } from "@sibylline-labs/hera"
+import {
+  Hera,
+  HeraAuthedCtx,
+  HeraCtx,
+  HeraError,
+  HeraPublicCtx,
+  type HeraRoute,
+  type HeraRpcClient,
+  type HeraRpcMethod,
+  HeraTenantCtx,
+  OrgId,
+} from "@sibylline-labs/hera"
 export * as root from "@sibylline-labs/hera"
 export * as durableObject from "@sibylline-labs/hera/durable-object"
 export * as server from "@sibylline-labs/hera/server"
 export * as worker from "@sibylline-labs/hera/worker"
 export * as agentTelemetry from "@sibylline-labs/hera/agent/telemetry"
 export * as agent from "@sibylline-labs/hera/agent"
+export * as v1 from "@sibylline-labs/hera/v1"
 
 const C0 = Schema.Struct({ orgId: OrgId, f0: Schema.String })
 const C1 = Schema.Struct({ orgId: OrgId, f1: Schema.String })
@@ -64,4 +77,128 @@ export function makeConsumerLargeClient(binding: ConsumerLargeRpc): ConsumerLarg
     },
   })
 }
+
+export function assertConsumerPublicRouteSpecGates(): ReadonlyArray<HeraRoute<Response>> {
+  const health = Hera.publicRoute({
+    name: "notebook.health",
+    method: "GET",
+    path: "/healthz",
+    handler: () => Effect.succeed(new Response("ok")),
+  })
+  const publicEcho = Hera.publicRoute({
+    name: "notebook.public",
+    method: "GET",
+    path: "/public",
+    handler: () =>
+      Effect.gen(function* () {
+        const pub = yield* HeraPublicCtx
+        return new Response(pub.requestId)
+      }),
+  })
+  const ctxEcho = Hera.publicRoute({
+    name: "notebook.ctx",
+    method: "GET",
+    path: "/ctx",
+    handler: () =>
+      Effect.gen(function* () {
+        const ctx = yield* HeraCtx
+        return new Response(ctx.requestId)
+      }),
+  })
+  void [publicEcho, ctxEcho]
+
+  const needsTenant = () =>
+    Effect.gen(function* () {
+      const ctx = yield* HeraTenantCtx
+      return new Response(ctx.orgId)
+    })
+  const needsAuthed = () =>
+    Effect.gen(function* () {
+      const ctx = yield* HeraAuthedCtx
+      return new Response(ctx.orgId)
+    })
+
+  // @ts-expect-error tenant handler must not compile on spec-form publicRoute under consumer tsconfig
+  Hera.router([Hera.publicRoute({ name: "leak.tenant", method: "GET", path: "/x", handler: needsTenant })])
+
+  // @ts-expect-error authed handler must not compile on spec-form publicRoute under consumer tsconfig
+  Hera.router([Hera.publicRoute({ name: "leak.authed", method: "GET", path: "/y", handler: needsAuthed })])
+
+  return [health]
+}
+
+export function assertConsumerRpcClientRawResponse(binding: {
+  portal(request: Request): Promise<Response>
+  portalNotFound(request: Request): Promise<Response & { readonly ok: false }>
+}): {
+  readonly direct: Effect.Effect<Response, HeraError, never>
+  readonly viaCall: Effect.Effect<Response, HeraError, never>
+  readonly narrowed: Effect.Effect<Response & { readonly ok: false }, HeraError, never>
+} {
+  const client = Hera.rpcClient(() => binding, { service: "accounts" })
+  const req = new Request("https://portal.example.test/me")
+  return {
+    direct: client.portal(req),
+    viaCall: client.call("portal", req),
+    narrowed: client.portalNotFound(req),
+  }
+}
+
+export function assertConsumerFnSpecHandlerParams(): void {
+  const Payload = Schema.Struct({ count: Schema.Number })
+  interface Env {
+    readonly ARCHIVE: string
+  }
+
+  const consumer = Hera.queueConsumer({
+    name: "consumer.archive",
+    schema: Payload,
+    handler: Hera.fn("consumer.archive")(function* (batch, env: Env) {
+      // @ts-expect-error batch is HeraQueueBatch<{ readonly count: number }>, never any
+      const badBatch: number = batch
+      const count: number | undefined = batch.messages[0]?.body.count
+      void [badBatch, count, env.ARCHIVE]
+      return yield* Effect.void
+    }),
+  })
+
+  const pub = Hera.publicRoute({
+    method: "POST",
+    path: "/items",
+    body: Payload,
+    handler: Hera.fn("consumer.pub")(function* (ctx) {
+      // @ts-expect-error ctx is HeraPublicRouteContext<...>, never any
+      const badCtx: number = ctx
+      void badCtx
+      return yield* Effect.succeed({ count: ctx.body.count })
+    }),
+  })
+
+  const authed = Hera.authedRoute({
+    method: "POST",
+    path: "/tenant/items",
+    body: Payload,
+    handler: Hera.fn("consumer.authed")(function* (ctx) {
+      // @ts-expect-error ctx is HeraAuthedRouteContext<...>, never any
+      const badCtx: number = ctx
+      void badCtx
+      return yield* Effect.succeed({ count: ctx.body.count, orgId: ctx.orgId })
+    }),
+  })
+
+  const rpc = Hera.rpcMethod("ping", {
+    handler: Hera.fn("consumer.rpc")(function* (input, ctx) {
+      // @ts-expect-error schemaless input is unknown, never any
+      const badIn: number = input
+      // @ts-expect-error ctx is HeraRpcHandlerContext, never any
+      const badCtx: number = ctx
+      void [badIn, badCtx]
+      return yield* Effect.succeed("pong")
+    }),
+  })
+
+  void [consumer, pub, authed, rpc]
+}
+
+
 

@@ -3,28 +3,22 @@ import { Hera, type HeraAgentEgressConfig } from "@sibylline-labs/hera/agent"
 import {
   type HeraAgentModel,
   HeraAgentModelDial,
-  type HeraAgentModelId,
   HeraAgentModels,
   type HeraKnownAgentModelId,
+  HeraModelTiers,
 } from "@sibylline-labs/hera/agent/models"
 
-// A total table keyed by `HeraAgentModelId` must keep compiling when the catalog gains a model.
-export const prices: Readonly<Record<HeraAgentModelId, number>> = {
-  "gemma-4-26b-a4b-it": 1,
-  "gemini-4-argon": 2,
-  "gemini-4-hydrogen": 3,
-}
 export const known: HeraKnownAgentModelId = "gemini-helium"
 
 /** An untrusted string becomes a model only through the check. */
-export const checked = (id: string): HeraAgentModel => (HeraAgentModels.isAllowed(id) ? { id } : HeraAgentModels.default)
+export const checked = (id: string): HeraAgentModel => (HeraAgentModels.isAllowed(id) ? { id } : HeraModelTiers.resolve({ tier: "flash", effort: "low" }))
 
 // @ts-expect-error: an unchecked string is not a model id
 export const unchecked = (id: string): HeraAgentModel => ({ id })
 
 /** A caller with no agent reads the same dial. */
 const readers = HeraConfig.dialReaders()
-export const draftModel = HeraAgentModelDial.make({ name: "draft_model", model: { id: "gemini-helium", thinkingLevel: "low" } })
+export const draftModel = HeraAgentModelDial.make({ name: "draft_model", model: { tier: "flash", effort: "low" } })
   .read(readers.reader({ token: undefined, base: undefined }))
 
 interface Env {
@@ -39,6 +33,7 @@ export class Dialled extends Hera.agent<Env>({
   agent: "consumer.agent@1",
   instructions: "",
   tools: () => [],
+  model: { tier: "flash", effort: "medium" },
   variables: (env) => readers.reader({ token: env.LOGFIRE_READ_TOKEN, base: env.LOGFIRE_BASE_URL }),
   egress: (env) => env.egress,
 }) {
@@ -48,3 +43,12 @@ export class Dialled extends Hera.agent<Env>({
     return receipt.model?.id
   }
 }
+
+declare const egress: HeraAgentEgressConfig
+const base = { service: "consumer", agent: "consumer.agent@1", instructions: "", tools: () => [], egress: () => egress }
+
+// @ts-expect-error: an agent asks for a tier; a specific model is named in its managed variable
+export class NamesAModel extends Hera.agent({ ...base, model: { id: "gemini-helium", thinkingLevel: "low" } }) {}
+
+// @ts-expect-error: the fallback is a tier too
+export class NamesAFallback extends Hera.agent({ ...base, fallback: { id: "gemini-4-neon" } }) {}

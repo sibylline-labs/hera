@@ -1,0 +1,13 @@
+{
+  // Bun CLI consumer shape where `NodeJS.Process` inherits `on` from `EventEmitter` and `bun-types`
+  // adds `on(event: "memoryPressure", ...)`, shadowing `Process.on`.
+  "extends": "../pure/tsconfig.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "typeRoots": ["./type-roots"],
+    "types": ["bun"],
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["*.ts"]
+}

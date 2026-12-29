@@ -52,7 +52,7 @@ function capturingLogger(throwOnWrite = false) {
 const fail = (error: HeraError) => () => Effect.fail(error)
 
 describe("Hera.queueConsumer", () => {
-  // admits: a clean batch is acked exactly once with decoded bodies; ackAll is a runtime call no type sees.
+  // admits: integration: decodeQueueBatch -> Hera.fn span enrichment -> settleQueueExit -> batch.ackAll() across real queue modules must settle valid decoded bodies once without emitting error log lines.
   it("acks a fully valid batch once and hands the handler decoded bodies", async () => {
     const { logger, lines } = capturingLogger()
     let seen: HeraQueueBatch<{ readonly id: string; readonly n: number }> | undefined
@@ -60,9 +60,7 @@ describe("Hera.queueConsumer", () => {
       name: "Events.archive",
       schema: Event,
       logger,
-      handler: Hera.fn("Events.archive")(function* (
-        batch: HeraQueueBatch<{ readonly id: string; readonly n: number }>
-      ) {
+      handler: Hera.fn("Events.archive")(function* (batch) {
         seen = batch
       }),
     })
@@ -119,10 +117,11 @@ describe("Hera.queueConsumer", () => {
     expect(lines[0]?.["delaySeconds"]).toBe(120)
   })
 
-  // admits: the spec delay applies without retryAfter and is clamped to Cloudflare's 12h ceiling.
+  // admits: algorithmic: the spec delay applies without a usable retryAfter, and either one is clamped to
+  // Cloudflare's 0 to 24 h in whole seconds; NaN or Infinity read as 0 would hot-loop the queue.
   it("retries a retryable HeraError without retryAfter after the spec delay, clamped", async () => {
-    const retryable = HeraError.serviceUnavailable("down", { fields: { retryable: true } })
-    const run = async (retryDelaySeconds: number) => {
+    const run = async (retryDelaySeconds: number, retryAfter?: number) => {
+      const retryable = HeraError.serviceUnavailable("down", { retryAfter, fields: { retryable: true } })
       const consume = Hera.queueConsumer({
         name: "q",
         retryDelaySeconds,
@@ -133,8 +132,23 @@ describe("Hera.queueConsumer", () => {
       await consume(batch, {})
       return settled
     }
-    expect(await run(45)).toEqual([{ kind: "retry", options: { delaySeconds: 45 } }])
-    expect(await run(10 ** 9)).toEqual([{ kind: "retry", options: { delaySeconds: 43_200 } }])
+    const { NaN: nan, POSITIVE_INFINITY: never } = Number
+    for (const [spec, retryAfter, delaySeconds] of [
+      [45, undefined, 45],
+      [10 ** 9, undefined, 86_400],
+      [-5, undefined, 0],
+      [nan, undefined, 30],
+      [never, undefined, 30],
+      [45, 86_400, 86_400],
+      [45, 86_401, 86_400],
+      [45, 1.5, 2],
+      [45, -1, 0],
+      [45, nan, 45],
+      [45, never, 45],
+      [nan, never, 30],
+    ] as const) {
+      expect(await run(spec, retryAfter)).toEqual([{ kind: "retry", options: { delaySeconds } }])
+    }
   })
 
   // admits: the documented 30 s default delay; a silent 0 would hot-loop the queue.

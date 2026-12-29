@@ -50,7 +50,7 @@ let mf: Miniflare | undefined
 
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true })
-  // esbuild with wrangler's workerd settings: production bundles this way. Bun's bundler wraps
+  // esbuild with the workerd settings `cf` builds with: production bundles this way. Bun's bundler wraps
   // pi-ai's cyclic modules in lazy initialisers whose order breaks `observeModelRequest`.
   await build({
     entryPoints: [join(import.meta.dirname, "fixture", "agent-worker.ts")],
@@ -61,7 +61,7 @@ beforeAll(async () => {
     target: "es2022",
     conditions: ["workerd", "worker", "browser"],
     mainFields: ["module", "main"],
-    // `nodejs_compat` serves Node builtins under both spellings, as wrangler leaves them external.
+    // `nodejs_compat` serves Node builtins under both spellings, as `cf` leaves them external.
     external: ["cloudflare:workers", "node:*", ...builtinModules],
     logLevel: "error",
   })
@@ -139,7 +139,7 @@ async function until(name: string, done: (o: Observed) => boolean): Promise<Obse
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe("Hera.agent on workerd", () => {
-  // admits: an eviction stranding the run, a replay repeating a side effect, or a restart starting a new trace.
+  // admits: boundary-io: an eviction stranding the run, a replay repeating a side effect, a restart starting a new trace, or a phase's telemetry span dropping across evictions on workerd.
   test("settles through three forced evictions: one side effect per callId, one trace id", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FB1"
     const receipt = await call<{ accepted: boolean }>(name, "start", "&script=chaos&operation=op-chaos")
@@ -175,7 +175,13 @@ describe("Hera.agent on workerd", () => {
     expect(settled.taskTraceIds.length).toBeGreaterThanOrEqual(3)
     const runTrace = settled.taskTraceIds[0]
     expect(new Set(settled.taskTraceIds)).toEqual(new Set([runTrace]))
-    const exported = spans.filter((s) => /^(chat|execute_tool) /.test(s.name))
+    await call(name, "flush")
+    const exportedForRun = () => spans.filter((s) => /^(chat|execute_tool) /.test(s.name))
+    const exportDeadline = Date.now() + DEADLINE_MS
+    while (Date.now() < exportDeadline && exportedForRun().length === 0) {
+      await sleep(50)
+    }
+    const exported = exportedForRun()
     expect(exported.length).toBeGreaterThanOrEqual(1)
     expect(new Set(exported.map((s) => s.traceId))).toEqual(new Set([runTrace]))
     expect(dangling(exported)).toEqual([])
@@ -256,5 +262,23 @@ describe("Hera.agent on workerd", () => {
     expect(metadataOnly.length).toBeGreaterThan(0)
     const contentKeys = ["gen_ai.system_instructions", "gen_ai.input.messages", "gen_ai.output.messages", "gen_ai.tool.call.arguments", "gen_ai.tool.call.result"]
     for (const span of metadataOnly) for (const key of contentKeys) expect(span.attributes[key], `${span.name} ${key}`).toBeUndefined()
+  }, 30_000)
+
+  // admits: boundary-io: an agent statement back on the raw handle drops out of the SQL cost meter in silence, and only workerd's cursor shows a trace lookup scanning Pi's whole task table.
+  test("the agent's own SQL is metered, and the trace lookup reads one row behind 2,000 newer tasks", async () => {
+    const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FB6"
+    const receipt = await call<{ session: string }>(name, "start", "&ns=content&operation=op-cost")
+    const deadline = Date.now() + DEADLINE_MS
+    const meterWrites = async () => (await call<ReadonlyArray<string>>(name, "sqlShapes", "&ns=content")).filter((s) => s.startsWith("INSERT OR IGNORE INTO _hera_agent_meter"))
+    while (Date.now() < deadline && (await meterWrites()).length < 2) await sleep(100)
+    expect(await meterWrites()).toHaveLength(2) // one per model request
+
+    const before = await call<{ traceparent: string }>(name, "carrier", `&ns=content&session=${receipt.session}`)
+    const behind = await call<{
+      carrier: { traceparent: string } | null
+      lookup: ReadonlyArray<{ op: string; rowsRead: number; hot: boolean }>
+    }>(name, "carrierBehind", `&ns=content&session=${receipt.session}&count=2000`)
+    expect(behind.carrier?.traceparent).toBe(before.traceparent)
+    expect(behind.lookup).toEqual([expect.objectContaining({ op: "exec", rowsRead: 1, hot: false })])
   }, 30_000)
 })

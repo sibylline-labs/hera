@@ -1,11 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { scrubFreeText } from "../errors/scrubber.js";
-import { isPidAlive } from "../fs/lock-helpers.js";
-import { psSnapshot, signalTree, subtree } from "./runner.js";
+import {
+  USE_PROCESS_GROUP, hasAnyLiveTarget, hasLiveDescendants, interruptTrackedSubtree,
+  refreshTrackedTree, registerLiveChild, signalTrackedSubtree, unregisterLiveChild,
+} from "./process-group.js";
 import type { RunResult, RunSpec } from "./types.js";
 
-const DEFAULT_KILL_GRACE_MS = 2_000;
+export const DEFAULT_KILL_GRACE_MS = 2_000;
 const POST_SIGKILL_PIPE_WAIT_MS = 50;
+export const POST_SIGKILL_REAP_WAIT_MS = 2_000;
+export const POST_SIGKILL_REAP_POLL_MS = 10;
 
 /**
  * Builds child environment, stripping `BUN_CONFIG_VERBOSE_FETCH` and setting
@@ -29,19 +33,6 @@ export function buildChildEnv(
   return merged;
 }
 
-const liveChildren = new Set<ChildProcess>();
-let exitHandlersInstalled = false;
-
-function installExitHandlers(): void {
-  if (exitHandlersInstalled) return;
-  exitHandlersInstalled = true;
-  process.on("exit", () => {
-    for (const child of liveChildren) {
-      if (child.pid !== undefined) signalTree(child.pid, "SIGTERM");
-    }
-  });
-}
-
 function destroyChildStreams(proc: ChildProcess): void {
   try {
     proc.stdout?.destroy();
@@ -52,44 +43,32 @@ function destroyChildStreams(proc: ChildProcess): void {
   }
 }
 
-function signalProcOrTree(
-  proc: ChildProcess,
-  sig: NodeJS.Signals,
-  trackedPids: Set<number>,
-): void {
-  if (proc.pid !== undefined) {
-    for (const p of signalTree(proc.pid, sig, trackedPids)) trackedPids.add(p);
-  } else {
-    try {
-      proc.kill(sig);
-    } catch {
-      // Ignore
-    }
-  }
-}
-
 export function executeChildProcess(spec: RunSpec): {
   readonly promise: Promise<RunResult>;
   readonly interrupt: () => Promise<void>;
 } {
-  installExitHandlers();
-
   const killGraceMs = spec.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   let child: ChildProcess | undefined;
   let settled = false;
   let timedOut = false;
   let escalated = false;
   let spawned = false;
+  let procClosed = false;
+  let pipesDrained = false;
+  let reapDeadline = 0;
   const trackedPids = new Set<number>();
+  const trackedPgids = new Set<number>();
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let escalateTimer: ReturnType<typeof setTimeout> | undefined;
-  let postKillTimer: ReturnType<typeof setTimeout> | undefined;
+  let postKillPipeTimer: ReturnType<typeof setTimeout> | undefined;
+  let reapPollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const clearTimers = (): void => {
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
     if (escalateTimer !== undefined) clearTimeout(escalateTimer);
-    if (postKillTimer !== undefined) clearTimeout(postKillTimer);
-    timeoutTimer = escalateTimer = postKillTimer = undefined;
+    if (postKillPipeTimer !== undefined) clearTimeout(postKillPipeTimer);
+    if (reapPollTimer !== undefined) clearTimeout(reapPollTimer);
+    timeoutTimer = escalateTimer = postKillPipeTimer = reapPollTimer = undefined;
   };
 
   let resolvePromise!: (res: RunResult) => void;
@@ -101,6 +80,7 @@ export function executeChildProcess(spec: RunSpec): {
       child = spawn(spec.cmd, [...(spec.args ?? [])], {
         cwd: spec.cwd,
         env: buildChildEnv(spec.env),
+        detached: USE_PROCESS_GROUP,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (err) {
@@ -116,7 +96,11 @@ export function executeChildProcess(spec: RunSpec): {
     }
 
     const proc = child;
-    liveChildren.add(proc);
+    if (proc.pid !== undefined) {
+      trackedPids.add(proc.pid);
+      if (USE_PROCESS_GROUP) trackedPgids.add(proc.pid);
+    }
+    registerLiveChild(proc, trackedPids, trackedPgids);
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
 
@@ -124,7 +108,7 @@ export function executeChildProcess(spec: RunSpec): {
       if (settled) return;
       settled = true;
       clearTimers();
-      liveChildren.delete(proc);
+      unregisterLiveChild(proc);
       resolve({
         exitCode: timedOut ? 124 : (code ?? 1),
         stdout: Buffer.concat(outChunks).toString("utf8"),
@@ -135,9 +119,33 @@ export function executeChildProcess(spec: RunSpec): {
       });
     };
 
+    const scheduleReapPoll = (): void => {
+      if (settled || reapPollTimer !== undefined) return;
+      reapPollTimer = setTimeout(() => {
+        reapPollTimer = undefined;
+        pollPostKillReap();
+      }, POST_SIGKILL_REAP_POLL_MS);
+      reapPollTimer.unref?.();
+    };
+
+    const pollPostKillReap = (): void => {
+      if (settled) return;
+      const live = hasAnyLiveTarget(trackedPids, trackedPgids);
+      if ((!live && (procClosed || pipesDrained)) || Date.now() >= reapDeadline) {
+        destroyChildStreams(proc);
+        finish(124);
+        return;
+      }
+      if (live) signalTrackedSubtree(proc, "SIGKILL", trackedPids, trackedPgids);
+      scheduleReapPoll();
+    };
+
     proc.once("spawn", () => {
       spawned = true;
-      if (proc.pid !== undefined) trackedPids.add(proc.pid);
+      if (proc.pid !== undefined) {
+        trackedPids.add(proc.pid);
+        if (USE_PROCESS_GROUP) trackedPgids.add(proc.pid);
+      }
     });
 
     proc.stdout?.on("data", (chunk: Buffer) => {
@@ -168,18 +176,20 @@ export function executeChildProcess(spec: RunSpec): {
       timeoutTimer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        signalProcOrTree(proc, "SIGTERM", trackedPids);
+        signalTrackedSubtree(proc, "SIGTERM", trackedPids, trackedPgids);
         escalateTimer = setTimeout(() => {
           if (settled) return;
           escalated = true;
-          signalProcOrTree(proc, "SIGKILL", trackedPids);
-          postKillTimer = setTimeout(() => {
-            if (!settled) {
-              destroyChildStreams(proc);
-              finish(124);
-            }
+          reapDeadline = Date.now() + POST_SIGKILL_REAP_WAIT_MS;
+          signalTrackedSubtree(proc, "SIGKILL", trackedPids, trackedPgids);
+          postKillPipeTimer = setTimeout(() => {
+            if (settled) return;
+            pipesDrained = true;
+            destroyChildStreams(proc);
+            pollPostKillReap();
           }, POST_SIGKILL_PIPE_WAIT_MS);
-          postKillTimer.unref?.();
+          postKillPipeTimer.unref?.();
+          scheduleReapPoll();
         }, killGraceMs);
         escalateTimer.unref?.();
       }, spec.timeoutMs);
@@ -194,12 +204,14 @@ export function executeChildProcess(spec: RunSpec): {
     });
 
     proc.on("close", (code) => {
+      procClosed = true;
       if (timedOut && proc.pid !== undefined) {
-        for (const p of subtree(proc.pid, psSnapshot())) trackedPids.add(p);
-        const surviving = Array.from(trackedPids).some(
-          (p) => p !== proc.pid && isPidAlive(p),
-        );
-        if (surviving && !escalated) return;
+        if (escalated) {
+          pollPostKillReap();
+          return;
+        }
+        refreshTrackedTree(proc.pid, trackedPids, trackedPgids);
+        if (hasLiveDescendants(proc.pid, trackedPids, trackedPgids, true)) return;
       }
       finish(code);
     });
@@ -209,31 +221,20 @@ export function executeChildProcess(spec: RunSpec): {
     clearTimers();
     const proc = child;
     if (!proc) return;
-    liveChildren.delete(proc);
+    unregisterLiveChild(proc);
 
     const rootPid = proc.pid;
-    if (rootPid !== undefined) {
-      signalProcOrTree(proc, "SIGTERM", trackedPids);
-      const deadline = Date.now() + killGraceMs;
-      while (
-        Date.now() < deadline &&
-        Array.from(trackedPids).some(isPidAlive)
-      ) {
-        await new Promise((r) => setTimeout(r, 15));
-      }
-      if (Array.from(trackedPids).some(isPidAlive)) {
-        escalated = true;
-        signalProcOrTree(proc, "SIGKILL", trackedPids);
-        const killDeadline = Date.now() + POST_SIGKILL_PIPE_WAIT_MS;
-        while (
-          Date.now() < killDeadline &&
-          Array.from(trackedPids).some(isPidAlive)
-        ) {
-          await new Promise((r) => setTimeout(r, 10));
-        }
-      }
-    } else {
-      signalProcOrTree(proc, "SIGKILL", trackedPids);
+    if (
+      await interruptTrackedSubtree(
+        proc,
+        killGraceMs,
+        POST_SIGKILL_REAP_WAIT_MS,
+        POST_SIGKILL_REAP_POLL_MS,
+        trackedPids,
+        trackedPgids,
+      )
+    ) {
+      escalated = true;
     }
 
     destroyChildStreams(proc);

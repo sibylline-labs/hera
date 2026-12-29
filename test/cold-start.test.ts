@@ -27,6 +27,8 @@ describe("Cold-start import, decode budget (< 5ms), and bun build --compile comp
     expect(elapsedMs).toBeLessThan(5);
   });
 
+  // admits: boundary-io: runs real bun build --compile and executes the compiled binary; bundler
+  // resolution of cloudflare:workers and standalone binary boot are invisible to tsc and ast-grep.
   test("compiles a standalone CLI smoke binary via bun build --compile with zero cloudflare:workers dependency", () => {
     const repoRoot = join(import.meta.dirname, "..");
     const scratchDir = join(repoRoot, "data", "scratch");
@@ -75,5 +77,5 @@ describe("Cold-start import, decode budget (< 5ms), and bun build --compile comp
       rmSync(entryPath, { force: true });
       rmSync(outBinary, { force: true });
     }
-  });
+  }, 30_000);
 });

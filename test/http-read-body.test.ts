@@ -6,6 +6,7 @@ import {
   HeraBodyReadError,
   HeraHttp,
   readBody,
+  readBytesBounded,
   type HeraReadBodyOptions,
 } from "../src/core/http/index"
 
@@ -69,6 +70,22 @@ describe("HeraHttp.readBody — a handler-callable capped body read", () => {
     expect(await reasonOf(post(stream), JSON_CAP)).toBe("too_large")
     expect(seen.pulled).toBeLessThanOrEqual(CAP + 16)
     expect(seen.cancelled).toBe(true)
+  })
+
+  // admits: boundary-io: awaiting the cancel at the cap, which holds the read for ever on a source
+  // whose own cancel never settles; stream settlement is runtime
+  it("answers truncated when the source's cancel never settles, and still cancels it", async () => {
+    let cancelled = false
+    const stream = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(CAP)),
+      cancel: () => {
+        cancelled = true
+        return new Promise<void>(() => {})
+      },
+    })
+    const read = await readBytesBounded(stream, CAP - 1)
+    expect(read).toMatchObject({ truncated: true, byteLength: CAP - 1 })
+    expect(cancelled).toBe(true)
   })
 
   // admits: an off-by-one refusing a body of exactly maxBytes; a byte count is runtime-only

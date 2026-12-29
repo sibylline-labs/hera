@@ -1,9 +1,11 @@
 export {
   REDACTION_CLASSES,
   type RedactionClass,
+  type ScrubClass,
   type ScrubFreeTextResult,
   scrubFreeText,
 } from "./scrubber.js";
+export { type TokenPrefix, registerTokenPrefixes } from "./token-prefixes.js";
 export {
   ErisError,
   ErisErrorClass,

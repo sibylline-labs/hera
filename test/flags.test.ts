@@ -2,7 +2,7 @@ import { Redacted } from "effect"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { describe, expect, it } from "vitest"
-import { HeraFlags, type LogEntry } from "../src/index"
+import { HeraFlags, type HeraOfrepOptions, type LogEntry } from "../src/index"
 import { HeraTest } from "../src/testing/index"
 import { EMPTY_PROJECT, FLAG_NOT_FOUND_ENTRY, ORG_A, ORG_B, PROBE_FLAG, targeted } from "./fixtures/ofrep"
 
@@ -57,7 +57,51 @@ async function runLogged<A>(effect: Effect.Effect<A>) {
 const orgA = { targetingKey: ORG_A }
 const orgB = { targetingKey: ORG_B }
 
+// Type rung: omitting `base` is refused at compile time, while `string | undefined` compiles.
+export function ofrepRequiresBase(optBase: string | undefined): void {
+  // @ts-expect-error base is required so a bearer never falls back to a default host
+  HeraFlags.ofrep({ token: Redacted.make(TOKEN) })
+  HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: optBase })
+}
+
 describe("HeraFlags.ofrep", () => {
+  // admits: boundary-io: a bearer token sent to a relative host or a TypeError thrown when base is omitted at runtime, undefined, empty, blank, or slash-only; tsc only sees an omitted key on typed callers
+  it.each<[string, (fetch: typeof globalThis.fetch) => ReturnType<typeof HeraFlags.ofrep>]>([
+    [
+      "an omitted base",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), fetch } as unknown as HeraOfrepOptions),
+    ],
+    [
+      "an undefined base",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: undefined, fetch }),
+    ],
+    [
+      "an empty base",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "", fetch }),
+    ],
+    [
+      "a blank base",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "   ", fetch }),
+    ],
+    [
+      "a slash-only base",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "///", fetch }),
+    ],
+  ])("%s with a token answers unconfigured and never calls fetch", async (_label, build) => {
+    const fake = fakeFetch(logfire)
+    const flags = build(fake.fetch)
+    const { value, warns, lines } = await runLogged(flags.evaluate(PROBE_FLAG, Schema.Boolean, orgA, false))
+    expect(value).toEqual({ value: false, source: "fallback", reason: "unconfigured" })
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toMatchObject({
+      msg: HeraFlags.FALLBACK_EVENT,
+      event: HeraFlags.FALLBACK_EVENT,
+      flag: PROBE_FLAG,
+      reason: "unconfigured",
+    })
+    expect(JSON.stringify([value, lines])).not.toContain(TOKEN)
+    expect(fake.calls).toEqual([])
+  })
   // admits: the org's override ignored, or one org's answer served to another; runtime targeting
   it("answers the targeted value for a matching org and the default for another", async () => {
     const { flags, calls } = reader(logfire)
@@ -112,7 +156,7 @@ describe("HeraFlags.ofrep", () => {
     )
     expect(value).toEqual([{ value: false, source: "fallback", reason }, false, false])
     expect(warns).toHaveLength(1)
-    expect(warns[0]).toMatchObject({ msg: HeraFlags.FALLBACK_EVENT, flag: PROBE_FLAG, reason })
+    expect(warns[0]).toMatchObject({ msg: HeraFlags.FALLBACK_EVENT, event: HeraFlags.FALLBACK_EVENT, flag: PROBE_FLAG, reason })
     const everything = JSON.stringify([value, lines])
     expect(everything).not.toContain(TOKEN)
     expect(everything).not.toContain("BODY-MARKER")

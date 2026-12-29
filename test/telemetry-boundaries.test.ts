@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import { createHeraLogger, Hera, HeraBoundaryDefect, type HeraMigration, type LogEntry } from "../src/index"
 import { makeTestDurableObjectState } from "../src/testing/durable-object/index"
 import { GITLEAKS_FIXTURES } from "./fixtures/gitleaks-secrets.js"
-import { attr, logsOf, makeTelemetryHarness, spansOf } from "./telemetry-helpers.js"
+import { makeTelemetryHarness } from "./telemetry-helpers.js"
 
 const SECRET = GITLEAKS_FIXTURES["github-pat"]!
 const CALLER_TP = `00-${"c".repeat(32)}-${"d".repeat(16)}-01`
@@ -26,7 +26,7 @@ describe("route boundaries open and end an invocation", () => {
       })
       expect(res.status).toBe(200)
       await h.settle()
-      const traced = h.posts.some((p) => spansOf(p).some((s) => s.traceId === "c".repeat(32)))
+      const traced = h.spans().some((s) => s.traceId === "c".repeat(32))
       expect(traced).toBe(trace === "internal")
     }
   })
@@ -44,8 +44,8 @@ describe("route boundaries open and end an invocation", () => {
     const res = await dies(new Request("https://svc.test/d"), { telemetry: h })
     expect(res.status).toBe(503)
     await h.settle()
-    const span = spansOf(h.posts.find((p) => p.path === "/v1/traces")).find((s) => s.name === "GET /d")!
-    expect(attr(span, "logfire.exception.fingerprint")).toMatch(/^[0-9a-f]{16}$/)
+    const span = h.spans().find((s) => s.name === "GET /d")!
+    expect(span.attributes["logfire.exception.fingerprint"]).toMatch(/^[0-9a-f]{16}$/)
     expect(JSON.stringify(h.posts)).not.toContain(SECRET)
   })
 })
@@ -63,7 +63,7 @@ describe("rpcMethod and queueConsumer", () => {
     const result = await method(undefined, { traceparent: CALLER_TP } as never)
     expect(result.ok).toBe(false)
     await h.settle()
-    const spans = spansOf(h.posts.find((p) => p.path === "/v1/traces"))
+    const spans = h.spans()
     expect(spans.map((s) => s.traceId)).toContain("c".repeat(32))
   })
 
@@ -78,7 +78,7 @@ describe("rpcMethod and queueConsumer", () => {
     const messages = [{ id: "m1", timestamp: new Date(), attempts: 1, body: {}, ack() {}, retry() {} }]
     await consumer({ queue: "q", messages, ackAll() {}, retryAll() {} }, {}, { waitUntil: h.waitUntil })
     await h.settle()
-    expect(logsOf(h.posts[0]).map((r) => r.body)).toEqual([{ stringValue: "queue.slowish" }])
+    expect(h.logs().map((r) => r.body)).toEqual(["queue.slowish"])
   })
 })
 

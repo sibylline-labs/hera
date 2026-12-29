@@ -1,7 +1,7 @@
 import { SyncTx } from "../../durable-object/sql/sync-effect.js"
 import type { HeraSqlError, SyncEffect } from "../../durable-object/types.js"
 import type { HeraAmbientReader, HeraAmbientTx } from "../types.js"
-import { LIVE_STATES, type PermitContext } from "./schema.js"
+import { LIVE_STATES, PROPOSAL_KINDS, type PermitContext } from "./schema.js"
 import { dayStart, readPolicy } from "./scopes.js"
 import type {
   HeraAmbientPolicy,
@@ -16,6 +16,7 @@ export function refusalOf(
   kind: HeraAmbientPostKind
 ): Extract<HeraAmbientReserved, { granted: false }>["reason"] | null {
   if (policy.trust !== "internal") return "trust"
+  if (kind === "invited_proposal" || kind === "invited_reply") return null
   if (policy.posture === "shadow") return "posture"
   if (kind === "autonomous" && policy.posture !== "autonomous_safe") return "posture"
   const spent =
@@ -37,7 +38,7 @@ export function reservePost(
     if (reason !== null) {
       return { granted: false, reason } satisfies HeraAmbientReserved
     }
-    const proposal = request.kind === "proposal" ? request : undefined
+    const proposal = request.kind === "proposal" || request.kind === "invited_proposal" ? request : undefined
     yield* permit.machine.insert(tx, {
       scope: request.scope,
       thread: request.thread ?? null,
@@ -63,7 +64,7 @@ export function markPosted(
     const opened = yield* permit.machine.transition(tx, id, {
       from: ["reserved"],
       to: "open",
-      where: "kind = 'proposal'",
+      where: PROPOSAL_KINDS,
       set: { ref },
     })
     if (opened.matched) return true

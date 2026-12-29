@@ -1,0 +1,32 @@
+id: hera-callback-answer-via-helper
+valid:
+  - |
+    import { isEffectResult } from "../../core/fn/callback-result.js";
+    if (isEffectResult(out)) {}
+  - |
+    const p = Promise.resolve(1);
+  - |
+    if (out instanceof Error) {}
+  - |
+    if (out instanceof PromiseLike) {}
+  - |
+    const k = obj.isEffectLike;
+invalid:
+  - |
+    if (Effect.isEffect(out)) {}
+  - |
+    import { isEffect } from "effect/Effect";
+  - |
+    import { isEffect as isE } from "effect/Effect";
+    if (isE(out)) {}
+  - |
+    import * as E from "effect/Effect";
+    if (E.isEffect(out)) {}
+  - |
+    if (Effect["isEffect"](out)) {}
+  - |
+    const xs = list.filter(Effect.isEffect);
+  - |
+    if (out instanceof Promise) {}
+  - |
+    const isP = (x: unknown) => x instanceof Promise;

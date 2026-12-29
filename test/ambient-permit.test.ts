@@ -7,6 +7,7 @@ import {
   HeraAmbientConfigError,
   HeraAmbientPermit,
   type HeraAmbientFeedback,
+  type HeraAmbientPostKind,
   type HeraAmbientPosture,
   type HeraAmbientTrust,
   type HeraAmbientTx,
@@ -180,13 +181,88 @@ describe("proposals", () => {
   })
 })
 
+describe("invited posts", () => {
+  // admits: integration: the posture, budget, open and claim guards each match on kind; one that misses the
+  // invited kinds refuses, strands or charges a post somebody asked for.
+  it("carries an invited proposal through a shadow scope, once, on no budget", () => {
+    const channels = make()
+    const reserve = (kind: "invited_proposal" | "invited_reply", trust: HeraAmbientTrust = "internal") =>
+      channels.tx((tx) => PERMIT.reserve(tx, { scope: "c1", trust, kind, workKind: "run", payload: "start it" }, T0))
+    expect(reserve("invited_proposal", "untrusted")).toEqual({ granted: false, reason: "trust" })
+    expect(reserve("invited_reply", "external")).toEqual({ granted: false, reason: "trust" })
+
+    const reserved = reserve("invited_proposal")
+    expect(reserve("invited_reply")).toMatchObject({ granted: true })
+    channels.tx((tx) => PERMIT.markPosted(tx, reserved.granted ? reserved.id : 0, "m1"))
+    const claim = channels.confirm("m1", T0)
+    expect(claim).toMatchObject({ attempt: 1, workKind: "run", payload: "start it" })
+    expect(channels.confirm("m1", T0)).toBeNull()
+    expect(channels.tx((tx) => PERMIT.settleProposal(tx, claim!, { receipt: "R-1" }))).toBe(true)
+    expect(channels.confirm("m1", T0 + LEASE)).toBeNull()
+    expect(channels.payloads()).toEqual([null, null])
+    expect(channels.policy()).toMatchObject({ posture: "shadow", uninvitedUsedToday: 0, proposalsUsedToday: 0 })
+  })
+
+  // admits: integration: feedback in a scope nobody raised is spent and lost, or the write that applies it
+  // drops the admin who set the posture.
+  it.each([
+    ["a raised scope", true, { posture: "propose", actor: "admin" }],
+    ["a scope nobody raised", false, { posture: "shadow", actor: null }],
+  ])("moves the reply floor once on feedback in %s", (_name, raised, stored) => {
+    const channels = make()
+    if (raised) channels.posture("propose")
+    const reserved = channels.tx((tx) => PERMIT.reserve(tx, { scope: "c1", trust: "internal", kind: "invited_reply" }, T0))
+    channels.tx((tx) => PERMIT.markPosted(tx, reserved.granted ? reserved.id : 0, "r1"))
+    const feedback = () => channels.tx((tx) => PERMIT.recordFeedback(tx, { scope: "c1", ref: "r1" }, "negative", T0))
+
+    const moved = { replyFloor: 0.85, workFloor: 0.8, dailyUninvitedBudget: 1 }
+    expect(feedback()).toEqual(moved)
+    expect(feedback()).toBeNull()
+    expect(channels.policy()).toMatchObject({ ...moved, dailyProposalBudget: 5 })
+    expect(channels.tx((tx) => tx.query("SELECT posture, actor FROM ambient_permit_scopes"))).toEqual([stored])
+  })
+})
+
+describe("proposalStatus", () => {
+  // admits: integration: a read that takes the lease, or that calls a proposal open when a claim would fail.
+  it("is open exactly when a claim would succeed, and changes nothing", () => {
+    const channels = make()
+    channels.posture("propose")
+    const status = (ref: string, now: number, trust: HeraAmbientTrust = "internal") =>
+      channels.tx((tx) => PERMIT.proposalStatus(tx, { scope: "c1", trust, ref }, now))
+    const row = (ref: string) =>
+      channels.tx((tx) => tx.query("SELECT state, attempts, lease_until FROM ambient_permit_posts WHERE ref = ?", [ref]))[0]
+    const reply = channels.uninvited()
+    channels.tx((tx) => PERMIT.markPosted(tx, reply.granted ? reply.id : 0, "r1"))
+    channels.propose("m1")
+    channels.propose("m2")
+
+    expect(["m1", "r1", "nobody"].map((ref) => status(ref, T0))).toEqual(["open", null, null])
+    expect(status("m1", T0, "external")).toBeNull()
+    expect(row("m1")).toEqual({ state: "open", attempts: 0, lease_until: null })
+
+    expect(channels.confirm("m1", T0)).toMatchObject({ attempt: 1 })
+    expect(status("m1", T0 + LEASE - 1)).toBe("claimed")
+    expect(status("m1", T0 + LEASE)).toBe("open")
+    expect(row("m1")).toEqual({ state: "claimed", attempts: 1, lease_until: T0 + LEASE })
+    const successor = channels.confirm("m1", T0 + LEASE)
+    channels.tx((tx) => PERMIT.settleProposal(tx, successor!, { receipt: "T-1" }))
+    expect(status("m1", T0 + LEASE)).toBeNull()
+
+    expect(status("m2", T0 + TTL - 1)).toBe("open")
+    expect(status("m2", T0 + TTL)).toBeNull()
+    expect(row("m2")).toMatchObject({ state: "open" })
+    expect(channels.confirm("m2", T0 + TTL)).toBeNull()
+  })
+})
+
 describe("social backoff", () => {
   // admits: algorithmic: any run of feedback must keep every number inside its bounds.
   it("keeps the floors and budget inside their bounds for any feedback", () => {
     const { bounds } = HeraAmbientPermit.BACKOFF_DEFAULTS
     const step = fc.tuple(
       fc.constantFrom<HeraAmbientFeedback>("positive", "negative", "ignored"),
-      fc.constantFrom("uninvited" as const, "proposal" as const, "autonomous" as const)
+      fc.constantFrom<HeraAmbientPostKind>("uninvited", "proposal", "autonomous", "invited_proposal", "invited_reply")
     )
     fc.assert(
       fc.property(fc.array(step, { maxLength: 40 }), (steps) => {

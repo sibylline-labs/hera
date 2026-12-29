@@ -53,6 +53,7 @@ export const HeraHttpErrorReasonSchema = Schema.Literals([
   "PayloadTooLarge",
   "NetworkError",
   "HttpStatusError",
+  "RedirectRefused",
   "DecodeError",
   "GraphqlError",
 ])
@@ -107,6 +108,8 @@ export class HeraHttpError extends Schema.TaggedError<HeraHttpError>()(
         return `HTTP response body exceeded maxBytes (${this.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES} bytes) from ${this.method} ${this.url}`
       case "HttpStatusError":
         return `HTTP ${this.status ?? 0} from ${this.method} ${this.url}`
+      case "RedirectRefused":
+        return `HTTP ${this.status ?? 0} redirect refused from ${this.method} ${this.url}`
       case "DecodeError":
         return `HTTP response failed schema validation from ${this.method} ${this.url}`
       case "NetworkError":
@@ -179,6 +182,20 @@ export function makeStatusHttpError(
     method,
     status,
     body,
+  })
+}
+
+export function makeRedirectRefusedHttpError(
+  url: string,
+  method: string,
+  status: number
+): HeraHttpError {
+  return new HeraHttpError({
+    reason: "RedirectRefused",
+    slug: ErrorSlug.make("http-redirect-refused"),
+    url,
+    method,
+    status,
   })
 }
 

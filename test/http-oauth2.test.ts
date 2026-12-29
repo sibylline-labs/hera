@@ -194,7 +194,7 @@ describe("HeraOAuth2.client", () => {
     expectNoSecrets(err);
   });
 
-  // admits: a 3xx followed, re-sending the client secret and grant to another origin and taking its pair; fetch redirect mode is runtime
+  // admits: boundary-io: a 3xx followed re-sends the client secret and grant to another origin and takes its pair; fetch redirect mode and status mapping are runtime I/O behavior.
   it("never follows a redirect: the form reaches only the configured origin and a 3xx is upstream", async () => {
     const evil = await fakeAuthServer(() => json(200, PAIR));
     for (const status of [302, 307]) {
@@ -204,7 +204,7 @@ describe("HeraOAuth2.client", () => {
         res.end();
       });
       const err = await failureOf(clientFor(base).refresh(Redacted.make(REFRESH)));
-      expect(err).toMatchObject({ reason: "upstream", upstream: "HttpStatusError", status });
+      expect(err).toMatchObject({ reason: "upstream", upstream: "RedirectRefused", status });
       const revoked = await failureOf(clientFor(base).revoke(Redacted.make("at-1"), "access_token"));
       expect(revoked).toMatchObject({ reason: "upstream", op: "revoke", status });
     }

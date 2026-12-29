@@ -4,6 +4,7 @@ import {
   type HeraLogEvents,
   makeEventLogger,
 } from "./event-logger.js"
+import type { EmitOptions } from "./emit.js"
 import { normalizeWhitelist } from "./redaction.js"
 import {
   defaultSink,
@@ -27,6 +28,23 @@ function boundSlots(state: InternalLoggerState): Record<string, string> {
   if (state.requestId !== null) slots.requestId = state.requestId
   if (state.actorId !== null) slots.actorId = state.actorId
   return slots
+}
+
+/**
+ * Every line carries `event`: alerts select on it, and a line that names itself only in `msg`
+ * is invisible to them. It rides the pinned slot, which is scrubbed apart from the call's fields,
+ * so a call whose fields cannot be read still writes it. A string `event` the caller passes wins.
+ */
+function eventPin(
+  msg: string,
+  metadata: Readonly<Record<string, unknown>> | undefined
+): EmitOptions | undefined {
+  try {
+    if (typeof metadata?.event === "string") return undefined
+  } catch {
+    // A getter that throws is the unreadable-fields path: the pin still carries `event`.
+  }
+  return { pinned: { event: msg } }
 }
 
 export function makeLoggerFromState(state: InternalLoggerState): HeraLogger {
@@ -56,10 +74,10 @@ export function makeLoggerFromState(state: InternalLoggerState): HeraLogger {
   }
 
   const self: HeraLogger = {
-    debug: (msg, metadata) => writeLogEntry(state, "debug", msg, metadata),
-    info: (msg, metadata) => writeLogEntry(state, "info", msg, metadata),
-    warn: (msg, metadata) => writeLogEntry(state, "warn", msg, metadata),
-    error: (msg, metadata) => writeLogEntry(state, "error", msg, metadata),
+    debug: (msg, metadata) => writeLogEntry(state, "debug", msg, metadata, eventPin(msg, metadata)),
+    info: (msg, metadata) => writeLogEntry(state, "info", msg, metadata, eventPin(msg, metadata)),
+    warn: (msg, metadata) => writeLogEntry(state, "warn", msg, metadata, eventPin(msg, metadata)),
+    error: (msg, metadata) => writeLogEntry(state, "error", msg, metadata, eventPin(msg, metadata)),
     child,
     get layer(): Layer.Layer<HeraLoggerService> {
       return Layer.mergeAll(

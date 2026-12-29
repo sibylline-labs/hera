@@ -11,6 +11,7 @@ import {
   registerClockSubscriber,
   setSharedFallbackClockMs,
 } from "../runner/clock-state.js";
+import { createTransactionRunner } from "./do-transactions.js";
 import {
   createSqlStorageAdapter,
   getDatabaseSyncCtor,
@@ -18,6 +19,7 @@ import {
   normalizeSeedSqlStatements,
   readOutboxFromSqliteDb,
 } from "./sqlite-storage.js";
+import { installSocketGlobals, type TestDurableObjectSockets, TestSocketHub } from "./test-sockets.js";
 
 export interface MakeTestDurableObjectStateOptions {
   /**
@@ -50,6 +52,11 @@ export interface MakeTestDurableObjectStateOptions {
   readonly onSetAlarm?:
     | ((scheduledTime: number) => Promise<void> | void)
     | undefined;
+  /**
+   * Runs on every `state.abort(reason)`. The platform's next call meets a new instance over the same
+   * storage, so a test that holds its own instance replaces it here.
+   */
+  readonly onAbort?: ((reason: string | undefined) => void) | undefined;
 }
 
 export interface TestDurableObjectHarness {
@@ -59,6 +66,8 @@ export interface TestDurableObjectHarness {
   readonly setAlarmCalls: ReadonlyArray<number>;
   /** Every `state.abort(reason)` call, in order (`purgeStorage` resets the object with one). */
   readonly abortCalls: ReadonlyArray<string | undefined>;
+  /** The object's hibernatable WebSockets; connect one with `makeTestSocketPair()`. */
+  readonly sockets: TestDurableObjectSockets;
   readonly transactionCount: () => number;
   readonly rollbackCount: () => number;
   readonly nowMs: () => number;
@@ -89,7 +98,7 @@ export function setLastActiveDoHarness(harness: unknown): void {
 
 /**
  * Creates a real SQLite-backed (`node:sqlite` `DatabaseSync(":memory:")`) `DurableObjectState`
- * test harness supporting `storage.sql.exec`, nested `storage.transactionSync` via SQLite `SAVEPOINT`,
+ * test harness supporting `storage.sql.exec`, nested `storage.transactionSync` and async `storage.transaction` via SQLite `SAVEPOINT`,
  * `storage.getAlarm`/`setAlarm`/`deleteAll`, `blockConcurrencyWhile`, deterministic clock control, and `seedSql`.
  */
 export function makeTestDurableObjectState(
@@ -100,9 +109,8 @@ export function makeTestDurableObjectState(
   let scheduledAlarm: number | null = null;
   const setAlarmCalls: Array<number> = [];
   const abortCalls: Array<string | undefined> = [];
-  let txDepth = 0;
-  let txCounter = 0;
-  let rbCounter = 0;
+  const sockets = new TestSocketHub();
+  installSocketGlobals();
   let currentClockMs = options?.initialTimeMs ?? DEFAULT_TEST_TIME_MS;
   setSharedFallbackClockMs(currentClockMs);
 
@@ -115,27 +123,12 @@ export function makeTestDurableObjectState(
   registerClockSubscriber(clockSubscriber);
 
   const sqlStorage = createSqlStorageAdapter(db);
+  const transactions = createTransactionRunner(db);
 
   const storage = {
     sql: sqlStorage,
-    transactionSync<T>(closure: () => T): T {
-      txCounter += 1;
-      txDepth += 1;
-      const savepoint = `hera_sp_${txDepth}`;
-      db.exec(`SAVEPOINT ${savepoint}`);
-      try {
-        const result = closure();
-        db.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        return result;
-      } catch (err) {
-        rbCounter += 1;
-        db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        db.exec(`RELEASE SAVEPOINT ${savepoint}`);
-        throw err;
-      } finally {
-        txDepth -= 1;
-      }
-    },
+    transactionSync: transactions.transactionSync,
+    transaction: transactions.transaction,
     async getAlarm(): Promise<number | null> {
       return scheduledAlarm;
     },
@@ -211,7 +204,10 @@ export function makeTestDurableObjectState(
     waitUntil(_promise: Promise<unknown>): void {},
     abort(reason?: string): void {
       abortCalls.push(reason);
+      sockets.drop();
+      options?.onAbort?.(reason);
     },
+    ...sockets.state,
     __heraTestNow: () => currentClockMs,
     __heraPendingSeedSql: deferredSeedStatements,
     __heraSqliteDb: db,
@@ -223,8 +219,9 @@ export function makeTestDurableObjectState(
     getScheduledAlarm: () => scheduledAlarm,
     setAlarmCalls,
     abortCalls,
-    transactionCount: () => txCounter,
-    rollbackCount: () => rbCounter,
+    sockets,
+    transactionCount: transactions.transactionCount,
+    rollbackCount: transactions.rollbackCount,
     nowMs: () => currentClockMs,
     advanceClock: (duration: Duration.Input) => {
       const delta = durationToMillis(duration);

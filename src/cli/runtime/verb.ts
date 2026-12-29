@@ -11,7 +11,7 @@ import { ErisError, type ErisExitCode } from "../errors/eris-error.js";
 import { renderFailureBlock } from "../errors/failure-block.js";
 import { deriveUsageSlug, summarizeSchemaIssues } from "./usage.js";
 import { Runner } from "../process/runner.js";
-import { type HeraCliAuthority, authorize } from "./authority.js";
+import { type HeraCliAuthorityFor, authorize } from "./authority.js";
 import {
   HeraCliCtx,
   type HeraCliCtxInput,
@@ -29,17 +29,31 @@ export {
   makeHeraCliCtxShape,
 } from "./cli-ctx.js";
 
-type DecodedArgs<S extends Schema.Top | undefined> = S extends Schema.Top
-  ? S["Type"]
-  : undefined;
+/** Ambient Effect services `HeraCli.verb` and `HeraCli.program` always provide. */
+export type HeraCliVerbEnv = HeraCliCtx | Runner | HeraLoggerService;
 
-type HandlerEffect<A, R> = Effect.Effect<
-  A,
-  ErisError,
-  R | HeraCliCtx | Runner | HeraLoggerService
->;
+/**
+ * Requires `layer` providing every non-ambient service in `R`; leaves `layer` optional when `R`
+ * needs only `HeraCliVerbEnv` (still allowing an optional ambient-override layer via `Layer`'s
+ * contravariant `ROut`).
+ */
+export type HeraCliVerbLayer<R> = [Exclude<R, HeraCliVerbEnv>] extends [never]
+  ? { readonly layer?: Layer.Layer<never, ErisError, never> | undefined }
+  : {
+      readonly layer: Layer.Layer<
+        NoInfer<Exclude<R, HeraCliVerbEnv>>,
+        ErisError,
+        never
+      >;
+    };
 
-export interface HeraCliVerbConfig<
+type DecodedArgs<S extends Schema.Top | undefined> = [S] extends [never]
+  ? undefined
+  : S extends Schema.Top
+    ? S["Type"]
+    : undefined;
+
+interface HeraCliVerbBaseConfig<
   S extends Schema.Top | undefined = undefined,
   A = void,
   R = never,
@@ -47,37 +61,51 @@ export interface HeraCliVerbConfig<
   readonly name: string;
   readonly args?: S | undefined;
   readonly slug?: ErrorSlug | string | undefined;
-  readonly layer?: Layer.Layer<R, ErisError, never> | undefined;
   /** Default error-docs location for failures this verb renders. */
   readonly docs?: HeraCliDocs | undefined;
   /** Absent: the handler takes no authority ctx. See `HeraCliAuthorizedVerbConfig`. */
   readonly authority?: undefined;
-  readonly handler: (args: DecodedArgs<S>, ctx: HeraCliCtxShape) => HandlerEffect<A, R>;
+  readonly handler: (
+    args: NoInfer<DecodedArgs<S>>,
+    ctx: HeraCliCtxShape,
+  ) => Effect.Effect<A, ErisError, R>;
+}
+
+export type HeraCliVerbConfig<
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+> = HeraCliVerbBaseConfig<S, A, R> & HeraCliVerbLayer<R>;
+
+interface HeraCliAuthorizedVerbBaseConfig<
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+  V extends string = string,
+> {
+  readonly name: string;
+  readonly args?: S | undefined;
+  readonly slug?: ErrorSlug | string | undefined;
+  /** Default error-docs location for failures this verb renders. */
+  readonly docs?: HeraCliDocs | undefined;
+  readonly authority: HeraCliAuthorityFor<NoInfer<DecodedArgs<S>>, V>;
+  readonly handler: (
+    args: NoInfer<DecodedArgs<S>>,
+    ctx: HeraCliCtxShape,
+    authority: HeraAuthorityCtx<NoInfer<V>>,
+  ) => Effect.Effect<A, ErisError, R>;
 }
 
 /**
  * A verb guarded by an authority check: the handler runs only after `authority.verifier` grants
  * `authority.verb`, and receives the grant as `HeraAuthorityCtx<V>`.
  */
-export interface HeraCliAuthorizedVerbConfig<
-  S extends Schema.Top | undefined,
-  A,
-  R,
-  V extends string,
-> {
-  readonly name: string;
-  readonly args?: S | undefined;
-  readonly slug?: ErrorSlug | string | undefined;
-  readonly layer?: Layer.Layer<R, ErisError, never> | undefined;
-  /** Default error-docs location for failures this verb renders. */
-  readonly docs?: HeraCliDocs | undefined;
-  readonly authority: HeraCliAuthority<S, V>;
-  readonly handler: (
-    args: DecodedArgs<S>,
-    ctx: HeraCliCtxShape,
-    authority: HeraAuthorityCtx<NoInfer<V>>,
-  ) => HandlerEffect<A, R>;
-}
+export type HeraCliAuthorizedVerbConfig<
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+  V extends string = string,
+> = HeraCliAuthorizedVerbBaseConfig<S, A, R, V> & HeraCliVerbLayer<R>;
 
 export interface HeraCliVerb<
   S extends Schema.Top | undefined = undefined,
@@ -114,16 +142,16 @@ export function verb<
   R = never,
 >(config: HeraCliVerbConfig<S, A, R>): HeraCliVerb<S, A>;
 export function verb<
-  S extends Schema.Top | undefined,
-  A,
-  R,
-  const V extends string,
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+  const V extends string = string,
 >(config: HeraCliAuthorizedVerbConfig<S, A, R, V>): HeraCliVerb<S, A>;
 export function verb<
-  S extends Schema.Top | undefined,
-  A,
-  R,
-  V extends string,
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+  V extends string = string,
 >(
   config: HeraCliVerbConfig<S, A, R> | HeraCliAuthorizedVerbConfig<S, A, R, V>,
 ): HeraCliVerb<S, A> {
@@ -152,15 +180,18 @@ export function verb<
         decodedArgs = undefined as DecodedArgs<S>;
       }
 
-      const handlerEffect: HandlerEffect<A, R> =
+      const handlerEffect: Effect.Effect<A, ErisError, R | HeraCliVerbEnv> =
         config.authority === undefined
           ? config.handler(decodedArgs, effectiveCtx)
           : Effect.flatMap(
               authorize(config.name, config.authority, decodedArgs, effectiveCtx),
               (granted) => config.handler(decodedArgs, effectiveCtx, granted),
             );
-      return config.layer !== undefined
-        ? Effect.provide(handlerEffect, config.layer)
+      const userLayer = config.layer as
+        | Layer.Layer<R, ErisError, never>
+        | undefined;
+      return userLayer !== undefined
+        ? Effect.provide(handlerEffect, userLayer)
         : (handlerEffect as Effect.Effect<
             A,
             ErisError,

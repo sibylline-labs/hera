@@ -18,7 +18,7 @@ import {
 
 /**
  * Matches a single trailing LF (`\n`) or CRLF (`\r\n`) appended by secret managers
- * (`wrangler secret put`, `eris`, Docker/Kubernetes secret mounts) without touching
+ * (`cf workers secrets update`, `eris`, Docker/Kubernetes secret mounts) without touching
  * intentional leading/internal whitespace.
  */
 export const TRAILING_LINE_ENDING = /\r?\n$/;

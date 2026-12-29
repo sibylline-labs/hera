@@ -52,12 +52,15 @@ const TRACKER_PREFIX_SHA256 = new Set([
   "9bdd85331e7570288d1d5a21c2f981b0a85dbee0127d78a6b6ea38b27192e46f",
 ]);
 
-type Rule = "tracker-label" | "register-label" | "private-org" | "internal-name";
+type Rule = "tracker-label" | "register-label" | "private-org" | "internal-name" | "retired-deploy-tool";
 
 const TRACKER_LABEL = /(?<![A-Za-z0-9])([A-Za-z]{2,6})-\d+(?!\d)/g;
 const REGISTER_LABEL = /\b(?:PRD|NFR)-[A-Z0-9]/;
 /** Built from parts so this file, which ships, does not match itself. */
 const PRIVATE_ORG = new RegExp("sibylline-" + "advisory", "i");
+
+/** The retired Worker deploy tool; the `cf` CLI replaced it, so no shipped file names it. Built from parts so this file matches nothing. */
+const RETIRED_DEPLOY_TOOL = new RegExp("wran" + "gler", "i");
 
 const hashes = new Map<string, string>();
 const sha256 = (token: string): string => {
@@ -120,6 +123,7 @@ export function lineRules(line: string): Rule[] {
   if (REGISTER_LABEL.test(line)) rules.push("register-label");
   if (PRIVATE_ORG.test(line)) rules.push("private-org");
   if (tokens(line).some(namesInternal)) rules.push("internal-name");
+  if (RETIRED_DEPLOY_TOOL.test(line)) rules.push("retired-deploy-tool");
   return rules;
 }
 
@@ -169,7 +173,7 @@ const TWO_NAMES = "Si" + "gil and Ju" + "no";
 describe("public tree hygiene", () => {
   // admits: a tracker key, private register label, private-org URL or internal product name
   // landing in any shipped file, which no type or lint sees in comments, markdown or YAML.
-  it("holds no tracker key, register label, private-org URL or internal name in any shipped file", () => {
+  it("holds no tracker key, register label, private-org URL, internal name or retired deploy tool in any shipped file", () => {
     expect(scanTree()).toEqual([]);
   });
 
@@ -209,6 +213,7 @@ describe("public tree hygiene", () => {
     ["a name in a URL", `https://${NAME}.example.com`, "internal-name"],
     ["a name glued to a lowercase word", `const ${NAME}gateway = 1`, "internal-name"],
     ["a lowercase word glued to a name", `gateway${NAME}`, "internal-name"],
+    ["the retired deploy tool", "run `" + "wran" + "gler dev`", "retired-deploy-tool"],
   ])("flags %s", (_name, line, rule) => {
     expect(lineRules(line)).toContain(rule);
   });

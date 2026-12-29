@@ -13,6 +13,9 @@
  *  - A token reaches only the host it was configured for: a token with no base reads
  *    `unconfigured` and never fetches; there is no default host.
  *  - Building a group, a memo or a reader does no I/O.
+ *  - `staleIfErrorMs` on `dialReaders` is off by default. Set, an outage answers the group's last good
+ *    values, marked `stale`. A reader slower than its group is interrupted before it can answer them,
+ *    so its default timeout is then `STALE_TIMEOUT_MS`.
  *  - The timeout is the reader's own: `read` bounds its wait in its own fiber, whatever timeout the
  *    reader it was handed was built with.
  */
@@ -21,6 +24,7 @@ import { Redacted } from "effect"
 import * as Effect from "effect/Effect"
 import type * as Schema from "effect/Schema"
 import { fn } from "../fn/index.js"
+import type { HeraStaleRead } from "./last-good.js"
 import { managedVariables, type HeraManagedValueReason, type HeraManagedVariables } from "./managed-variables.js"
 
 /** How long a dial reader holds a read: one Logfire call per variable per minute per isolate. */
@@ -29,12 +33,18 @@ export const HERA_DIALS_DEFAULT_TTL_MS = 60_000
 /** The longest a dial read may wait before it answers the defaults; sized for request paths. */
 export const HERA_DIALS_DEFAULT_TIMEOUT_MS = 1_500
 
+/** A reader's default timeout with `staleIfErrorMs`: shorter than a group's, so the fetch fails and
+ *  the last good values are answered before the group stops waiting. */
+const STALE_TIMEOUT_MS = 1_000
+
 /** Where a reading's values came from: the variable, or why the defaults apply. */
 export type HeraDialSource = "variable" | HeraManagedValueReason
 
 export interface HeraDialReading<T> {
   readonly values: T
   readonly source: HeraDialSource
+  /** Set when the fetch failed and `staleIfErrorMs` let the last good values stand in. */
+  readonly stale?: HeraStaleRead
 }
 
 /** What a group's `overrides` schema may decode to: any subset of the group's keys. A key decoded
@@ -77,7 +87,11 @@ export function dials<T extends object, S extends Schema.Top>(options: HeraDials
   const fetchReading = fn("HeraConfig.dials.read")(function* (variables: HeraManagedVariables) {
     const got = yield* variables.get(name, overrides as S, {} as S["Type"])
     if (got.source === "fallback") return { values: defaults, source: got.reason } satisfies HeraDialReading<T>
-    return { values: merge(defaults, got.value as HeraDialOverrides<T>), source: "variable" } satisfies HeraDialReading<T>
+    return {
+      values: merge(defaults, got.value as HeraDialOverrides<T>),
+      source: "variable",
+      ...(got.stale && { stale: got.stale }),
+    } satisfies HeraDialReading<T>
   })
 
   return {
@@ -92,7 +106,11 @@ export function dials<T extends object, S extends Schema.Top>(options: HeraDials
 
 export interface HeraDialReadersOptions {
   readonly ttlMs?: number | undefined
-  /** Each reader's own HTTP timeout; a group's `timeoutMs` still bounds its read. */
+  /** Until this age (`>= ttlMs`, else `reader` throws a `RangeError`) an outage answers the last good
+   *  values, marked `stale`. Off by default. */
+  readonly staleIfErrorMs?: number | undefined
+  /** Each reader's own HTTP timeout; a group's `timeoutMs` still bounds its read. With
+   *  `staleIfErrorMs`, keep it shorter than every group's. */
   readonly timeoutMs?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
 }
@@ -116,8 +134,10 @@ const present = (value: string | undefined): string | undefined => {
 
 export function dialReaders(options: HeraDialReadersOptions = {}): HeraDialReaders {
   const ttlMs = options.ttlMs ?? HERA_DIALS_DEFAULT_TTL_MS
-  const timeoutMs = options.timeoutMs ?? HERA_DIALS_DEFAULT_TIMEOUT_MS
-  const unconfigured = managedVariables({ token: undefined })
+  const { staleIfErrorMs } = options
+  const timeoutMs =
+    options.timeoutMs ?? (staleIfErrorMs === undefined ? HERA_DIALS_DEFAULT_TIMEOUT_MS : STALE_TIMEOUT_MS)
+  const unconfigured = managedVariables({ token: undefined, base: undefined })
   const readers = new Map<string, HeraManagedVariables>()
 
   return {
@@ -128,7 +148,7 @@ export function dialReaders(options: HeraDialReadersOptions = {}): HeraDialReade
       const memoKey = `${base}\u0000${token}`
       const known = readers.get(memoKey)
       if (known !== undefined) return known
-      const built = managedVariables({ token: Redacted.make(token), base, ttlMs, timeoutMs, fetch: options.fetch })
+      const built = managedVariables({ token: Redacted.make(token), base, ttlMs, staleIfErrorMs, timeoutMs, fetch: options.fetch })
       readers.set(memoKey, built)
       return built
     },

@@ -4,8 +4,8 @@ import { afterEach, describe, expect, test, vi } from "vitest"
 import { HeraConfigError } from "../src/core/config/types.js"
 import { HeraError } from "../src/core/errors/index.js"
 import { exportableErrorFields } from "../src/core/telemetry/error-fields.js"
-import { HeraTelemetry } from "../src/core/telemetry/index.js"
-import { attr, logsOf, makeTelemetryHarness, spansOf } from "./telemetry-helpers.js"
+import { HeraTelemetry, resolveTelemetryConfig } from "../src/core/telemetry/index.js"
+import { makeTelemetryHarness } from "./telemetry-helpers.js"
 
 const EXTERNAL_TP = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`
 
@@ -16,11 +16,32 @@ afterEach(() => {
 })
 
 describe("HeraTelemetry config", () => {
-  // admits: a credential sent to a default host; config is runtime env data
-  test("a token without baseUrl is refused", () => {
-    expect(() =>
-      HeraTelemetry.make({ service: "svc", environment: "test", sink: { token: Redacted.make("t") } })
-    ).toThrow(HeraConfigError)
+  // admits: boundary-io: env-parsed sink.baseUrl strings that are unset, blank, or slash-only ("/", "///", "  ///  ") must fail closed with HeraConfigError (status: "invalid", envKey: "LOGFIRE_BASE_URL") while valid URLs strip surrounding whitespace and trailing slashes; runtime string values from environment bindings cannot be checked by tsc or ast-grep
+  test.each([
+    ["omitted baseUrl", undefined],
+    ["empty baseUrl", ""],
+    ["whitespace baseUrl", "   "],
+    ["single-slash baseUrl", "/"],
+    ["slash-only baseUrl", "///"],
+    ["padded slash-only baseUrl", "  ///  "],
+  ] as const)("a token with %s is refused with HeraConfigError", (_label, baseUrl) => {
+    const sink = baseUrl === undefined ? { token: Redacted.make("t") } : { baseUrl, token: Redacted.make("t") }
+    let caught: unknown
+    try {
+      resolveTelemetryConfig({ service: "svc", environment: "test", sink })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(HeraConfigError)
+    expect(caught).toMatchObject({ status: "invalid", envKey: "LOGFIRE_BASE_URL" })
+    expect(() => HeraTelemetry.make({ service: "svc", environment: "test", sink })).toThrow(HeraConfigError)
+
+    const resolved = resolveTelemetryConfig({
+      service: "svc",
+      environment: "test",
+      sink: { baseUrl: "  https://logfire.test///  ", token: Redacted.make("t") },
+    })
+    expect(resolved.target?.baseUrl).toBe("https://logfire.test")
   })
 
   // admits: a silent tokenless boot or a warn per request; runtime behaviour
@@ -65,9 +86,9 @@ describe("tail promotion", () => {
     await Effect.runPromise(inv.provide(work.pipe(Effect.andThen(Effect.logWarning("routine")))))
     inv.end({ status: 200 })
     await h.settle()
-    expect(h.posts.map((p) => p.path)).toEqual(["/v1/logs"])
-    expect(logsOf(h.posts[0]).map((r) => r.severityText)).toEqual(["WARN"])
-    expect(h.posts[0]?.headers.get("authorization")).toBe("write-token")
+    expect(h.posts.map((p) => p.signal)).toEqual(["logs"])
+    expect(h.logs().map((r) => r.severityText)).toEqual(["WARN"])
+    expect(h.posts[0]?.headers.get("authorization")).toBe("hera-test-write-token")
   })
 
   // admits: a failing invocation exporting nothing; runtime decision
@@ -81,9 +102,8 @@ describe("tail promotion", () => {
     await Effect.runPromise(inv.provide(work.pipe(Effect.andThen(extra))))
     inv.end(outcome)
     await h.settle()
-    const traces = h.posts.find((p) => p.path === "/v1/traces")
-    expect(spansOf(traces).map((s) => s.name)).toEqual(["child", "root"])
-    const logs = logsOf(h.posts.find((p) => p.path === "/v1/logs"))
+    expect(h.spans().map((s) => s.name)).toEqual(["child", "root"])
+    const logs = h.logs()
     expect(logs.some((r) => r.severityText === "INFO")).toBe(true)
   })
 
@@ -96,7 +116,7 @@ describe("tail promotion", () => {
     now = 1_001
     inv.end({ status: 200 })
     await h.settle()
-    expect(h.posts.map((p) => p.path).sort()).toEqual(["/v1/logs", "/v1/traces"])
+    expect(h.posts.map((p) => p.signal).sort()).toEqual(["logs", "traces"])
   })
 
   // admits: an error span without fingerprint or with raw line 1; runtime text
@@ -109,12 +129,13 @@ describe("tail promotion", () => {
     await Effect.runPromiseExit(inv.provide(dies))
     inv.end({ defect: true })
     await h.settle()
-    const span = spansOf(h.posts.find((p) => p.path === "/v1/traces"))[0]!
-    expect(span.status).toEqual({ code: 2, message: "TypeError" })
-    expect(attr(span, "logfire.exception.fingerprint")).toMatch(/^[0-9a-f]{16}$/)
-    const event = (span.events as ReadonlyArray<Record<string, unknown>>).find((e) => e.name === "exception")!
-    expect(attr(event, "exception.message")).toBe("[REDACTED]")
-    expect(String(attr(event, "exception.stacktrace")).split("\n")[0]).toBe("TypeError: [REDACTED]")
+    const span = h.spans()[0]!
+    expect(span.statusCode).toBe(2)
+    expect(JSON.stringify(h.posts)).toContain('"message":"TypeError"')
+    expect(span.attributes["logfire.exception.fingerprint"]).toMatch(/^[0-9a-f]{16}$/)
+    const event = span.events.find((e) => e.name === "exception")!
+    expect(event.attributes["exception.message"]).toBe("[REDACTED]")
+    expect(String(event.attributes["exception.stacktrace"]).split("\n")[0]).toBe("TypeError: [REDACTED]")
     expect(JSON.stringify(h.posts)).not.toContain("leaky detail")
   })
 
@@ -138,7 +159,7 @@ describe("tail promotion", () => {
     await Effect.runPromise(inv.provide(Effect.forEach(Array.from({ length: 60 }, (_, i) => i), (i) => Effect.withSpan(Effect.void, `s${i}`))))
     inv.end({ status: 500 })
     await h.settle()
-    const spans = spansOf(h.posts.find((p) => p.path === "/v1/traces"))
+    const spans = h.spans()
     expect(spans).toHaveLength(48)
     expect(spans[0]?.name).toBe("s12")
     expect(h.reports.find((r) => r.signal === "traces")?.dropped).toBe(12)
@@ -165,7 +186,7 @@ describe("trace context", () => {
     await Effect.runPromise(inv.provide(work))
     inv.end({ status: 500 })
     await h.settle()
-    const spans = spansOf(h.posts.find((p) => p.path === "/v1/traces"))
+    const spans = h.spans()
     expect(spans.map((s) => s.traceId)).not.toContain("a".repeat(32))
     expect(spans.find((s) => s.name === "root")?.parentSpanId).toBeUndefined()
   })
@@ -178,7 +199,7 @@ describe("trace context", () => {
     await Effect.runPromise(inv.provide(work))
     inv.end({ status: 200 })
     await h.settle()
-    const root = spansOf(h.posts.find((p) => p.path === "/v1/traces")).find((s) => s.name === "root")
+    const root = h.spans().find((s) => s.name === "root")
     expect(root?.traceId).toBe("a".repeat(32))
     expect(root?.parentSpanId).toBe("b".repeat(16))
   })
@@ -190,7 +211,7 @@ describe("trace context", () => {
     await Effect.runPromise(inv.provide(work))
     inv.end({ status: 200 })
     await h.settle()
-    expect(h.posts.map((p) => p.path).sort()).toEqual(["/v1/logs", "/v1/traces"])
+    expect(h.posts.map((p) => p.signal).sort()).toEqual(["logs", "traces"])
   })
 })
 
@@ -212,11 +233,11 @@ describe("export transport", () => {
     await Effect.runPromise(inv.provide(Effect.logWarning("w")))
     inv.end()
     await h.settle()
-    const resource = ((h.posts[0]?.body.resourceLogs as ReadonlyArray<Record<string, unknown>>)[0]?.resource ?? {}) as Record<string, unknown>
-    expect(attr(resource, "service.name")).toBe("svc")
-    expect(attr(resource, "deployment.environment.name")).toBe("test")
-    expect(attr(resource, "service.version")).toBe("v1")
-    expect(attr(resource, "telemetry.sdk.name")).toBe("@sibylline-labs/hera")
+    const resource = h.logs()[0]!.resource
+    expect(resource["service.name"]).toBe("svc")
+    expect(resource["deployment.environment.name"]).toBe("test")
+    expect(resource["service.version"]).toBe("v1")
+    expect(resource["telemetry.sdk.name"]).toBe("@sibylline-labs/hera")
   })
   // admits: a failed span that cannot tell a rate limit from a timeout; an upstream's prose in a span attribute
   test("a catalogued 5xx exports code-shaped fields as error.field.*, never free text", async () => {
@@ -231,10 +252,10 @@ describe("export transport", () => {
     await Effect.runPromiseExit(inv.provide(failed))
     inv.end({ status: 502 })
     await h.settle()
-    const span = spansOf(h.posts.find((p) => p.path === "/v1/traces"))[0]!
-    expect(attr(span, "error.code")).toBe("linear_unavailable")
-    expect(attr(span, "error.field.reason")).toBe("linear_rate_limited")
-    expect(attr(span, "error.field.linearStatus")).toBe("429")
+    const span = h.spans()[0]!
+    expect(span.attributes["error.code"]).toBe("linear_unavailable")
+    expect(span.attributes["error.field.reason"]).toBe("linear_rate_limited")
+    expect(span.attributes["error.field.linearStatus"]).toBe(429)
     expect(JSON.stringify(h.posts)).not.toContain("slow down")
     expect(JSON.stringify(h.posts)).not.toContain("bad key")
   })
@@ -256,9 +277,9 @@ describe("export transport", () => {
     await Effect.runPromiseExit(inv.provide(failed))
     inv.end({ status: 502 })
     await h.settle()
-    const span = spansOf(h.posts.find((p) => p.path === "/v1/traces"))[0]!
-    expect(attr(span, "error.field.reason")).toBe("linear_rate_limited")
-    for (const key of Object.keys(secrets)) expect(attr(span, `error.field.${key}`)).toBeUndefined()
+    const span = h.spans()[0]!
+    expect(span.attributes["error.field.reason"]).toBe("linear_rate_limited")
+    for (const key of Object.keys(secrets)) expect(span.attributes[`error.field.${key}`]).toBeUndefined()
     const wire = JSON.stringify(h.posts)
     for (const value of Object.values(secrets)) expect(wire).not.toContain(value)
   })

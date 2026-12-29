@@ -2,6 +2,7 @@ import {
   ErisError,
   ErisErrorClass,
   failureLines,
+  registerTokenPrefixes,
   renderFailureBlock,
   resolveErisHome,
   scrubFreeText,
@@ -13,6 +14,7 @@ import {
   isPidAlive,
   releaseDirLockSync,
   stagePair,
+  swapDirAtomic,
   withDirLock,
   writeFileAtomic,
   writePair,
@@ -67,7 +69,12 @@ function verb<const F extends HeraCliFlags = {}, const O extends HeraCliOperands
 function verb<S extends Schema.Top | undefined = undefined, A = void, R = never>(
   config: HeraCliVerbConfig<S, A, R>,
 ): HeraCliVerb<S, A>;
-function verb<S extends Schema.Top | undefined, A, R, const V extends string>(
+function verb<
+  S extends Schema.Top | undefined = undefined,
+  A = void,
+  R = never,
+  const V extends string = string,
+>(
   config: HeraCliAuthorizedVerbConfig<S, A, R, V>,
 ): HeraCliVerb<S, A>;
 function verb(config: unknown): unknown {
@@ -101,6 +108,7 @@ export const HeraCli = {
   renderFailureBlock,
   failureLines,
   scrubFreeText,
+  registerTokenPrefixes,
   resolveErisHome,
   Runner,
   defaultRunner,
@@ -114,6 +122,7 @@ export const HeraCli = {
   writePair,
   writePairEffect,
   writeFileAtomic,
+  swapDirAtomic,
   DirLock,
   acquireDirLockSync,
   releaseDirLockSync,

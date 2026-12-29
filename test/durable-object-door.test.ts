@@ -7,7 +7,7 @@ import { HERA_RPC_META_MARK } from "../src/server/rpc/index"
 import { type HeraDoorWithin, runDoor, runDoorSync } from "../src/server/durable-object/index"
 import { makeTestDurableObjectState } from "../src/testing/durable-object/index"
 import { SAMPLE_IDS } from "../src/testing/index"
-import { logsOf, makeTelemetryHarness, spansOf } from "./telemetry-helpers.js"
+import { makeTelemetryHarness } from "./telemetry-helpers.js"
 
 const TRACE = "c".repeat(32)
 const PARENT = "d".repeat(16)
@@ -32,11 +32,11 @@ describe("runDoor", () => {
     await h.settle()
 
     expect(value).toEqual({ ok: 1 })
-    const spans = h.posts.flatMap(spansOf)
+    const spans = h.spans()
     const door = spans.find((s) => s.name === "svc.read")
     expect(door?.traceId).toBe(TRACE)
     expect(door?.parentSpanId).toBe(PARENT)
-    const line = h.posts.flatMap(logsOf).find((l) => (l.body as { stringValue?: string }).stringValue === "door.nested")
+    const line = h.logs().find((l) => l.body === "door.nested")
     expect(line?.traceId).toBe(TRACE)
     expect(line?.spanId).toBe(door?.spanId)
   })
@@ -51,7 +51,7 @@ describe("runDoor", () => {
     const caught = await runDoor(h, "svc.fail", [meta], async () => Promise.reject(own)).catch((e: unknown) => e)
     expect(caught).toBe(own)
     await h.settle()
-    expect(h.posts.flatMap(spansOf).some((s) => s.name === "svc.fail" && s.traceId === TRACE)).toBe(true)
+    expect(h.spans().some((s) => s.name === "svc.fail" && s.traceId === TRACE)).toBe(true)
   })
 
   // admits: algorithmic: only the last argument is read as meta (a meta elsewhere is input), no meta
@@ -63,7 +63,7 @@ describe("runDoor", () => {
     const own = new Error("sync refused")
     expect(() => runDoorSync(h, "svc.sync.fail", [], () => { throw own })).toThrow(own)
     await h.settle()
-    const spans = h.posts.flatMap(spansOf)
+    const spans = h.spans()
     const root = spans.find((s) => s.name === "svc.root")
     expect(root?.traceId).not.toBe(TRACE)
     expect(root?.parentSpanId ?? "").toBe("")
@@ -100,10 +100,10 @@ describe("HeraDurableObjectBase.runDoor", () => {
     expect(await object.read("x", meta)).toBe(`x:${SAMPLE_IDS.orgId}`)
     expect(object.count(meta)).toBe(3)
     await h.settle()
-    const spans = h.posts.flatMap(spansOf)
+    const spans = h.spans()
     expect(spans.find((s) => s.name === "door-do.read")?.traceId).toBe(TRACE)
     expect(spans.find((s) => s.name === "door-do.count")?.traceId).toBe(TRACE)
-    expect(h.posts.flatMap(logsOf).some((l) => (l.body as { stringValue?: string }).stringValue === "door-do.read")).toBe(true)
+    expect(h.logs().some((l) => l.body === "door-do.read")).toBe(true)
 
     DoorDO.telemetry = undefined
     expect(await object.read("y")).toBe(`y:${SAMPLE_IDS.orgId}`)

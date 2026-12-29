@@ -62,9 +62,33 @@ const parsePayload = Hera.fn("Config.parsePayload")(function* (raw: unknown) {
 });
 ```
 
+**Paths go through a union to the leaf.** `Schema.optional(T)`, `Schema.NullOr(T)` and a tagged union report the failing leaf below them: a bad `env` in an optional array of structs is `["observations", 0, "env"]`, not `["observations"]`. The union itself is reported (`AnyOf`) when no member fits the input's type, when nothing below it failed, or when several untagged members could have been meant.
+
+### What a Check May Put in a Path
+
+A check can answer its own path: `{ path: ["window", "end"], issue: "ends before it starts" }`. A string or symbol in it prints only where the schema declares that key; any other prints as `$key`, because it may have come from the input. That covers a record's keys, and everything below `Schema.Unknown`, `Schema.Any` or a leaf. The fields of a `Schema.Class` count as declared, and an array index always prints.
+
+To judge a `Schema.Unknown` field with another schema and keep the names below it, return effect's own issue. It carries the schema it was decoded with, so its declared keys print and its undeclared ones do not:
+
+```ts
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+
+const Payload = Schema.Struct({ actorId: Schema.String });
+const decodePayload = Schema.decodeUnknownResult(Payload);
+
+const Event = Schema.Struct({ type: Schema.String, payload: Schema.Unknown }).check(
+  Schema.makeFilter((event) => {
+    const payload = decodePayload(event.payload);
+    // `["payload", "actorId"]`; copying the nested path into `path` would read `["payload", "$key"]`
+    return Result.isFailure(payload) ? { path: ["payload"], issue: payload.failure.issue } : undefined;
+  }),
+);
+```
+
 ### Strict Decoding for Operator-Authored Config (`HeraSchema.decodeResultStrict`)
 
-The default decoders strip object keys a schema does not declare, which is right for wire contracts. For config an operator writes by hand (YAML policy blocks, profiles), a typo such as `gate:` for `gates:` would vanish silently. `HeraSchema.decodeResultStrict`, `HeraSchema.decodeSyncStrict` and `HeraSchema.decodeUnknownEffectStrict` decode with `onExcessProperty: "error"` instead: each unknown key, at any depth, is one `UnexpectedKey` issue whose path ends in `$key`. Neither the key nor its value is echoed. `Schema.Record` keys are data, so a record still accepts any key.
+The default decoders strip object keys a schema does not declare, which is right for wire contracts. For config an operator writes by hand (YAML policy blocks, profiles), a typo such as `gate:` for `gates:` would vanish silently. `HeraSchema.decodeResultStrict`, `HeraSchema.decodeSyncStrict` and `HeraSchema.decodeUnknownEffectStrict` decode with `onExcessProperty: "error"` instead: each unknown key, at any depth, is one `UnexpectedKey` issue whose path ends in `$key`. Neither the key nor its value is echoed. An empty `Schema.Struct({})` (at root or nested) accepts only `{}` and rejects arrays, primitives, and any excess keys. `Schema.Record` keys are data, so a record still accepts any key.
 
 ```ts
 import * as Result from "effect/Result";
@@ -80,6 +104,47 @@ if (Result.isFailure(decoded)) {
 }
 ```
 
+### Closed Records (`HeraSchema.closedRecord`)
+
+Under Effect's default `onExcessProperty: "ignore"`, `Schema.Record(constrainedKey, value)` silently drops own keys that fail `constrainedKey` without validating their values. `HeraSchema.closedRecord(key, value)` (also exported from `@sibylline-labs/hera/schema`) fails closed on any invalid own enumerable key under every decoder, while leaving nested structs inside `value` governed by the caller's `onExcessProperty` (stripping under `decode*`, rejecting under `decode*Strict`). Non-plain objects fail with `InvalidType`; each invalid key fails with a sanitized `UnexpectedKey` issue whose path ends in `$key` (neither the key nor its value is echoed). Keys are checked through a shallow probe (optional property signatures and `Schema.Unknown` values) run with `onExcessProperty: "error"`, so `Schema.Number`, `Schema.Symbol`, `Schema.Literals`, `Schema.TemplateLiteral`, unions, and checked/branded string keys match Effect's `onExcessProperty: "error"` semantics. Note that Effect v4 compiles JSON Schema from the encoded side of a `decodeTo` link, so `Schema.toJsonSchemaDocument` and `HeraOpenApi.document` emit `{}` for a `closedRecord`.
+
+```ts
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { HeraSchema } from "@sibylline-labs/hera/schema";
+
+const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9-]+$/u));
+const Item = Schema.Struct({ count: Schema.Number });
+const Catalog = HeraSchema.closedRecord(Slug, Item);
+
+// Nested struct strips `extra`; valid key passes
+const ok = HeraSchema.decodeResult(Catalog, { widget: { count: 1, extra: true } });
+
+// Invalid key fails closed with UnexpectedKey at ["$key"]
+const bad = HeraSchema.decodeResult(Catalog, { "BAD KEY": { count: 1 } });
+if (Result.isFailure(bad)) {
+  console.error(bad.failure.issues);
+}
+```
+
+### Closed Structs (`HeraSchema.closedStruct`)
+
+`Schema.Struct` strips undeclared keys under Effect's default `onExcessProperty: "ignore"`, and `HeraSchema.decodeSyncStrict` refuses them across the whole tree, nested structs included. `HeraSchema.closedStruct(fields)` (also exported from `@sibylline-labs/hera/schema`) sits between the two: it fails closed on any undeclared own enumerable key of that one struct under every decoder, while structs nested in `fields` still follow the caller's `onExcessProperty` (stripping under `decode*`, rejecting under `decode*Strict`). Non-plain objects fail with `InvalidType`; each undeclared key fails with a sanitized `UnexpectedKey` issue whose path ends in `$key` (neither the key nor its value is echoed). Missing and invalid declared fields are reported by the struct itself. As with `closedRecord`, `Schema.toJsonSchemaDocument` and `HeraOpenApi.document` emit `{}` for a `closedStruct`.
+
+```ts
+import * as Schema from "effect/Schema";
+import { HeraSchema } from "@sibylline-labs/hera/schema";
+
+const Provenance = Schema.Struct({ source: Schema.String });
+const Request = HeraSchema.closedStruct({ id: Schema.String, pack: Provenance });
+
+// Nested `pack` strips `extra`; the request itself has no undeclared keys
+const ok = HeraSchema.decodeResult(Request, { id: "1", pack: { source: "s", extra: true } });
+
+// An undeclared key on the request fails closed with UnexpectedKey at ["$key"]
+const bad = HeraSchema.decodeResult(Request, { id: "1", pack: { source: "s" }, typo: 1 });
+```
+
 ---
 
 ## 2. 3-State Secret & Keyring Configuration (`@sibylline-labs/hera/config`)
@@ -87,7 +152,7 @@ if (Result.isFailure(decoded)) {
 In Cloudflare Workers and distributed services, a secret or encryption key can be in one of three states:
 1. **`Unconfigured`**: The environment variable is unset or empty. A failed read surfaces as `HeraConfigError` and maps to `503 <key>_unconfigured` (for `LINEAR_WEBHOOK_SECRET`, `linear_webhook_secret_unconfigured`).
 2. **`Invalid`**: The environment variable is present but malformed (e.g. wrong hex length, a malformed keyring entry). It maps to `503 <key>_invalid_config`.
-3. **`Valid<T>`**: The value is present, stripped of one trailing `\r?\n` (protecting against `echo "..." | wrangler secret put`), validated, and wrapped in `Redacted<T>`.
+3. **`Valid<T>`**: The value is present, stripped of one trailing `\r?\n` (protecting against `echo "..." | cf workers secrets update`), validated, and wrapped in `Redacted<T>`.
 
 ### Reading Secrets, 32-Byte Hex Keys & Keyrings
 
@@ -166,19 +231,22 @@ export const program = readWebhookSecret().pipe(
 
 ### Logfire Managed Variables With a Code Fallback (`HeraConfig.managedVariables`)
 
-A value that should change without a deploy (a rate limit, a knob) lives in a Logfire managed variable, and the code holds the value used when Logfire cannot answer. `HeraConfig.managedVariables({ token })` returns a reader; `get(name, schema, fallback)` reads `GET {base}/v1/variables/{name}/` with the project key, resolves the value the rollout serves (the heaviest of `rollout.labels` and `rollout.latest_weight`, a tie going to `latest`), decodes it through `schema`, and answers `{ value, source: "variable" }`. It never fails: any other outcome answers `{ value: fallback, source: "fallback", reason }`, where `reason` is one of `unconfigured` (no token), `unreachable`, `rejected` (a non-2xx other than 404), `absent`, `unparseable` or `invalid` (the schema refused it). No reason carries the token or a response body.
+A value that should change without a deploy (a rate limit, a knob) lives in a Logfire managed variable, and the code holds the value used when Logfire cannot answer. `HeraConfig.managedVariables({ token, base })` returns a reader (`base` is required so a read key goes only to the host it was configured for); `get(name, schema, fallback)` reads `GET {base}/v1/variables/{name}/` with the project key, resolves the value the rollout serves (the heaviest of `rollout.labels` and `rollout.latest_weight`, a tie going to `latest`), decodes it through `schema`, and answers `{ value, source: "variable" }`. It never fails: any other outcome answers `{ value: fallback, source: "fallback", reason }`, where `reason` is one of `unconfigured` (no token or a missing/blank `base`, which never fetches), `unreachable`, `rejected` (a non-2xx other than 404), `absent`, `unparseable` or `invalid` (the schema refused it). No reason carries the token or a response body.
 
 Each name is read once per `ttlMs` (default 60 s, on the Effect `Clock`), a failed read included, so an outage costs one call a minute; the reader holds its settled answers in a [`HeraCache`](caching.md), and reads that miss together each make their own call. Hold one reader per isolate or Durable Object, and log the `reason` when `source` is `fallback`.
+
+`staleIfErrorMs` (off by default; a finite number `>= ttlMs`, else a `RangeError`) keeps a short outage from dropping a value to its code fallback. When a fetch is `unreachable` or `rejected`, the reader answers the name's last good value until it is that old, as `{ value, source: "variable", stale: { ageMs, reason } }`, so you can log it; after that it answers the fallback. Every other reason is an answer and replaces what was held, so a deleted variable reads `absent` at once. The value lives in memory, so an isolate that starts during the outage has none. Never set it on a reader of a value that grants access: a permission you withdrew would keep working for as long as the window, and so would a revoked read key.
 
 ```ts
 import { Hera, HeraConfig } from "@sibylline-labs/hera";
 import { Redacted } from "effect";
 import * as Schema from "effect/Schema";
 
-declare const env: { readonly LOGFIRE_READ_TOKEN?: string };
+declare const env: { readonly LOGFIRE_READ_TOKEN?: string; readonly LOGFIRE_BASE_URL?: string };
 
 const vars = HeraConfig.managedVariables({
   token: env.LOGFIRE_READ_TOKEN ? Redacted.make(env.LOGFIRE_READ_TOKEN) : undefined,
+  base: env.LOGFIRE_BASE_URL,
 });
 const Limit = Schema.Struct({ capacity: Schema.Number, refillPerSecond: Schema.Number });
 
@@ -192,7 +260,9 @@ export const currentLimit = Hera.fn("Limits.current")(function* () {
 
 A Worker's tunable numbers (a batch size, a retry delay, a rate limit) often travel together, so a dial group reads them from one JSON-object managed variable over a code-defaults object. `HeraConfig.dials({ name, defaults, overrides, timeoutMs? })` declares the group; `overrides` is a struct of the group's keys, each optional and bounded, so an out-of-bounds value reads as `invalid`. `read(variables)` answers `{ values, source }`: each key the variable sets replaces its default whole, a key it leaves out keeps it, and an unset, unreadable or refused variable answers every default with `source` set to its `HeraManagedValueReason`. It never fails, and it bounds its own wait (default 1.5 s, sized for request paths) whatever timeout the reader was built with, answering `unreachable` when the time runs out.
 
-`HeraConfig.dialReaders({ ttlMs?, timeoutMs?, fetch? })` hands out the readers a group reads through: `reader({ token, base })` returns one `HeraManagedVariables` per `(base, token)`, built on first use, so every group in the isolate shares one cache (one Logfire call per variable per `ttlMs`, default 60 s). `base` is required: a token with no base (or a blank one) answers `unconfigured` and never fetches, so a read key never reaches a host it was not configured for. Hold the `dialReaders()` object at module scope, one per isolate. Nothing here does I/O until the first `read`.
+`HeraConfig.dialReaders({ ttlMs?, staleIfErrorMs?, timeoutMs?, fetch? })` hands out the readers a group reads through: `reader({ token, base })` returns one `HeraManagedVariables` per `(base, token)`, built on first use, so every group in the isolate shares one cache (one Logfire call per variable per `ttlMs`, default 60 s). `base` is required: a token with no base (or a blank one) answers `unconfigured` and never fetches, so a read key never reaches a host it was not configured for. Hold the `dialReaders()` object at module scope, one per isolate. Nothing here does I/O until the first `read`.
+
+`dialReaders({ staleIfErrorMs })` passes that window to each reader, and a group's reading then carries the same `stale`. A group that stops waiting answers its defaults, so the reader's fetch has to fail first: with the option the reader's default `timeoutMs` is 1 s, under a group's 1.5 s. If you set either one, keep the reader's shorter than every group's. The same rule holds for a `managedVariables` reader you pass to a group or to `Hera.agent`, whose own default is 5 s.
 
 ```ts
 import { Hera, HeraConfig } from "@sibylline-labs/hera";

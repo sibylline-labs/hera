@@ -72,7 +72,7 @@ export function tokenize(prog: string, node: HeraCliVerbNode, argv: readonly str
       ended = true;
       continue;
     }
-    const eq = word.startsWith("--") ? word.indexOf("=") : -1;
+    const eq = word.indexOf("=");
     const name = eq === -1 ? word : word.slice(0, eq);
     const f = byName.get(name);
     if (f === undefined) return refuse("unknown-flag", `unknown flag ${name}`);

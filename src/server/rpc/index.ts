@@ -1,5 +1,7 @@
+export { type HeraRpcFailOf } from "./fail-of.js"
 export {
   type HeraRpcClient,
+  type HeraRpcClientBinding,
   type HeraRpcClientOptions,
   type HeraRpcFail,
   type HeraRpcHandlerContext,
@@ -7,6 +9,7 @@ export {
   type HeraRpcMethod,
   type HeraRpcMethodSpec,
   type HeraRpcOk,
+  type HeraRpcReservedName,
   type HeraRpcResult,
   type HeraRpcRetryBackoff,
   type HeraRpcRetryNotice,

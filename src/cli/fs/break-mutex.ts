@@ -43,7 +43,11 @@ function asidePath(mutex: string, tag: string): string {
  * deleted in place: a half-deleted (empty) mutex is a directory another process's rename can replace,
  * which is how two holders and an EPERM from `rm` happened.
  */
-function moveAsideIf(mutex: string, expected: { ino: number; pid: number | null }, tag: string): boolean {
+export function moveAsideIf(
+  mutex: string,
+  expected: { ino: number; pid: number | null },
+  tag: string,
+): boolean {
   const aside = asidePath(mutex, tag);
   try {
     renameSync(mutex, aside);
@@ -55,13 +59,14 @@ function moveAsideIf(mutex: string, expected: { ino: number; pid: number | null 
   if (moved?.ino !== expected.ino || holderPid(aside) !== expected.pid) {
     try {
       renameSync(aside, mutex);
-      return false;
     } catch {
       // The mutex was re-taken meanwhile; the moved directory serves no holder.
+      rmSync(aside, { recursive: true, force: true });
     }
+    return false;
   }
   rmSync(aside, { recursive: true, force: true });
-  return moved?.ino === expected.ino;
+  return true;
 }
 
 /** Takes the mutex: a directory holding our pid, renamed into place only while none is there. */

@@ -10,6 +10,7 @@ export {
   type HeraRoute,
   type HeraRouteBodyFormat,
   type HeraRouteBodyOptions,
+  type HeraRouteQueryOptions,
   type HeraRouteInvokeOptions,
   type HeraTenantRouteEnv,
 } from "./types.js"

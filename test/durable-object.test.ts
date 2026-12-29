@@ -301,6 +301,7 @@ describe("Hera.TenantDurableObject — SyncTx SQLite Atomicity, Transactional Ou
       )
     })
 
+    // admits: an unset or non-"1" flag silently falling back, or its error not naming the flag, .dev.vars and cause; runtime env and message text
     it("supports local workerd jurisdiction fallback only when HERA_LOCAL_WORKERD=1", () => {
       const fakeStub = { id: "stub-local" } as unknown as DurableObjectStub<undefined>
       const workerdNamespace = {
@@ -324,6 +325,24 @@ describe("Hera.TenantDurableObject — SyncTx SQLite Atomicity, Transactional Ou
         })
       ).toThrow("Jurisdiction restrictions are not implemented")
 
+      for (const env of [{}, { HERA_LOCAL_WORKERD: "0" }, { HERA_LOCAL_WORKERD: "true" }]) {
+        let caught: unknown
+        try {
+          Hera.getTenantStub(workerdNamespace, SAMPLE_IDS.orgId, {
+            jurisdiction: "us",
+            env,
+          })
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(Error)
+        const message = (caught as Error).message
+        expect(message).toContain("Jurisdiction restrictions are not implemented")
+        expect(message).toContain("HERA_LOCAL_WORKERD=1")
+        expect(message).toContain(".dev.vars")
+        expect((caught as Error).cause).toBeInstanceOf(Error)
+      }
+
       const fallbackStub = Hera.getTenantStub(
         workerdNamespace,
         SAMPLE_IDS.orgId,
@@ -333,6 +352,23 @@ describe("Hera.TenantDurableObject — SyncTx SQLite Atomicity, Transactional Ou
         }
       )
       expect(fallbackStub).toBe(fakeStub)
+    })
+
+    // admits: the hint wrapping an unrelated jurisdiction failure and losing its identity; runtime error flow
+    it("rethrows an unrelated jurisdiction error unchanged", () => {
+      const boom = new Error("boom")
+      const namespace = {
+        jurisdiction() {
+          throw boom
+        },
+      } as unknown as DurableObjectNamespace<undefined>
+      let caught: unknown
+      try {
+        Hera.getTenantStub(namespace, SAMPLE_IDS.orgId, { jurisdiction: "us", env: {} })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBe(boom)
     })
   })
 

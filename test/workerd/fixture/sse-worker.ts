@@ -43,8 +43,25 @@ const status = Hera.publicRoute({
 
 const routes = Hera.router([stream, status])
 
+/** Reads a fetched body that parks after one event, and aborts while the read waits for the next. */
+async function readUntilAbort(upstream: Fetcher): Promise<Response> {
+  const deadline = new AbortController()
+  const events: Array<string> = []
+  try {
+    const response = await upstream.fetch("http://upstream/")
+    const options = { maxFrameBytes: 1024, maxBytes: 4096, signal: deadline.signal }
+    for await (const data of HeraHttp.sseRead(response, options)) {
+      events.push(data)
+      setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), 20)
+    }
+    return Response.json({ events, error: "none" })
+  } catch (error) {
+    return Response.json({ events, error: error instanceof Error ? error.name : "unknown" })
+  }
+}
+
 export default {
-  fetch(request: Request): Promise<Response> {
-    return routes(request)
+  fetch(request: Request, env: { readonly UPSTREAM: Fetcher }): Promise<Response> {
+    return new URL(request.url).pathname === "/read" ? readUntilAbort(env.UPSTREAM) : routes(request)
   },
-} satisfies ExportedHandler
+} satisfies ExportedHandler<{ readonly UPSTREAM: Fetcher }>

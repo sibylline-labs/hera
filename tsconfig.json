@@ -16,7 +16,7 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"],
   // Consumer-shape fixtures run under their own tsconfigs (`bun run typecheck:consumers`); their
   // ts-reset import must not reach this program.
   "exclude": ["test/consumers"]

@@ -8,7 +8,7 @@
 
 ## 1. `HeraError` & The Closed Error Catalog (`src/core/errors/`)
 
-`HeraError` restricts HTTP status codes to the closed `HeraErrorStatus` union (`400 | 401 | 402 | 403 | 404 | 405 | 409 | 412 | 413 | 422 | 429 | 500 | 502 | 503`) and maps every refusal code in `HERA_ERROR_CATALOG` (plus template codes `${string}_unconfigured`, `${string}_invalid_config`, `${string}_unavailable`) to a deterministic status and public-safe message.
+`HeraError` restricts HTTP status codes to the closed `HeraErrorStatus` union (`400 | 401 | 402 | 403 | 404 | 405 | 409 | 412 | 413 | 422 | 429 | 500 | 502 | 503 | 504`) and maps every refusal code in `HERA_ERROR_CATALOG` (plus template codes `${string}_unconfigured`, `${string}_invalid_config`, `${string}_unavailable`) to a deterministic status and public-safe message.
 
 ### Status Factory Methods & Catalog Codes
 
@@ -28,6 +28,7 @@
 | `HeraError.internal(msg?, opts?)` | `internal_error` | `500` | `internal_error` |
 | `HeraError.badGateway(msg?, opts?)` | `bad_gateway` | `502` | `bad_gateway`, `upstream_error` |
 | `HeraError.serviceUnavailable(msg?, opts?)` | `service_unavailable` | `503` | `service_unavailable`, `internal_unavailable`, `secret_unconfigured`, `secret_invalid`, `agent_egress_unconfigured`, `${service}_unavailable` |
+| `new HeraError({ code: "gateway_timeout", httpStatus: 504 })` | `gateway_timeout` | `504` | `gateway_timeout` (an upstream did not answer in time; no factory method) |
 
 ### Agent plane codes (`@sibylline-labs/hera/agent`)
 
@@ -39,7 +40,7 @@ These codes are raised inside an agent Durable Object. They never reach an HTTP 
 
 #### `agent_model_refused`
 
-`400`. A model given in code (`Hera.agent`, `submit({ model })`, `HeraAgentEgress.make`, `HeraAgentModelDial.make`) has a malformed or banned `id` (`gemini-2.5-flash`) or an unknown `thinkingLevel`, or the model variable's name is not snake_case. The error names the field, never the value. A bad value in the managed variable itself never raises it: the run uses the code default. Fix: correct the value; check an untrusted id first with `HeraAgentModels.isAllowed`.
+`400`. A model given in code (`Hera.agent`, `submit({ model })`, `HeraAgentEgress.make`, `HeraAgentModelDial.make`) has an unknown `tier` or `effort`, a `fallback` on the primary's own tier, a malformed or banned `id` (`gemini-2.5-flash`, `gemini-4-argon`) or an unknown `thinkingLevel`, or the model variable's name is not snake_case. The error names the field, never the value. A bad value in a managed variable never raises it: the run uses the code default. Fix: correct the value; check an untrusted id first with `HeraAgentModels.isAllowed`.
 
 #### `agent_egress_host_denied`
 
@@ -48,6 +49,32 @@ These codes are raised inside an agent Durable Object. They never reach an HTTP 
 #### `agent_egress_unconfigured`
 
 `503`. `HeraAgentEgress` was built without a required value (`accountId`, `gateway` or `apiKey`). Fix: bind the consumer's Worker secrets and vars. The Gemini API key is a Worker secret. The gateway token is optional and is sent as `cf-aig-authorization` only when set.
+
+### Workflow codes (`@sibylline-labs/hera/workflow`)
+
+These are the `reason` of a `HeraWorkflowStepError`, which a step fails with inside `run`, and the `[reason]` at the start of an errored instance's message. A step that failed with a Hera error keeps that error's own code. See [the workflows guide](guides/workflows.md).
+
+#### `workflow_event_type_invalid`
+
+`step.waitForEvent` was given a `type` that Cloudflare refuses in production. It takes 1 to 100 letters, digits, `-` and `_`, and does not start with `-`. Fix: replace `.` and `:` with `_`, in the sender too.
+
+#### `workflow_result_unserializable`
+
+A step's result holds an `Error`, a function, a `Redacted` or a class instance, which the platform would store stripped or in the clear. The step is not retried. Fix: return plain data.
+
+#### `workflow_timeout`
+
+An event did not arrive within `timeout`, or the last attempt of a step ran past its own. Fix: handle the reason in `run`, or raise the timeout.
+
+#### `workflow_defect`
+
+Every attempt of a step died of an unexpected error. Fix: find the `hera.workflow.attempt_defect` log line, which has the class name and fingerprint.
+
+#### `workflow_step_failed`
+
+The platform refused the step itself, for example for a malformed `config`. `detail` is the platform's own message. Fix: correct what it names.
+
+`payload_too_large` and `invalid_request` have their usual meaning: a result or payload over 1 MiB, and a payload that does not match its schema.
 
 ### Defining Domain Errors (`HeraError.define`)
 
@@ -161,10 +188,21 @@ Route boundaries (`publicRoute`, `authedRoute`, `tenantRoute`) answer every expe
 ### Security & Redaction Guarantees
 
 - **Zero Rejected Value Echoing**: `HeraSchema` decoders strip rejected input values so a malformed secret or token sent in a request payload is never echoed back in `issues`.
-- **Forbidden Field Stripping**: `sanitizeErrorFields` strips reserved envelope keys and any secret-like field names (`secret`, `token`, `password`, `authorization`, `cookie`, `api_key`, `private_key`) before serialization.
+- **Forbidden Field Stripping**: `sanitizeErrorFields` strips reserved envelope keys and any secret-like field names (`secret`, `token`, `password`, `authorization`, `cookie`, `api_key`, `private_key`) before serialization. The names are masked at every depth, inside records, arrays, `Map`s, `Set`s and what a `toJSON()` answers, in the RPC envelope and the problem+json body alike. Below the top level a bare `key` or `keys` is an ordinary identifier and is left alone, the reserved keys are kept, and a nested `Error` that holds a secret-like name is dropped. The rule reads names only: a secret inside free text or an unnamed array item is not masked.
+- **Fields Never Break the Reply**: no value in `fields` makes `new HeraError`, `toResponse()` or an RPC reply throw. A value with nothing to replace is passed on as it is and renders through its own `toJSON`. One that holds a secret-like name and has a `toJSON` is replaced by its masked `toJSON()` answer, on both replies. What cannot be shown is replaced:
+
+  | Value | RPC envelope | problem+json |
+  |---|---|---|
+  | a getter or `toJSON` that throws, a revoked `Proxy` | `"[UNREADABLE]"` | `"[UNREADABLE]"` |
+  | a top-level field structured clone refuses, such as a detached buffer | `"[UNREADABLE]"` | as JSON writes it |
+  | nested more than 200 levels deep, or past 100,000 nested members in all | `"[TRUNCATED]"` | `"[TRUNCATED]"` |
+  | a cycle | kept | `"[Circular]"` |
+  | a `bigint` | kept | a decimal string |
+
+  If the problem+json body still cannot be written (a nested `Error` whose `toJSON` throws, a body of more than 500,000 members), the reply keeps its status, code and message and goes without `fields` and `issues`. An RPC reply goes without `issues` that throw when read.
 - **Closed 503 Defect Boundary**: Unhandled defects (`Cause.die`) caught at HTTP or RPC boundaries log the defect metadata internally and return a closed `503 internal_unavailable` problem details response without stack traces or internal SQL details.
 - **Authority-Guarded Routes**: `Hera.authedRoute` with `authority` cuts the exact held credential, then credential shapes, from every field it renders, drops the error's `cause` and `issues`, and dies with `HeraAuthorityVerifierDefect` when any part of the authority step throws. Its slugs are below.
-- **Queue Consumer Boundary**: `Hera.queueConsumer` adds no error code. It reads `fields.retryable === true` on a `HeraError` (`definedFields` on a `HeraError.define` instance) to choose a delayed `retryAll`, and logs `hera.queue.batch_retry` (warn), `hera.queue.batch_failed`, `hera.queue.batch_defect` (defect class name only), `hera.queue.message_invalid` (decode paths and codes only) and `hera.queue.settle_failed` (all error). See [the guide](guides/workers-and-routes.md#3-queue-consumers-heraqueueconsumer).
+- **Queue Consumer Boundary**: `Hera.queueConsumer` adds no error code. It reads `fields.retryable === true` on a `HeraError` (`definedFields` on a `HeraError.define` instance) to choose a delayed `retryAll`, and logs `hera.queue.batch_retry` (warn), `hera.queue.batch_failed`, `hera.queue.batch_defect` (defect class name only), `hera.queue.message_invalid` (decode paths and codes only) and `hera.queue.settle_failed` (all error). With `settle: "message"` or `"group"` the outcome lines are `hera.queue.message_retry` (warn), `hera.queue.message_failed` and `hera.queue.message_defect` (error), one per failed message or group, with `messageIds` and never the group key. See [the guide](guides/workers-and-routes.md#3-queue-consumers-heraqueueconsumer).
 
 
 ### Authority-guarded route slugs (`Hera.authedRoute` `authority`)
@@ -212,10 +250,17 @@ Each non-blank line of `fix` prints as its own `fix: ` row. When `fix` is omitte
 Filesystem slugs from `@sibylline-labs/hera/cli/fs`:
 
 - `lock-held`: `DirLock` found the lock held by a live, non-stale process.
+- `dir-swap-failed`: `swapDirAtomic` could not write or swap in the new directory; the previous one is untouched.
+- `dir-swap-refused` (exit code `3`): a file path given to `swapDirAtomic` leaves the directory, or the target is not a directory. Nothing was written.
+- `dir-swap-rollback-failed`: a first swap over a real directory failed and the directory could not be put back; `what` names the `.prev` copy that holds it, and running the command again restores it.
 - `pair-writer-failed`: `writePairEffect` did not land the `.env` set; the previous set is intact and the stage removed.
 - `pair-writer-rollback-failed`: a rollback inside `writePairEffect` failed; `what` names the snapshot under the kept `.eris-pull.*/prev/` to recover from.
 
-`ErisError.fromHttpError(err)` maps a `HeraHttpError` or `RateLimitedError` from `HeraHttp`: a timeout becomes `timeout` (`124`), and a rate limit becomes `operational` (`1`) with the `Retry-After` hint in `fix`, as does any other HTTP failure (`GraphqlError` included).
+Process slug from `@sibylline-labs/hera/cli/process`:
+
+- `runner-spawn-failed`: `Runner.spawnDetached` or `Runner.runInteractive` could not start the command; `what` is the system's reason. Fix: check that the command is installed and on `PATH`, and that `cwd` exists. `Runner.run` answers exit code `127` with the reason on `stderr` instead.
+
+`ErisError.fromHttpError(err)` maps a `HeraHttpError` or `RateLimitedError` from `HeraHttp`: a timeout becomes `timeout` (`124`), a rate limit becomes `operational` (`1`) with the `Retry-After` hint in `fix`, a refused redirect (`RedirectRefused`, `http-redirect-refused`) becomes `operational` (`1`) with a `fix` hint to call the final target URL directly, and any other HTTP failure (`GraphqlError` included) becomes `operational` (`1`).
 
 ## 4. Outbound HTTP Errors (`src/core/http/`)
 
@@ -226,20 +271,35 @@ Outbound calls fail with tagged errors, not `HeraError`: they describe what an u
 | `HeraHttpError` | `Timeout` | `http-timeout` | The whole exchange exceeded `timeoutMs` |
 | `HeraHttpError` | `PayloadTooLarge` | `http-payload-too-large` | The body exceeded `maxBytes` |
 | `HeraHttpError` | `NetworkError` | `http-network-error` | `fetch` or the body read threw |
-| `HeraHttpError` | `HttpStatusError` | `http-status-error` | Any other non-2xx (for `HeraHttp.graphql`, a 3xx too: it never follows redirects); `body` holds the bounded text. For `HeraHttp.graphql`, a body that is a JSON object with a non-empty `errors` list also fills `graphqlErrors` (bounded as for `GraphqlError`) |
+| `HeraHttpError` | `RedirectRefused` | `http-redirect-refused` | `redirect: "refuse"`, `"error"`, or `"manual"` (without `allowRedirect: true`) received a 3xx (or `opaqueredirect`); the body is cancelled unread, `status` holds the 3xx code, and neither `Location` nor `body` is echoed |
+| `HeraHttpError` | `HttpStatusError` | `http-status-error` | Any other non-2xx (`1xx` / `101 Switching Protocols` included, and for `HeraHttp.graphql`, a 3xx too: it never follows redirects); on `1xx` (`100`..`199`), the stream and any runtime `webSocket` handle are closed unread at once with `body: ""`, otherwise `body` holds the bounded text. For `HeraHttp.graphql`, a body that is a JSON object with a non-empty `errors` list also fills `graphqlErrors` (bounded as for `GraphqlError`) |
 | `HeraHttpError` | `DecodeError` | `http-decode-error` | The body was not JSON, or failed `schema` (GraphQL: not a JSON object, or `data` failed `schema`) |
 | `HeraHttpError` | `GraphqlError` | `http-graphql-error` | A GraphQL reply carried a non-empty or non-list `errors`; entries on `graphqlErrors` hold the upstream's raw message text (at most 20, 500 chars each), while `message` carries the count only |
 | `RateLimitedError` | — | `http-rate-limited` | HTTP `429`; `retryAfterSeconds` / `retryAfterMs` from `Retry-After`, never auto-retried |
+| `HeraSseReadError` | `FrameTooLarge` | `sse-frame-too-large` | `HeraHttp.sseRead` held more than `maxFrameBytes` for one event. Raise the cap only if the upstream's events are really that large |
+| `HeraSseReadError` | `BodyTooLarge` | `sse-body-too-large` | The stream passed `maxBytes`; the events that ended inside the cap were yielded first. Raise the cap for a longer stream |
+| `HeraSseReadError` | `Incomplete` | `sse-incomplete` | The body ended before `sentinel`, or part-way through an event. Treat what was read as a partial answer and retry the request |
+| `HeraSseReadError` | `ReadFailed` | `sse-read-failed` | Reading the body threw; `errorName` is the thrown error's `name`, and its message is never kept. Retry the request |
 | `HeraOAuth2Error` | `invalid_grant` | `oauth2-invalid-grant` | Token endpoint answered 400 with `error=invalid_grant`: the code or refresh token is dead |
 | `HeraOAuth2Error` | `invalid_client` | `oauth2-invalid-client` | Token endpoint answered 400/401 with `error=invalid_client`: our client credentials are wrong |
 | `HeraOAuth2Error` | `upstream` | `oauth2-upstream` | Anything else, a 3xx included (redirects are never followed); `upstream` names the `HeraHttpError` reason, `RateLimited` (with `retryAfterMs`) or `DecodeError` for an unusable token pair |
 
+`HeraHttp.readRefusal` and `HeraHttp.readReply` fail with none of these: they answer a refusal as a value (`HeraRefusal`), with the upstream's own `code` ([guide](guides/cli-and-http.md#reading-a-refusal-back-herahttpreadrefusal-herahttpreadreply)). The one code of their own is [`unexpected_response`](#unexpected_response).
+
 `HeraOAuth2Error` carries `op`, `url`, `status` and a registered RFC 6749 / RFC 7009 `oauthCode` only: never the response body, a form field or a token, so it is safe to log and serialize.
+
+#### `http-redirect-refused`
+
+`HeraHttpError` (`reason: "RedirectRefused"`). `HeraHttp` ran with `redirect: "refuse"`, `"error"`, or `"manual"` (without `allowRedirect: true`), which sends `redirect: "manual"` to `fetch` and refuses any 3xx (or `opaqueredirect`) response so a pinned credential never follows a redirect or silently reports success on any runtime. `status` carries the upstream 3xx status code, and neither `Location` nor the response body is echoed. Fix: use the final target URL directly, or pass `redirect: "manual"` with `allowRedirect: true` (schemaless requests only) when the caller validates `headers.get("location")` itself before following.
+
+#### `unexpected_response`
+
+The response named no code: its body was not JSON, was over `maxBytes`, was cut off or already read, or is neither problem+json nor `{ "error": { "code" } }`. On a 2xx from `readReply`, the body did not match `schema`; `issues` says where. `bffClient` answers the same code. Fix: look at `status` first, since a proxy's own error page reads this way. Raise `maxBytes` if the body is really that large, or bring `schema` in line with what the service sends.
 
 ## 5. Telemetry and Worker Guard Events (`src/core/telemetry/`, `src/server/worker/`)
 
-Each event is one structured log line carrying `defect_name` and `exception_fingerprint` only: never
-a message, a stack or a field the caller supplied.
+Except where the table says otherwise, each event is one structured log line carrying `defect_name`
+and `exception_fingerprint` only: never a message, a stack or a field the caller supplied.
 
 | Event | Level | Slug | When |
 |---|---|---|---|
@@ -247,7 +307,21 @@ a message, a stack or a field the caller supplied.
 | `hera.worker.defect` | error | `worker-defect` | A `Hera.worker` `fetch` (answered `503 internal_unavailable`), `queue` or `scheduled` handler threw (rethrown as `HeraBoundaryDefect`) |
 | `hera.worker.wait_until_rejected` | error | `worker-wait-until-rejected` | A promise passed to a guarded `ctx.waitUntil` rejected |
 | `hera.alarm.defect` | error | `alarm-defect` | A Durable Object alarm pass rejected; rethrown as `HeraBoundaryDefect` so the alarm retries |
+| `hera.state_outbox.flush_failed` | warn | `state-outbox-flush-failed` | A pass could not deliver some states; carries `failedCount` and the first redacted `reason`, no defect fields. They are retried on their backoff |
+| `hera.state_outbox.stalled` | error | `state-outbox-stalled` | A state failed `stateOutboxAlertAfterAttempts` deliveries or more; at most one line a pass, with `stalledCount` and the most-attempted state's `channel`, `key`, `version`, `attempts` and redacted `lastError`. It is still retried. Fix: restore the receiver that `deliverStateOutboxBatch` calls, or configure one |
+| `hera.operations.retrying` | warn | `operations-retrying` | An operation's attempt failed or timed out and will be retried; carries `channel`, `operationId`, `op`, `attempt`, `nextAttemptAt` and the redacted `reason`, no defect fields |
+| `hera.operations.failed` | error | `operations-failed` | An operation settled `failed`: `maxAttempts` spent, a fatal or non-retryable error, or a last attempt that never finished; carries the same fields without `nextAttemptAt`. Fix: resolve the `reason`, then purge the operation and register it again |
+| `hera.alarm.handoff` | warn | `alarm-handoff` | An alarm pass outlived `alarmHandoffMs` and was handed to a later wake; carries `handoffMs` and `wakeAt`, no defect fields. Fix: find the delivery or job that is stuck, and give its call a timeout |
+| `hera.purge.after_purge_failed` | error | `purge-after-purge-failed` | `afterPurge()` failed (`reason: "failed"`, with the defect fields) or ran past its 10 seconds (`reason: "timeout"`, with `limitMs` and no defect fields). The storage is gone and the object was reset; whatever the hook tells others was not confirmed. Fix: restore what the hook calls, then purge the object again, which runs the hook again |
+| `hera.cache.store_failed` | warn | `cache-store-failed` | `HeraDurableCache.tiered` could not read or write its SQLite tier; carries `namespace`, `operation` (`get` or `set`) and the redacted `reason`, never the key or the value, and no defect fields. The caller still gets the lookup's answer, but the value will not outlive the isolate. Fix: a `schema` that cannot encode what `lookup` answers, a value over the 2 MB row limit, or a purged object (expected once) |
+| `hera.socket.frame_refused` | warn | `socket-frame-refused` | `HeraDurableSocket` refused an inbound frame; carries `reason` (`binary`, `oversize`, `not_json`, `unlisted`, `malformed`) and, for a malformed frame of a declared kind, its `frame` name, never what the client sent, and no defect fields. Fix: a client on another version of the frame schemas, or a kind missing from `inbound` |
+| `hera.socket.attachment_unreadable` | warn | `socket-attachment-unreadable` | An open socket's attachment did not decode, and the socket was closed `1011`; no defect fields. Expected once per socket after a deploy that changes the attachment schema. Fix: make new attachment fields optional |
+| `hera.socket.handler_failed` | error | `socket-handler-failed` | An inbound handler failed or threw, and the socket was closed `1011`; carries the declared `frame` name. Fix: handle the failure in the handler, and answer the client there |
+| `hera.socket.errored` | warn | `socket-errored` | A connection ended with an error, passed to `onError`; the client reconnects |
 
 `HeraConfigError` (`status: "invalid"`, `envKey: "LOGFIRE_BASE_URL"`) is thrown by `HeraTelemetry.make`
 when a token is set without `sink.baseUrl`.
+
+`HeraJws.signer` and `sign` fail with it too: `unconfigured` when the keyring secret is unset, `invalid` when an
+entry is not a P-256 PKCS#8 key ([guide](guides/jws.md#3-errors)). Fix: set the secret to `v<N>:<pkcs8 hex>`.
 

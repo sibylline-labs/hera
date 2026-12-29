@@ -47,16 +47,40 @@ describe("tokenize: the strict argv grammar", () => {
       _tag: "Args",
       raw: { yes: true, tag: ["x", "y"], name: "-z", first: "a", rest: ["-", "-5", "--not-a-flag"] },
     });
+    const withShortValueAlias = composeProgram({
+      name: "tool",
+      builtins: false,
+      plugins: [
+        definePlugin({
+          name: "p",
+          commands: {
+            use: defineVerb({
+              summary: "Use",
+              flags: { scope: flag.string({ summary: "Scope", alias: "-s" }) },
+              load: never,
+            }),
+          },
+        }),
+      ],
+    }).nodes.get("use") as HeraCliVerbNode;
+    expect(tokenize("tool", withShortValueAlias, ["-s=sr:us:order:use"])).toEqual({
+      _tag: "Args",
+      raw: { scope: "sr:us:order:use" },
+    });
   });
 
-  // admits: algorithmic: a refusal kind lost or re-slugged (unknown flag accepted silently, a dropped
-  // duplicate value, an operand overflow) — each is a runtime argv fact.
+  // admits: algorithmic: a refusal kind lost or re-slugged, or a rejected flag's `=value` echoed into
+  // the refusal text (unknown flag accepted silently, a dropped duplicate value, an operand overflow) —
+  // each is a runtime argv fact.
   test.each([
     [["a", "--bogus"], "p-unknown-flag", "unknown flag --bogus"],
+    [["a", "--bogus=rawSecretValue"], "p-unknown-flag", "unknown flag --bogus"],
+    [["a", "-u=rawSecretValue"], "p-unknown-flag", "unknown flag -u"],
     [["a", "--name", "x", "--name", "y"], "p-duplicate-flag", "--name is given twice"],
     [["a", "--name"], "p-flag-missing-value", "--name needs a value"],
     [["a", "--name", "--yes"], "p-flag-missing-value", "--name needs a value"],
     [["a", "--yes=1"], "p-unexpected-value", "--yes takes no value"],
+    [["a", "-y=rawSecretValue"], "p-unexpected-value", "--yes takes no value"],
     [[], "p-missing-arg", "missing <first>"],
   ])("refuses %j with %s", (argv, slug, what) => {
     const t = tokenize("tool", { ...run, spec: { ...run.spec, slugPrefix: "p" } }, argv);
@@ -64,6 +88,7 @@ describe("tokenize: the strict argv grammar", () => {
     if (t._tag !== "Refuse") return;
     expect(t.refusal.slug).toBe(slug);
     expect(t.refusal.what).toContain(what);
+    expect(t.refusal.what).not.toContain("rawSecretValue");
   });
 
   // admits: algorithmic: help losing to a refusal; a user asking for help must get it whatever else is wrong.
@@ -96,12 +121,25 @@ describe("globals and routing", () => {
     expect(clash._tag === "Refuse" && clash.refusal.slug).toBe("output-format-conflict");
   });
 
-  // admits: algorithmic: an unknown command routed somewhere, or a bare group not answering help.
-  test("routes groups, answers a bare group with help, refuses an unknown word", () => {
+  // admits: algorithmic: an unknown command routed somewhere, a bare group not answering help, or a
+  // dash-led flag word placed before a command echoing `=value` into the unknown-command refusal.
+  test("routes groups, answers a bare group with help, refuses an unknown word without echoing =value", () => {
     expect(route(fixtureProgram, ["yak"])).toMatchObject({ _tag: "Help", node: { path: "yak" } });
     expect(route(fixtureProgram, ["yak", "issue", "--summary", "x"])).toMatchObject({ _tag: "Verb", rest: ["--summary", "x"] });
     const r = route(fixtureProgram, ["yak", "nope"]);
     expect(r._tag === "Refuse" && r.refusal.slug).toBe("yak-unknown-command");
+    const preVerbLong = route(fixtureProgram, ["--parent=rawSecretValue", "yak", "issue"]);
+    expect(preVerbLong._tag).toBe("Refuse");
+    if (preVerbLong._tag === "Refuse") {
+      expect(preVerbLong.refusal.slug).toBe("fixture-unknown-command");
+      expect(preVerbLong.refusal.what).toBe("fixture: unknown command '--parent'");
+    }
+    const preSubShort = route(fixtureProgram, ["yak", "-m=rawSecretValue", "issue"]);
+    expect(preSubShort._tag).toBe("Refuse");
+    if (preSubShort._tag === "Refuse") {
+      expect(preSubShort.refusal.slug).toBe("yak-unknown-command");
+      expect(preSubShort.refusal.what).toBe("fixture yak: unknown command '-m'");
+    }
     expect(route(fixtureProgram, ["--version"])._tag).toBe("Version");
   });
 });

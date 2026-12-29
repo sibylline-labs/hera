@@ -80,7 +80,7 @@ export function makeTestTelemetry(options: HeraTestTelemetryOptions = {}): HeraT
     sampling: { headRate: 1, ...overrides.sampling },
     onExport: (report) => {
       reports.push(report)
-      overrides.onExport?.(report)
+      return overrides.onExport?.(report)
     },
   })
   const waitUntil = (promise: Promise<unknown>) => void pending.push(promise)

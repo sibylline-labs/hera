@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import { describe, expect, it } from "vitest"
 import {
   DurableObjectKeyError,
@@ -50,6 +52,35 @@ describe("KeyedDurableObject", () => {
     expect(pointer.getAppliedMigrations().map((m) => m.name)).toEqual(["001_pointer"])
     // @ts-expect-error a keyed DO's db carries no orgId
     expect(pointer.db.orgId).toBeUndefined()
+  })
+
+  // admits: algorithmic: the branch on what a codec answers; a refusal read as a key, or one that quotes the name
+  it("takes an Option or Result codec, and refuses closed without quoting the name", () => {
+    const isHash = (raw: string | undefined): raw is TokenHashName => raw?.startsWith("tokhash:") === true
+    class OptionPointer extends KeyedDurableObject.configure({
+      migrations: MIGRATIONS,
+      key: (raw) => (isHash(raw) ? Option.some(raw) : Option.none()),
+    }) {}
+    class ResultPointer extends KeyedDurableObject.configure({
+      migrations: MIGRATIONS,
+      key: (raw) => (isHash(raw) ? Result.succeed(raw) : Result.fail(new DurableObjectKeyError({ reason: "not a hash" }))),
+    }) {}
+    for (const Pointer of [OptionPointer, ResultPointer]) {
+      const named = makeTestDurableObjectState({ idName: "tokhash:abc123" })
+      const key: TokenHashName = new Pointer(named.state, {}).key
+      expect(key).toBe("tokhash:abc123")
+
+      const refused = makeTestDurableObjectState({ idName: "forged-name" })
+      let caught: unknown
+      try {
+        new Pointer(refused.state, {})
+      } catch (error) {
+        caught = error
+      }
+      expect(DurableObjectKeyError.is(caught)).toBe(true)
+      expect(JSON.stringify([caught, String(caught), (caught as DurableObjectKeyError).reason])).not.toContain("forged-name")
+      expect(refused.sqliteDb.prepare("SELECT name FROM sqlite_master").all()).toEqual([])
+    }
   })
 
   // admits: the outbox on a keyed DO loses its owner; runtime record shape

@@ -8,7 +8,7 @@
  * literal.
  */
 
-/** Who can reach the door. Omit it on a Worker whose wrangler config derives it. */
+/** Who can reach the door. Omit it on a Worker whose `cloudflare.config.ts` derives it. */
 export type HeraDoorExposure = "public" | "webhook" | "binding"
 
 /** How the door checks its caller. */

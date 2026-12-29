@@ -1,5 +1,7 @@
 import { HERA_JOBS_DDL } from "../jobs/store.js"
+import { HERA_OPERATIONS_DDL } from "../operations/schema.js"
 import { HERA_OUTBOX_SEQ_DDL } from "./sequence.js"
+import { HERA_STATE_OUTBOX_DDL } from "./state-schema.js"
 import {
   type HeraOutboxBackoffOptions,
   type HeraOutboxRecord,
@@ -10,7 +12,12 @@ export const DEFAULT_OUTBOX_MAX_DELAY_MS = 300_000
 export const DEFAULT_OUTBOX_BATCH_SIZE = 100
 /** About an hour of capped backoff at the defaults (1+2+…+256 s, then 300 s steps). */
 export const DEFAULT_OUTBOX_MAX_ATTEMPTS = 20
+/** Failed deliveries of one state before each further one also logs `hera.state_outbox.stalled`. */
+export const DEFAULT_STATE_OUTBOX_ALERT_AFTER_ATTEMPTS = 20
 export const DEFAULT_ALARM_ERROR_BACKOFF_MS = 30_000
+/** A minute inside the platform's 15-minute wall-time limit on one `alarm()` invocation. */
+export const DEFAULT_ALARM_HANDOFF_MS = 14 * 60_000
+export const ALARM_HANDOFF_REARM_DELAY_MS = 15_000
 export const DOMAIN_ALARM_META_KEY = "_hera_domain_alarm_at"
 
 export const HERA_INTERNAL_DDL = [
@@ -51,7 +58,9 @@ export const HERA_INTERNAL_DDL = [
     updated_at INTEGER NOT NULL
   )`,
   HERA_OUTBOX_SEQ_DDL,
-  HERA_JOBS_DDL,
+  ...HERA_JOBS_DDL,
+  ...HERA_STATE_OUTBOX_DDL,
+  ...HERA_OPERATIONS_DDL,
 ] as const
 
 export interface RawOutboxSqlRow {

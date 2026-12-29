@@ -10,7 +10,7 @@ Agent and contributor instructions for `@sibylline-labs/hera`, the shared Effect
 src/
 ├── index.ts                 # Root Worker/Server + Core barrel (NEVER exports cli or testing)
 ├── core/                    # Plane 1: Runtime-agnostic Effect v4 & Web Standard primitives
-│   ├── schema/              # HeraSchema, brand/ (factory, ids), decode/ (value-stripping), eris/ (srn, primitives)
+│   ├── schema/              # HeraSchema, brand/, decode/ (value-stripping), eris/ (srn), json-schema/
 │   ├── config/              # HeraConfig 3-state env-reader, secret, hex-key, versioned keyring, primitives
 │   ├── errors/              # HeraError closed catalog, problem-details (RFC 7807 `application/problem+json`), converters, sanitizers
 │   ├── logger/              # createHeraLogger, HeraLoggerService, redaction, serializer
@@ -18,41 +18,49 @@ src/
 │   ├── fn/                  # Hera.fn traced generator wrapper & span-enricher
 │   ├── authority/           # HeraAuthorityVerifier port, HeraAuthorityRefusal, branded HeraAuthorityCtx<V> (constructor never exported)
 │   ├── flags/               # HeraFlags: per-org flags over Logfire OFREP (targetingKey + org_id), reader-owned TTL cache, ETag revalidation, code fallback
+│   ├── cache/               # HeraCache: settled answers per isolate, TTL + negative TTL, stale windows (staleMs, staleIfErrorMs), LRU cap, optional store
 │   ├── telemetry/           # HeraTelemetry: per-invocation Effect Tracer + Logger, 48/32 ring, tail promotion, OTLP/JSON via waitUntil, scrubExceptionStack + fingerprint
 │   ├── object-store/        # HeraObjectStore: R2 over S3 (SigV4), etags, If-Match / If-None-Match, customMetadata
+│   ├── jws/                 # HeraJws: compact ES256 JWS under a keyring's current version, public JWK set, WebCrypto only
+│   ├── crypto/              # sha256Hex, constantTimeEqual: hash a token for storage and check a presented one (root and /core exports)
 │   ├── openapi/             # HeraOpenApi.document: OpenAPI 3.1.0 from Effect schemas (deterministic, one components pool)
-│   ├── hal/                 # HeraHal: HAL `_links` steering contract, LinksMode budgets (full/next/none), pure shapeHalResponse / shapeHalLinks
+│   ├── hal/                 # HeraHal: HAL `_links` steering contract, LinksMode budgets (full/next/none), pure shapeHalResponse / shapeHalLinks, resolveNext (a chooser picks `next` from hydrated candidates, by key only)
+│   ├── decision/            # Hera.decision: stateless Gemini Decisions API client, 1-20 typed questions, scrubbed input, one try, fails open
+│   ├── v1/                  # @sibylline-labs/hera/v1/descriptors: zero-overhead SRNs (`srn:wire:`), brands, (d)=>d descriptors
 │   └── http/                # HeraHttp whole-exchange timeout client, body-reader, retry-after, problem-response, graphql, oauth2/ (HeraOAuth2)
 ├── server/                  # Plane 2: Cloudflare Worker & Durable Object plane
-│   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool, HeraAgentEgress (AI Gateway allowlist + meter), HeraAgentModels
-│   ├── agent/models/        # @sibylline-labs/hera/agent/models: model ids and HeraAgentModelDial, the managed-variable model dial (model-id.ts and dial.ts import no Pi package)
+│   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool, HeraAgentEgress (AI Gateway allowlist + meter), HeraModelTiers
+│   ├── agent/models/        # @sibylline-labs/hera/agent/models: HeraModelTiers (flash / general / frontier over `agents_model_tiers`), model ids and HeraAgentModelDial, the per-agent model dial (tiers.ts, model-id.ts and dial.ts import no Pi package)
 │   ├── agent/telemetry/     # @sibylline-labs/hera/agent/telemetry: HeraAgentTelemetry: Pi adapter, span records, scrub/GenAI-filter/export pipeline on core telemetry (subpath only, never in a barrel)
+│   ├── workflow/            # @sibylline-labs/hera/workflow: Hera.workflow (WorkflowEntrypoint class from Effects), Hera.nonRetryable, 1 MiB and event-type guards; the only importer of `cloudflare:workflows`, so never in a barrel
 │   ├── ambient/             # @sibylline-labs/hera/ambient: HeraAmbient.burstWindow (dedup, bursts, lease-and-purge), HeraAmbient.permit (posture, budgets, proposals, backoff), HeraAmbient.params (closed 0-100 settings, prompt block, tool contracts), Ambient* pipeline types
-│   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema), sql/sync-tx
+│   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, door-storage (non-creating doors, `storageCreation`), key-codec, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema, state-*: the latest-state outbox), operations/ (keyed durable operations: store, attempt, memo), cache/ (HeraDurableCache: the SQLite tier behind HeraCache), socket/ (HeraDurableSocket: hibernating WebSockets, attachment, inbound allowlist, replay log), run-due (the bounded due-row loop), sql/sync-tx
 │   ├── worker/              # Hera.worker guard (fetch/queue/scheduled + waitUntil), HeraBoundaryDefect
 │   ├── routes/              # publicRoute, authedRoute, tenantRoute, headers, body, response
-│   └── rpc/                 # rpcMethod, rpcClient, envelope
+│   ├── rpc/                 # rpcMethod, rpcClient, envelope
+│   └── v1/                  # @sibylline-labs/hera/v1: HeraV1 runtime wrappers (verifier, doorRouter, queueDoor, bffClient, rpcBoundary, queueClient)
 ├── cli/                     # Plane 3: Runtime-neutral CLI plane (@sibylline-labs/hera/cli)
 │   ├── errors/              # ErisError (exit codes 1/2/3/124), failure-block, scrubber
 │   ├── manifest/            # @sibylline-labs/hera/cli/manifest: pure verb/group/plugin specs → routing, strict argv, help, eris-help/1, docs, bash/zsh completion (imports only siblings)
 │   ├── runtime/             # HeraCli.verb (optional `authority` guard), HeraCli.program (runs a manifest), handler/hook, HeraCliCtx, bounded concurrency pool (forEachBounded)
-│   ├── process/             # Runner subprocess supervisor, process tree snapshot & SIGTERM->SIGKILL escalation
-│   ├── fs/                  # writeFileAtomic, AtomicPairWriter (atomic env-file set) & PID-aware DirLock
+│   ├── process/             # Runner subprocess supervisor, process tree snapshot & SIGTERM->SIGKILL escalation, detached and interactive (terminal hand-off) spawn modes
+│   ├── fs/                  # writeFileAtomic, AtomicPairWriter (atomic env-file set), swapDirAtomic (whole directory) & PID-aware DirLock
 │   ├── hal/                 # HeraCli.hal: --json `_links` shaping and typed next-action resolver (verb allowlist → argv, never shell text)
 │   ├── tui/                 # @sibylline-labs/hera/tui: lazy guided steps (prompt/select/confirm), imports only siblings
 │   └── hera-cli.ts          # HeraCli composite namespace
 └── testing/                 # Plane 4: Test harness plane (@sibylline-labs/hera/testing)
     ├── fixtures/            # SAMPLE_IDS, makeTestHexKey, makeTestKeyring
     ├── context/             # makeTestLayer, makeTestCtx, makeTestTenantCtx, withTestEnv
-    ├── runner/              # runTest, runTestExit, deterministic test clock (advanceClock, setClock)
+    ├── runner/              # runTest, runTestExit, deterministic test clock (advanceClock, setClock), makeTestRunner (HeraTest.runner) fake process Runner
     ├── http-rpc/            # makeTestRouteRequest, makeTestRpcDouble, parseProblemDetailsResponse
     ├── authority/           # makeTestAuthority (HeraTest.authority) fake verifier, fails closed
     ├── flags/               # makeTestFlags (HeraTest.flags) in-memory flag reader on HeraFlags.fromSource
     ├── object-store/        # makeTestObjectStore (HeraTest.objectStore) in-memory object store
     ├── telemetry/           # makeTestTelemetry (HeraTest.telemetry): real HeraTelemetry over an in-memory OTLP host
-    ├── workers-stub/        # /testing/cloudflare-workers stub & /testing/bun-preload (cloudflare:workers outside workerd)
+    ├── dst/                 # @sibylline-labs/hera/testing/dst: deterministic simulation (seeded interleavings, faults, shrinker); no node:*, cloudflare:* or effect imports; obligations/ answers dst-attestation@1 (private-field non-interference, custody and injection containment, value conservation); twins/ simulates a card issuer, a money rail and a merchant by seed
+    ├── workers-stub/        # /testing/cloudflare-workers and /testing/cloudflare-workflows stubs & /testing/bun-preload (outside workerd)
     ├── agent/               # @sibylline-labs/hera/testing/agent: HeraAgentTest scripted model at the egress seam
-    ├── durable-object/      # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, DO-backed layer & HeraTest
+    ├── durable-object/      # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, hibernatable test sockets, DO-backed layer & HeraTest
     └── hera-test.ts         # HeraTest composite namespace
 ```
 
@@ -67,9 +75,9 @@ src/
    - `src/cli/**` must **never** import from `src/server/**` or `src/testing/**` (nor `cloudflare:workers`).
    - `src/index.ts` must **never** re-export `src/cli/**` or `src/testing/**`.
 3. **AST-Grep Guardrails (`rules/ast-grep/`)**:
-   - `hera-no-raw-effect-run`: `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
+   - `hera-no-raw-effect-run`: `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/server/workflow/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
    - `hera-agent-tool-via-hera`: Pi tool registrations (`ToolRegistration`, `defineTool`, `defineExtension`, `createRegistry`, raw `parameters` + `execute` literals) are built only in `src/server/agent/`; elsewhere use `Hera.agentTool`.
-   - `hera-no-global-otel`: `setGlobalTracerProvider` / `setGlobalContextManager` / `setGlobalPropagator` and `trace.getTracer` are forbidden in `src/`; build the provider per instance and use `provider.getTracer`.
+   - `hera-agent-sql-metered`: `storage.sql` is forbidden in `src/server/agent/` (the `LifecycleAlarmDriver` argument aside); pass `this.meteredSql`, so the SQL cost meter samples the statement.
    - `hera-no-effect-v3`: Legacy Effect v3 APIs (`Context.GenericTag`, `Effect.Service`, `Data.TaggedError`, `Schema.struct`, `@effect/schema`) are forbidden.
    - `hera-single-fn-syntax`: Application code must use `Hera.fn("Service.op")(function* () { ... })` instead of raw `Effect.gen` or multi-step `Effect.flatMap` chains.
    - `hera-tui-vendorable` / `hera-tui-lazy`: `src/cli/tui/` imports only its own siblings (it is vendored into public eris), and nothing else in `src/` imports it (it stays out of the `hera/cli` cold start).
@@ -78,6 +86,8 @@ src/
    - `hera-alarm-via-driver`: `setAlarm` / `getAlarm` / `deleteAlarm` (any literal spelling) are forbidden in `src/` outside `src/server/durable-object/alarm-driver.ts` and `src/testing/`; every alarm arm, read and clear goes through the object's `AlarmDriver`.
    - `hera-no-isolate-state`: no module-scope `let` / `var` or empty `Map` / `Set` / `WeakMap` / `WeakSet` accumulator in `src/core/**`; hold state in the object a factory returns.
    - `hera-no-hand-rolled-ctx`: Do not construct manual `Layer.succeed(HeraCtx, ...)` mocks in tests; use `HeraTest.layer(...)`.
+   - `hera-is-pattern-needs-u-flag`: `Schema.isPattern` regex literals need the `u` flag (flags must match `/^[dg]*uy?$/`), or effect drops the pattern from the exported JSON Schema.
+   - `hera-callback-answer-via-helper`: no `Effect.isEffect` (any spelling) or `instanceof Promise` in `src/` outside `src/core/fn/callback-result.ts`; a Workers RPC promise answers true to the first and false to the second, so sort a callback's answer with `isThenable` / `isEffectResult` / `liftCallbackResult`.
 4. **Documentation Parity**:
    - Any new public export or subpath must update `README.md`, `docs/README.md`, and the corresponding guide under `docs/guides/`.
    - `test/hygiene/repo-layout.test.ts` verifies that all required docs exist and every relative markdown link resolves.

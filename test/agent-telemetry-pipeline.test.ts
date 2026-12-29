@@ -1,6 +1,9 @@
 import * as Redacted from "effect/Redacted"
 import { describe, expect, it } from "vitest"
+import { makeHostAgentTelemetry } from "../src/server/agent/telemetry/agent-telemetry.js"
+import { recordToolContent } from "../src/server/agent/telemetry/content-recorder.js"
 import { HeraAgentTelemetry } from "../src/server/agent/telemetry/index.js"
+import { makeTestTelemetry } from "../src/testing/telemetry/index.js"
 import { rig } from "./agent-telemetry-helpers.js"
 
 const chat = (model: string) => ({ name: "pi.ai.request", attributes: { provider: "g", model, api: "a" } })
@@ -153,5 +156,80 @@ describe("GenAI filter and flushing", () => {
     await t.context.startSpan(chat("m"), async () => {})
     await t.flush()
     expect(seen).toEqual([{ url: "https://logfire.test/v1/traces", auth: "write-token", type: "application/json" }])
+  })
+
+  // admits: integration: pipeline.flush swaps state.ended synchronously before awaiting postOtlp, so dispose, shutdown or a caller flush barrier resolves mid-POST unless HeraAgentTelemetry drains in-flight export promises; runtime async promise ordering cannot be checked by tsc or ast-grep.
+  it("waits for an already-in-flight OTLP post before resolving a concurrent flush or shutdown", async () => {
+    let releasePost: (() => void) | undefined
+    let postCompleted = false
+    const t = HeraAgentTelemetry.make({
+      service: "s",
+      environment: "test",
+      tenant: "t",
+      sink: { baseUrl: "https://logfire.test", token: Redacted.make("write-token") },
+      waitUntil: () => {},
+      fetch: (async () => {
+        await new Promise<void>((resolve) => {
+          releasePost = resolve
+        })
+        postCompleted = true
+        return new Response("{}")
+      }) as unknown as typeof fetch,
+    })
+    await t.context.startSpan(chat("m"), async () => {})
+    const first = t.flush()
+    while (releasePost === undefined) await new Promise((resolve) => setTimeout(resolve, 1))
+    let secondResolvedBeforePost = false
+    const second = t.shutdown().then(() => {
+      secondResolvedBeforePost = !postCompleted
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(postCompleted).toBe(false)
+    releasePost()
+    await Promise.all([first, second])
+    expect(postCompleted).toBe(true)
+    expect(secondResolvedBeforePost).toBe(false)
+  })
+
+  // admits: integration: Pi's scheduler runs pi.durable.phase via propagation.extract(task.trace) without emitting invoke_agent, so host phase-end flushing and instanceof PiSpan content gating across real adapter and pipeline modules can only be verified at runtime.
+  it("makeHostAgentTelemetry flushes each settled pi.durable.phase on ExtractedParent while preserving PiSpan content recording", async () => {
+    const capture = makeTestTelemetry()
+    let t!: HeraAgentTelemetry
+    t = makeHostAgentTelemetry(
+      {
+        service: "s",
+        environment: "test",
+        tenant: "t",
+        contentExport: true,
+        sink: capture.sink,
+        waitUntil: capture.waitUntil,
+        fetch: capture.fetch,
+      },
+      () => capture.waitUntil(t.flush())
+    )
+
+    let carrier: Record<string, string> | undefined
+    await t.context.startSpan({ name: "pi.durable.submit", attributes: { "conversation.id": 1 } }, async (submit) => {
+      carrier = t.context.propagation!.inject(submit)
+    })
+    expect(capture.posts).toHaveLength(0)
+
+    await t.context.propagation!.extract(carrier).startSpan({ name: "pi.durable.phase", attributes: { phase: "model" } }, async (phase) => {
+      await phase.startSpan(chat("m1"), async () => {})
+    })
+    await capture.settle()
+    expect(capture.spans().map((s) => s.name)).toEqual(["chat m1"])
+
+    await t.context.propagation!.extract(carrier).startSpan({ name: "pi.durable.phase", attributes: { phase: "tool" } }, async (phase) => {
+      recordToolContent(phase, { key: "alpha" }, { output: [{ type: "text", text: "alpha=v" }] })
+      phase.setAttributes({ "tool.name": "lookup", "tool.call_id": "call_0_0" })
+    })
+    await capture.settle()
+    const exported = capture.spans()
+    expect(exported.map((s) => s.name)).toEqual(["chat m1", "execute_tool lookup"])
+    expect(new Set(exported.map((s) => s.traceId))).toEqual(new Set([carrier!["traceparent"]!.split("-")[1]]))
+    const toolSpan = exported[1]!
+    expect(toolSpan.attributes["gen_ai.tool.call.arguments"]).toBe('{"key":"alpha"}')
+    expect(toolSpan.attributes["gen_ai.tool.call.result"]).toBe("alpha=v")
   })
 })

@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
 import { HeraConfig } from "../../core/config/index.js"
+import { setOwn, UNREADABLE_FIELD } from "../../core/errors/field-rules.js"
 import {
   HeraError,
   type HeraErrorStatus,
@@ -15,9 +16,12 @@ import {
   type OrgId,
   RequestId,
 } from "../../core/schema/index.js"
-import { extractSafeDefectName } from "../routes/response.js"
+import { extractSafeDefectName, isCataloguedError } from "../routes/defect.js"
 import type { HeraBoundaryDefectLog } from "../routes/types.js"
+import { toPlainValue } from "./plain-value.js"
 import type { HeraRpcFail, HeraRpcResult } from "./types.js"
+
+export { toPlainValue } from "./plain-value.js"
 
 export function normalizeServiceSlug(service: string | undefined): string {
   if (service === undefined || service.trim().length === 0) {
@@ -51,40 +55,52 @@ export function toPlainIssues(
   }))
 }
 
-export function toPlainValue(value: unknown): unknown {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return value
+type WireFields = Readonly<Record<string, unknown>>
+
+/**
+ * The mask on the plain copy holds for a member that answers differently on this later read. The
+ * clone proves the copy can cross.
+ */
+function crossFields(masked: WireFields): WireFields | undefined {
+  return structuredClone(sanitizeErrorFields(toPlainValue(masked) as WireFields))
+}
+
+/**
+ * An error's `fields` as the wire carries them. The first mask bounds depth and size, so the
+ * recursive `toPlainValue` never meets a value that grew after the error was built. When the fields
+ * cannot cross as one graph, each member crosses alone and one that cannot is `"[UNREADABLE]"`.
+ */
+function toWireFields(fields: WireFields | undefined): WireFields | undefined {
+  const masked = sanitizeErrorFields(fields)
+  if (masked === undefined) {
+    return undefined
   }
-  if (value instanceof Uint8Array) {
-    return new Uint8Array(value)
-  }
-  // Structured clone carries binary values as they are; walking their entries would drop the bytes.
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-    return value
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => toPlainValue(item))
-  }
-  if (typeof value === "object") {
+  try {
+    return crossFields(masked)
+  } catch {
     const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (
-        v !== undefined &&
-        typeof v !== "function" &&
-        typeof v !== "symbol" &&
-        !(v instanceof Error)
-      ) {
-        out[k] = toPlainValue(v)
+    for (const [name, member] of Object.entries(masked)) {
+      try {
+        for (const [key, value] of Object.entries(crossFields({ [name]: member }) ?? {})) {
+          setOwn(out, key, value)
+        }
+      } catch {
+        setOwn(out, name, UNREADABLE_FIELD)
       }
     }
     return out
   }
-  return String(value)
+}
+
+/** Issues that throw when read are left out, as in the problem+json body. */
+function toWireIssues(
+  issues: ReadonlyArray<HeraSchemaIssue> | undefined
+): ReadonlyArray<HeraSchemaIssue> | undefined {
+  try {
+    return toPlainIssues(issues)
+  } catch {
+    return undefined
+  }
 }
 
 export function toPlainFailPojo(
@@ -92,13 +108,9 @@ export function toPlainFailPojo(
   fallbackRequestId?: RequestId
 ): HeraRpcFail {
   const reqId = err.requestId ?? fallbackRequestId
-  const plainIssues = toPlainIssues(err.issues)
-  const plainFields =
-    err.fields !== undefined
-      ? (toPlainValue(sanitizeErrorFields(err.fields)) as
-          | Readonly<Record<string, unknown>>
-          | undefined)
-      : undefined
+  const { retryAfter } = err
+  const plainIssues = toWireIssues(err.issues)
+  const plainFields = toWireFields(err.fields)
 
   return {
     ok: false,
@@ -107,21 +119,20 @@ export function toPlainFailPojo(
     error: err.code,
     message: err.publicMessage,
     ...(reqId !== undefined ? { requestId: String(reqId) } : {}),
-    ...(err.retryAfter !== undefined ? { retryAfter: err.retryAfter } : {}),
+    ...(retryAfter !== undefined ? { retryAfter } : {}),
     ...(plainIssues !== undefined ? { issues: plainIssues } : {}),
-    ...(plainFields !== undefined && Object.keys(plainFields).length > 0
-      ? { fields: plainFields }
-      : {}),
+    ...(plainFields !== undefined ? { fields: plainFields } : {}),
   }
 }
 
 /**
  * Checks whether an unknown value is a `HeraRpcResult` wire envelope.
+ * Refuses `Response` instances, whose `ok` and `status` getters are HTTP reply state rather than an RPC envelope.
  */
 export function isHeraRpcResult(
   u: unknown
 ): u is HeraRpcResult<unknown, HeraWireErrorCode, HeraErrorStatus> {
-  if (typeof u !== "object" || u === null || !("ok" in u)) {
+  if (typeof u !== "object" || u === null || u instanceof Response || !("ok" in u)) {
     return false
   }
   const candidate = u as { readonly ok?: unknown; readonly status?: unknown }
@@ -134,22 +145,19 @@ export function isHeraRpcResult(
   return false
 }
 
-export function exitToRpcResult<A>(
-  exit: Exit.Exit<A, unknown>,
-  options: {
-    readonly requestId: RequestId
-    readonly resolvedOrgId: OrgId | undefined
-    readonly service: string
-    readonly spanName: string
-    readonly unavailableCode: `${string}_unavailable`
-    readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
-  }
-): HeraRpcResult<A> {
+export interface RpcDefectLogOptions {
+  readonly requestId: RequestId
+  readonly resolvedOrgId: OrgId | undefined
+  readonly service: string
+  readonly spanName: string
+}
+
+export function exitToRpcDefectLog(
+  exit: Exit.Exit<unknown, unknown>,
+  options: RpcDefectLogOptions
+): HeraBoundaryDefectLog | undefined {
   if (Exit.isSuccess(exit)) {
-    return {
-      ok: true,
-      value: toPlainValue(exit.value) as A,
-    }
+    return undefined
   }
 
   const cause = exit.cause
@@ -158,30 +166,8 @@ export function exitToRpcResult<A>(
 
   if (!hasDefectOrInterrupt) {
     const failOpt = Cause.findErrorOption(cause)
-    if (Option.isSome(failOpt)) {
-      const err = failOpt.value
-      if (HeraError.is(err)) {
-        return toPlainFailPojo(err, options.requestId)
-      }
-      if (HeraError.isDefinedError(err)) {
-        return toPlainFailPojo(
-          err.toHeraError({ requestId: options.requestId }),
-          options.requestId
-        )
-      }
-      if (HeraSchema.isHeraSchemaError(err)) {
-        return toPlainFailPojo(
-          HeraError.fromSchemaError(
-            err,
-            "Invalid RPC input payload",
-            "invalid_rpc_input"
-          ),
-          options.requestId
-        )
-      }
-      if (err instanceof HeraConfig.HeraConfigError) {
-        return toPlainFailPojo(HeraError.fromConfigError(err), options.requestId)
-      }
+    if (Option.isSome(failOpt) && isCataloguedError(failOpt.value)) {
+      return undefined
     }
   }
 
@@ -191,7 +177,7 @@ export function exitToRpcResult<A>(
       ? dieReasons[0]?.defect
       : Option.getOrUndefined(Cause.findErrorOption(cause))
 
-  const defectLog: HeraBoundaryDefectLog = {
+  return {
     level: "error",
     event: "hera.boundary.defect",
     boundary: "rpc",
@@ -208,8 +194,54 @@ export function exitToRpcResult<A>(
         : "uncatalogued",
     defect_name: extractSafeDefectName(firstDefect),
   }
+}
 
-  options.onDefect?.(defectLog)
+export function exitToRpcResult<A>(
+  exit: Exit.Exit<A, unknown>,
+  options: RpcDefectLogOptions & {
+    readonly unavailableCode: `${string}_unavailable`
+    readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
+  }
+): HeraRpcResult<A> {
+  if (Exit.isSuccess(exit)) {
+    return {
+      ok: true,
+      value: toPlainValue(exit.value) as A,
+    }
+  }
+
+  const defectLog = exitToRpcDefectLog(exit, options)
+  if (defectLog === undefined) {
+    const err = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+    if (HeraError.is(err)) {
+      return toPlainFailPojo(err, options.requestId)
+    }
+    if (HeraError.isDefinedError(err)) {
+      return toPlainFailPojo(
+        err.toHeraError({ requestId: options.requestId }),
+        options.requestId
+      )
+    }
+    if (HeraSchema.isHeraSchemaError(err)) {
+      return toPlainFailPojo(
+        HeraError.fromSchemaError(
+          err,
+          "Invalid RPC input payload",
+          "invalid_rpc_input"
+        ),
+        options.requestId
+      )
+    }
+    if (err instanceof HeraConfig.HeraConfigError) {
+      return toPlainFailPojo(HeraError.fromConfigError(err), options.requestId)
+    }
+  } else if (options.onDefect !== undefined) {
+    try {
+      options.onDefect(defectLog)
+    } catch {
+      // A defect callback must never reject across the RPC boundary.
+    }
+  }
 
   return {
     ok: false,

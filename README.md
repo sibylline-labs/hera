@@ -8,6 +8,10 @@ Hera gives TypeScript teams one disciplined foundation across edge services and 
 bun add @sibylline-labs/hera effect
 ```
 
+**New to Hera?** Read [Start here](docs/START-HERE.md), then follow [Day-1 setup](docs/DAY-ONE-SETUP.md).
+
+The npm package is compiled JavaScript with declarations, so plain Node imports it as well as bun and Worker bundlers ([where each subpath loads](docs/README.md#where-each-subpath-loads)).
+
 ---
 
 ## Why Hera
@@ -16,7 +20,7 @@ Most TypeScript stacks accumulate the same boilerplate in every Worker and CLI: 
 
 - **One constrained Effect v4 surface** — Domain logic uses a single generator form, `Hera.fn("Service.op")(function* () { ... })`. Raw `Effect.run*` calls, Effect v3 APIs, and hand-rolled context mocks are banned by shipped [`ast-grep` rules](rules/ast-grep/).
 - **Auth and tenancy checked by the compiler** — Ambient context progresses from `HeraPublicCtx` to `HeraAuthedCtx` to `HeraTenantCtx` (plus an optional `HeraAuthorityVerifier` guard). A handler that yields `HeraTenantCtx` will not compile when wired to `Hera.publicRoute`.
-- **SQLite Durable Objects without the footguns** — `TenantDurableObject` and `KeyedDurableObject` run migrations lazily on first write (constructors and reads write nothing), execute synchronous `transactSync` / `transactWithOutbox` transactions with ordered sequences and dead-lettering, multiplex cron jobs onto one composite alarm, validate lifecycle graphs at compile time with `HeraStateMachine`, and warn `hera.sql_hot_query` (literal-free SQL shape, never bindings) on a statement or transaction that reads or writes too many rows, with `HeraTest.sqlCost()` to pin budgets in tests.
+- **SQLite Durable Objects without the footguns** — `TenantDurableObject` and `KeyedDurableObject` create their tables on the first write, never on a read. Transactions are synchronous and can save outgoing messages with your data. One alarm runs every kind of scheduled work, and retries, durable operations, caching, WebSockets and SQL cost warnings are built in ([guide](docs/guides/durable-objects.md)).
 - **Fail-closed defaults and zero secret leaks** — Value-stripping Schema decoders never echo rejected input, 3-state config readers distinguish `Unconfigured` / `Invalid` / `Valid` secrets and versioned keyrings, errors serialize as RFC 7807 `application/problem+json` (or deterministic CLI exit codes), and credential shapes are scrubbed across logs, CLI output, and OTLP spans.
 - **Edge Workers and compiled CLIs in one SDK, cleanly isolated** — Four strict planes (`core`, `server`, `cli`, `testing`) ensure Worker bundles never pull in Node builtins and `bun build --compile` binaries never pull in `cloudflare:workers`. Pure CLI manifests (`/cli/manifest`) and the zero-dependency TUI (`/tui`) keep `--help` and shell completion sub-50ms.
 
@@ -37,11 +41,11 @@ Watch a chat, issue or alert stream without being asked: coalesce events into bu
 - **Start with:** [Ambient Agents](docs/guides/ambient.md)
 
 ### Fast standalone TypeScript CLIs (`bun build --compile`)
-Declare each command's flags, operands, and lazy handler once (`HeraCli.program` over `/cli/manifest`) to derive routing, strict argv parsing, `--help`, machine-readable help JSON, and bash/zsh completions without loading handlers or `effect`. Pair with supervised subprocesses (`Runner`), atomic file/env-pair writes, PID-aware directory locks, and guided interactive prompts (`/tui`).
+Declare each command's flags, operands, and lazy handler once (`HeraCli.program` over `/cli/manifest`) to derive routing, strict argv parsing, `--help`, machine-readable help JSON, and bash/zsh completions without loading handlers or `effect`. Pair with supervised subprocesses (`Runner`), atomic file, env-pair and directory writes, PID-aware directory locks, and guided interactive prompts (`/tui`).
 - **Start with:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md), [Guided Step TUI](docs/guides/tui.md)
 
 ### Deterministic, workerd-free unit & integration testing
-Test routes, RPC fault paths, SQLite Durable Objects (including outbox draining and alarms), R2 object storage, feature flags, authority checks, and OTLP telemetry in memory with a controllable Effect clock — and run the same Worker code against real `miniflare` when needed.
+Test routes, RPC fault paths, SQLite Durable Objects (including outbox draining and alarms), R2 object storage, feature flags, authority checks, and OTLP telemetry in memory with a controllable Effect clock — and run the same Worker code against real `miniflare` when needed. Find races and lost-reply bugs with seeded simulations that shrink a failure to a few steps ([`/testing/dst`](docs/guides/testing.md#7-deterministic-simulation-sibylline-labsheratestingdst)).
 - **Start with:** [Testing with `HeraTest`](docs/guides/testing.md)
 
 ---
@@ -130,13 +134,19 @@ export const pullVerb = HeraCli.verb({
 });
 ```
 
-The handler's error channel is `ErisError` (subprocess failures surface as typed errors with structured `ERROR` / `slug:` / `fix:` / `docs:` blocks), and invoking the verb resolves to the process exit code.
+The handler's error channel is `ErisError` (subprocess failures surface as typed errors with structured `ERROR` / `slug:` / `fix:` / `docs:` blocks), and invoking the verb resolves to the process exit code. Error text is scrubbed of known credential shapes; `registerTokenPrefixes([{ prefix: "acme_", length: 70 }])` adds the tokens your CLI mints.
 
 ---
 
 ## Documentation
 
 Full subpath exports, optional peers, and ambient type requirements live in the **[Documentation Index](docs/README.md)**.
+
+### New Here
+- [Start Here](docs/START-HERE.md)
+- [Day-1 Setup](docs/DAY-ONE-SETUP.md)
+- [Glossary](docs/GLOSSARY.md)
+- [Changing Hera](docs/dev/CHANGING-HERA.md)
 
 ### Core Reference
 - [Documentation Index & Subpath Reference](docs/README.md)
@@ -146,8 +156,8 @@ Full subpath exports, optional peers, and ambient type requirements live in the 
 - [Releasing & npm Publishing](docs/dev/RELEASING.md)
 
 ### Guides
-- **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md) · [HAL Steering](docs/guides/hal.md)
-- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md) · [Ambient Agents](docs/guides/ambient.md)
+- **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [Signed Tokens (JWS)](docs/guides/jws.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md) · [HAL Steering](docs/guides/hal.md) · [Decisions](docs/guides/decision.md)
+- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Typed Boundary Primitives (`@sibylline-labs/hera/v1`)](docs/guides/v1-boundaries.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Workflows](docs/guides/workflows.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md) · [Ambient Agents](docs/guides/ambient.md)
 - **CLI & Testing:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md) · [Guided Step TUI](docs/guides/tui.md) · [Testing with `HeraTest`](docs/guides/testing.md)
 
 ---

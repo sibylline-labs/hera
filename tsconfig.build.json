@@ -1,0 +1,15 @@
+{
+  // Compiles the staged copy of src/ that `scripts/build-package.ts` ships: declarations, and
+  // source maps that resolve inside the package.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "rootDir": "dist/npm/src",
+    "outDir": "dist/npm/dist"
+  },
+  "include": ["dist/npm/src/**/*.ts"],
+  "exclude": []
+}

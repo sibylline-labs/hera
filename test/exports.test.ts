@@ -127,6 +127,7 @@ describe("@sibylline-labs/hera entrypoint exports", () => {
     expect(Runner).toBeDefined()
     expect(AtomicPairWriter).toBeDefined()
     expect(typeof HeraCli.writeFileAtomic).toBe("function")
+    expect(typeof HeraCli.swapDirAtomic).toBe("function")
     expect(typeof HeraCli.writePair).toBe("function")
     expect(typeof HeraCli.stagePair).toBe("function")
     expect(DirLock).toBeDefined()

@@ -1,0 +1,24 @@
+id: hera-callback-answer-via-helper
+language: TypeScript
+severity: error
+message: >-
+  Do not sort a callback's answer with Effect.isEffect or instanceof Promise. An un-awaited
+  Workers RPC call is a callable proxy with every property: Effect.isEffect answers true for it
+  and instanceof Promise answers false, on workerd only, and the types cannot show it. Use
+  isThenable, isEffectResult or liftCallbackResult from src/core/fn/callback-result.ts.
+files:
+  - "src/**/*.ts"
+ignores:
+  - "src/core/fn/callback-result.ts"
+rule:
+  any:
+    - kind: member_expression
+      has: { field: property, regex: "^isEffect$" }
+    - kind: subscript_expression
+      has: { field: index, regex: "^[\"'`]isEffect[\"'`]$" }
+    - kind: import_specifier
+      has: { field: name, regex: "^isEffect$" }
+    - kind: binary_expression
+      all:
+        - has: { field: operator, regex: "^instanceof$" }
+        - has: { field: right, kind: identifier, regex: "^Promise$" }

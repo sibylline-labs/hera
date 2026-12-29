@@ -42,13 +42,13 @@ export function readPolicy(
       `SELECT posture, reply_floor, work_floor, uninvited_budget, proposal_budget FROM ${permit.scopes} WHERE scope = ?`,
       [scope]
     ))[0]
-    const used = (yield* db.query<{ readonly uninvited: number; readonly total: number }>(
-      `SELECT COUNT(CASE WHEN kind = 'uninvited' THEN 1 END) AS uninvited, COUNT(*) AS total
+    const used = (yield* db.query<{ readonly uninvited: number; readonly proposals: number }>(
+      `SELECT COUNT(CASE WHEN kind = 'uninvited' THEN 1 END) AS uninvited,
+         COUNT(CASE WHEN kind IN ('proposal', 'autonomous') THEN 1 END) AS proposals
        FROM ${permit.posts} WHERE scope = ? AND at >= ?`,
       [scope, dayStart(now)]
     ))[0]
     const storedPosture = readPosture(row?.posture)
-    const uninvitedUsedToday = used?.uninvited ?? 0
     return {
       scope,
       trust,
@@ -57,9 +57,9 @@ export function readPolicy(
       replyFloor: row?.reply_floor ?? permit.defaults.replyFloor,
       workFloor: row?.work_floor ?? permit.defaults.workFloor,
       dailyUninvitedBudget: row?.uninvited_budget ?? permit.defaults.dailyUninvitedBudget,
-      uninvitedUsedToday,
+      uninvitedUsedToday: used?.uninvited ?? 0,
       dailyProposalBudget: row?.proposal_budget ?? permit.defaults.dailyProposalBudget,
-      proposalsUsedToday: (used?.total ?? 0) - uninvitedUsedToday,
+      proposalsUsedToday: used?.proposals ?? 0,
     } satisfies HeraAmbientPolicy
   })
 }
@@ -127,16 +127,18 @@ export function recordFeedback(
       `SELECT posture, reply_floor, work_floor, uninvited_budget, proposal_budget FROM ${permit.scopes} WHERE scope = ?`,
       [post.scope]
     ))[0]
-    if (row === undefined) return null
-    const before = {
-      replyFloor: row.reply_floor,
-      workFloor: row.work_floor,
-      dailyUninvitedBudget: row.uninvited_budget,
-    }
+    const before =
+      row === undefined
+        ? permit.defaults
+        : { replyFloor: row.reply_floor, workFloor: row.work_floor, dailyUninvitedBudget: row.uninvited_budget }
     const after = calibrateFloors(before, feedback, first.kind as HeraAmbientPostKind, permit.backoff)
     yield* tx.exec(
-      `UPDATE ${permit.scopes} SET reply_floor = ?, work_floor = ?, uninvited_budget = ?, updated_at = ? WHERE scope = ?`,
-      [after.replyFloor, after.workFloor, after.dailyUninvitedBudget, now, post.scope]
+      `INSERT INTO ${permit.scopes}
+         (scope, posture, reply_floor, work_floor, uninvited_budget, proposal_budget, actor, updated_at)
+       VALUES (?, 'shadow', ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT (scope) DO UPDATE SET reply_floor = excluded.reply_floor, work_floor = excluded.work_floor,
+         uninvited_budget = excluded.uninvited_budget, updated_at = excluded.updated_at`,
+      [post.scope, after.replyFloor, after.workFloor, after.dailyUninvitedBudget, permit.defaults.dailyProposalBudget, now]
     )
     return after
   })

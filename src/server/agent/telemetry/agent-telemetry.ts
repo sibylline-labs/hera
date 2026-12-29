@@ -66,25 +66,29 @@ function resolve(options: HeraAgentTelemetryOptions): ResolvedTelemetryConfig | 
 
 const FALLBACK_RULES: ScrubRules = { secretShapes: GITLEAKS_SHAPES }
 
-function build(options: HeraAgentTelemetryOptions): Built {
+function build(options: HeraAgentTelemetryOptions, track: <A>(work: Promise<A>) => Promise<A>): Built {
   const resolved = resolve(options)
   const pipeline = makePipeline({
     config: resolved,
     contentExport: options.contentExport === true,
-    waitUntil: options.waitUntil,
+    waitUntil: (promise) => options.waitUntil(track(promise)),
     maxBufferedSpans: options.maxBufferedSpans ?? DEFAULT_MAX_BUFFERED_SPANS,
     onExport: options.onExport,
   })
   return { pipeline, rules: resolved?.rules ?? FALLBACK_RULES }
 }
 
-/**
- * Scrubbed GenAI telemetry for one tenant Durable Object. Construction does nothing: the pipeline
- * is built on the first span, per instance, and nothing is shared between instances.
- */
-function make(options: HeraAgentTelemetryOptions): HeraAgentTelemetry {
+function makeWithPhaseHook(options: HeraAgentTelemetryOptions, onPhaseEnd?: (() => void) | undefined): HeraAgentTelemetry {
   const state: { built: Built | undefined } = { built: undefined }
-  const get = (): Built => (state.built ??= build(options))
+  const inFlight = new Set<Promise<unknown>>()
+  const track = <A>(work: Promise<A>): Promise<A> => {
+    inFlight.add(work)
+    void work.finally(() => {
+      inFlight.delete(work)
+    })
+    return work
+  }
+  const get = (): Built => (state.built ??= build(options, track))
   const now = (): number => Date.now()
   const open = (spanOptions: StartSpanOptions): AgentSpan => {
     const { pipeline } = get()
@@ -92,9 +96,20 @@ function make(options: HeraAgentTelemetryOptions): HeraAgentTelemetry {
     pipeline.start(span.spanId)
     return span
   }
+  const drain = async (): Promise<void> => {
+    if (state.built !== undefined) await track(state.built.pipeline.flush())
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight])
+  }
   const conversationId = (piConversation: string | number) => `${options.tenant}/${piConversation}`
   return {
-    context: makePiContext({ open, tenant: options.tenant, content: options.contentExport === true, rules: () => get().rules, now }),
+    context: makePiContext({
+      open,
+      tenant: options.tenant,
+      content: options.contentExport === true,
+      rules: () => get().rules,
+      now,
+      ...(onPhaseEnd === undefined ? {} : { onPhaseEnd }),
+    }),
     conversationId,
     invokeAgent(input) {
       const content = options.contentExport === true
@@ -127,9 +142,22 @@ function make(options: HeraAgentTelemetryOptions): HeraAgentTelemetry {
       if (input.error) span.recordException(input.error, get().rules)
       span.end(input.endMs)
     },
-    flush: () => (state.built ? state.built.pipeline.flush() : Promise.resolve()),
-    shutdown: () => (state.built ? state.built.pipeline.flush() : Promise.resolve()),
+    flush: drain,
+    shutdown: drain,
   }
+}
+
+/**
+ * Scrubbed GenAI telemetry for one tenant Durable Object. Construction does nothing: the pipeline
+ * is built on the first span, per instance, and nothing is shared between instances.
+ */
+function make(options: HeraAgentTelemetryOptions): HeraAgentTelemetry {
+  return makeWithPhaseHook(options)
+}
+
+/** Host-internal builder that notifies `onPhaseEnd` after each settled `pi.durable.phase` span. */
+export function makeHostAgentTelemetry(options: HeraAgentTelemetryOptions, onPhaseEnd: () => void): HeraAgentTelemetry {
+  return makeWithPhaseHook(options, onPhaseEnd)
 }
 
 export const HeraAgentTelemetry = { make } as const

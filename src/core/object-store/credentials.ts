@@ -5,14 +5,16 @@ import type { HeraError } from "../errors/index.js"
 import { fn } from "../fn/index.js"
 import { request } from "../http/index.js"
 import { toStoreError } from "./errors.js"
-import { type HeraS3Credentials, sha256Hex } from "./sigv4.js"
+import { invalidRequest } from "./metadata.js"
+import { sha256Hex } from "../crypto/token-hash.js"
+import type { HeraS3Credentials } from "./sigv4.js"
 
 export interface HeraR2TokenCredentialsOptions {
   /** A Cloudflare API token with R2 object permissions (`CLOUDFLARE_API_TOKEN`). */
   readonly apiToken: Redacted.Redacted<string>
   /** Tried at `/accounts/<id>/tokens/verify` when the user-token endpoint refuses (account tokens). */
   readonly accountId?: string | undefined
-  /** Default `https://api.cloudflare.com/client/v4`. */
+  /** Default `https://api.cloudflare.com/client/v4`; an explicit blank or slash-only value fails `invalid_request`. */
   readonly apiBase?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
@@ -34,7 +36,13 @@ export const credentialsFromApiToken: (
 ) => Effect.Effect<HeraS3Credentials, HeraError> = fn(
   "HeraObjectStore.credentialsFromApiToken"
 )(function* (options: HeraR2TokenCredentialsOptions) {
-  const apiBase = (options.apiBase ?? "https://api.cloudflare.com/client/v4").replace(/\/+$/, "")
+  const apiBase =
+    options.apiBase !== undefined
+      ? options.apiBase.trim().replace(/\/+$/, "")
+      : "https://api.cloudflare.com/client/v4"
+  if (apiBase === "") {
+    return yield* Effect.fail(invalidRequest("credentials", "apiBase"))
+  }
   const verify = (url: string) =>
     request({
       url,
@@ -44,7 +52,7 @@ export const credentialsFromApiToken: (
       },
       timeoutMs: options.timeoutMs,
       fetch: options.fetch,
-      redirect: "error",
+      redirect: "refuse",
     })
   const user = yield* Effect.result(verify(`${apiBase}/user/tokens/verify`))
   let id: string

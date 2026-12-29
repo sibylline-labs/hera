@@ -44,6 +44,9 @@ describe("TenantDurableObject lazy storage initialisation", () => {
     expect(tenantDo.db.isInitialized()).toBe(false)
     expect(tenantDo.getAppliedMigrations()).toEqual([])
     expect(tenantDo.getPendingOutboxRecords()).toEqual([])
+    expect(tenantDo.getPendingStateOutboxRecords()).toEqual([])
+    // hera-allow: raw-effect-run
+    expect(await Effect.runPromise(tenantDo.drainStateOutbox())).toMatchObject({ drained: 0, remaining: 0 })
     expect(tenantDo.getNextOutboxRetryAt()).toBeNull()
     expect(tenantDo.getDomainAlarmAt()).toBeNull()
     expect(tenantDo.getNextCompositeAlarmAt()).toBeNull()
@@ -76,11 +79,17 @@ describe("TenantDurableObject lazy storage initialisation", () => {
 
     expect(tables(harness)).toEqual([
       "_hera_alarm_meta",
+      "_hera_job_keys",
       "_hera_jobs",
       "_hera_migrations",
+      "_hera_operation_memos",
+      "_hera_operations",
+      "_hera_operations_seq",
       "_hera_outbox",
       "_hera_outbox_dead_letter",
       "_hera_outbox_seq",
+      "_hera_state_outbox",
+      "_hera_state_outbox_seq",
       "items",
     ])
     expect(tenantDo.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2])
@@ -111,10 +120,55 @@ describe("TenantDurableObject lazy storage initialisation", () => {
     expect(execDo.getAppliedMigrations()).toHaveLength(2)
   })
 
+  // admits: an initialised object scanning sqlite_master on every frame and read; runtime statement count
+  it("an initialised object answers isInitialized without probing sqlite_master", async () => {
+    const harness = makeTestDurableObjectState()
+    const tenantDo = new ItemsDO(harness.state, {})
+    insertItem(tenantDo, "a")
+    await Promise.resolve()
+
+    const sql = harness.state.storage.sql
+    const exec = sql.exec.bind(sql)
+    let probes = 0
+    ;(sql as { exec: SqlStorage["exec"] }).exec = ((query: string, ...bindings: Array<unknown>) => {
+      if (query.includes("sqlite_master")) probes += 1
+      return exec(query, ...bindings)
+    }) as SqlStorage["exec"]
+
+    expect(tenantDo.isInitialized()).toBe(true)
+    insertItem(tenantDo, "b")
+    insertItem(tenantDo, "c")
+    expect(tenantDo.getAppliedMigrations()).toHaveLength(2)
+    expect(probes).toBeLessThanOrEqual(1)
+  })
+
+  // admits: a cached true outliving a rolled-back first write, so the next write skips init; runtime state
+  it("a probe inside a rolled-back first write is not cached", () => {
+    const harness = makeTestDurableObjectState()
+    const tenantDo = new ItemsDO(harness.state, {})
+    // hera-allow: raw-effect-run
+    const exit = Effect.runSyncExit(
+      tenantDo.db.transactSync((tx) =>
+        tx.gen(function* () {
+          yield* tx.exec("INSERT INTO items (id) VALUES (?)", ["a"])
+          expect(tenantDo.isInitialized()).toBe(true)
+          return yield* tx.fail("nope")
+        })
+      )
+    )
+    expect(exit._tag).toBe("Failure")
+    expect(tenantDo.isInitialized()).toBe(false)
+    insertItem(tenantDo, "b")
+    expect(tenantDo.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2])
+  })
+
+  // admits: a cached true surviving ctx.storage.deleteAll(), so the next write skips init; runtime state
   it("re-initialises on the next write after ctx.storage.deleteAll()", async () => {
     const harness = makeTestDurableObjectState()
     const tenantDo = new ItemsDO(harness.state, {})
     insertItem(tenantDo, "a")
+    await Promise.resolve()
+    expect(tenantDo.isInitialized()).toBe(true)
 
     await harness.state.storage.deleteAll()
     expect(tenantDo.isInitialized()).toBe(false)

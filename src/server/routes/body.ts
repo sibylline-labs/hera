@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
+import { isEffectResult } from "../../core/fn/callback-result.js"
 import * as Option from "effect/Option"
-import type * as Schema from "effect/Schema"
+import * as Schema from "effect/Schema"
 import {
   type HeraCtxShape,
   HeraTenantCtx,
@@ -11,6 +12,7 @@ import {
   HeraError,
   type HeraErrorCode,
 } from "../../core/errors/index.js"
+import { isThenable } from "../../core/fn/callback-result.js"
 import {
   HeraSchema,
   type HeraSchemaError,
@@ -26,19 +28,30 @@ import type {
   HeraAuthResolver,
   HeraRouteBodyOptions,
   HeraRouteInvokeOptions,
+  HeraRouteQueryOptions,
   SchemaDecoded,
 } from "./types.js"
+
+/** The query a `strictQuery` route without a `query` schema declares: no parameter at all. */
+const NO_QUERY = Schema.Struct({})
 
 export function decodePart<S extends Schema.Top>(
   schema: S,
   input: unknown,
   code: HeraErrorCode,
   publicMessage: string,
-  requestId: RequestId
+  requestId: RequestId,
+  strict = false
 ): Effect.Effect<S["Type"], HeraError, never> {
-  const decodeFn = HeraSchema.decodeUnknownEffect(
-    schema as unknown as Schema.Codec<S["Type"], unknown, never, never>
-  )
+  const codec = schema as unknown as Schema.Codec<
+    S["Type"],
+    unknown,
+    never,
+    never
+  >
+  const decodeFn = strict
+    ? HeraSchema.decodeUnknownEffectStrict(codec)
+    : HeraSchema.decodeUnknownEffect(codec)
   return Effect.mapError(decodeFn(input), (schemaErr: HeraSchemaError) =>
     new HeraError({
       code,
@@ -74,10 +87,7 @@ export function resolveCandidateTenant<R>(
   if (resolveAuth !== undefined) {
     return Effect.gen(function* () {
       const out = resolveAuth(request, baseCtx)
-      if (Effect.isEffect(out)) {
-        return yield* out
-      }
-      if (out instanceof Promise) {
+      if (isThenable(out)) {
         return yield* Effect.tryPromise({
           try: () => out,
           catch: (err) =>
@@ -90,6 +100,9 @@ export function resolveCandidateTenant<R>(
                   requestId: baseCtx.requestId,
                 }),
         })
+      }
+      if (isEffectResult(out)) {
+        return yield* out
       }
       return out
     })
@@ -124,7 +137,8 @@ export function decodeRouteRequestParts<
   BodySchema extends Schema.Top | undefined = undefined,
 >(
   request: Request,
-  spec: HeraRouteBodyOptions & {
+  spec: HeraRouteBodyOptions &
+    HeraRouteQueryOptions & {
     readonly path?: string | undefined
     readonly params?: ParamsSchema
     readonly query?: QuerySchema
@@ -157,14 +171,16 @@ export function decodeRouteRequestParts<
         : rawParams
 
     const rawQuery = extractQueryRecord(url)
+    const strictQuery = spec.strictQuery === true
     const decodedQuery =
-      spec.query !== undefined
+      spec.query !== undefined || strictQuery
         ? yield* decodePart(
-            spec.query,
+            spec.query ?? NO_QUERY,
             rawQuery,
             "invalid_query",
             "Invalid query parameters",
-            requestId
+            requestId,
+            strictQuery
           )
         : rawQuery
 

@@ -128,7 +128,7 @@ describe("HeraWebhook.verifyHmac — accepts", () => {
     expect(verify).toHaveBeenCalledTimes(2)
   })
 
-  // admits: a `wrangler secret put` newline breaking verification, or a second newline silently dropped; string values are runtime.
+  // admits: a piped-secret trailing newline breaking verification, or a second newline silently dropped; string values are runtime.
   it("strips exactly one trailing line ending from a string secret", async () => {
     const sig = await sign(SECRET, BODY)
     const req = () => request(BODY, { "linear-signature": sig })

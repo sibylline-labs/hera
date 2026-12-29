@@ -72,4 +72,16 @@ describe("HeraCache on workerd", () => {
     expect([first, later]).toEqual([1, 2].map(() => ({ status: 200, body: "held#1" })))
     expect(calls.filter((c) => c === "held")).toHaveLength(1)
   }, 20_000)
+
+  // admits: integration: a refresh cancelled with the response that scheduled it, or a request that waits on it and is
+  // cancelled as hung; only workerd ends a request's I/O context at its response
+  test("a stale answer comes back before its refresh, which later requests then read", async () => {
+    expect(await get("key=swr&swr=1")).toEqual({ status: 200, body: "swr#1" })
+    await sleep(20)
+    const stale = await Promise.all([get("key=swr&swr=1"), get("key=swr&swr=1")])
+    expect(stale).toEqual([1, 2].map(() => ({ status: 200, body: "swr#1" })))
+    expect(calls.filter((c) => c === "swr")).toHaveLength(2)
+    await sleep(600)
+    expect(await get("key=swr&swr=1")).toEqual({ status: 200, body: "swr#2" })
+  }, 20_000)
 })

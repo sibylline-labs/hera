@@ -5,7 +5,7 @@
  */
 
 import type * as Schema from "effect/Schema";
-import type * as SchemaAST from "effect/SchemaAST";
+import * as SchemaAST from "effect/SchemaAST";
 
 /**
  * Extracts a safe static string annotation (`expected`, `identifier`, or `title`)
@@ -55,6 +55,11 @@ export function describeAstChecks(
  * Never touches runtime input values.
  */
 export function describeAstExpected(ast: SchemaAST.AST): string {
+  return describeAst(ast, new Set()) ?? "never";
+}
+
+/** `undefined` for a `Suspend` already entered: a union that suspends to itself adds no member. */
+function describeAst(ast: SchemaAST.AST, entered: Set<SchemaAST.AST>): string | undefined {
   const fromAnnotation = readStaticAnnotation(ast.annotations);
   if (fromAnnotation !== undefined) {
     return fromAnnotation;
@@ -105,11 +110,15 @@ export function describeAstExpected(ast: SchemaAST.AST): string {
     case "Objects":
       return "object";
     case "Union": {
-      const parts = ast.types.map((member) => describeAstExpected(member));
+      const parts = ast.types.flatMap((member) => describeAst(member, entered) ?? []);
       return parts.length > 0 ? parts.join(" | ") : "never";
     }
     case "Suspend":
-      return describeAstExpected(ast.thunk());
+      if (entered.has(ast)) {
+        return undefined;
+      }
+      entered.add(ast);
+      return describeAst(ast.thunk(), entered);
     case "Declaration":
       return "Declaration";
   }
@@ -132,13 +141,81 @@ export function describeFilterExpected(
   return "constraint satisfaction";
 }
 
+type Container = Extract<SchemaAST.AST, { readonly _tag: "Objects" | "Arrays" }>;
+
+/** Marks the declaration `Schema.Class` builds, whose one type parameter is the struct of its fields. */
+const CLASS_ANNOTATION = "~constructor";
+
+/**
+ * The object and array nodes a path segment may be read against: through `Suspend`, in every `Union`
+ * member, in a class's fields, and on both sides of a transformation (an encode answers the wire side
+ * for a value of the type side). Each node is visited once, so a recursive schema terminates.
+ */
+function containersOf(roots: ReadonlyArray<SchemaAST.AST>): ReadonlyArray<Container> {
+  const seen = new Set<SchemaAST.AST>();
+  const containers: Array<Container> = [];
+  const visit = (ast: SchemaAST.AST): void => {
+    if (seen.has(ast)) {
+      return;
+    }
+    seen.add(ast);
+    ast.encoding?.forEach((link) => visit(link.to));
+    switch (ast._tag) {
+      case "Suspend":
+        visit(ast.thunk());
+        break;
+      case "Union":
+        ast.types.forEach(visit);
+        break;
+      case "Declaration":
+        if (ast.annotations !== undefined && CLASS_ANNOTATION in ast.annotations) {
+          ast.typeParameters.forEach(visit);
+        }
+        break;
+      case "Objects":
+      case "Arrays":
+        containers.push(ast);
+    }
+  };
+  roots.forEach(visit);
+  return containers;
+}
+
+/** The schema `container` declares for `seg`; none when `seg` can only have come from the input. */
+function declaredChild(
+  container: Container,
+  seg: PropertyKey,
+): { readonly types: ReadonlyArray<SchemaAST.AST> } | undefined {
+  if (container._tag === "Objects") {
+    const types = container.propertySignatures.filter((ps) => ps.name === seg).map((ps) => ps.type);
+    return types.length > 0 ? { types } : undefined;
+  }
+  if (typeof seg !== "number") {
+    return undefined;
+  }
+  const element = seg < container.elements.length ? container.elements[seg] : container.rest[0];
+  return { types: element === undefined ? [] : [element] };
+}
+
+/** What may sit under a segment no container declares: a record's values, or an array's elements. */
+function undeclaredTypes(container: Container): ReadonlyArray<SchemaAST.AST> {
+  if (container._tag === "Objects") {
+    return container.indexSignatures.map((signature) => signature.type);
+  }
+  const element = container.rest[0] ?? container.elements[0];
+  return element === undefined ? [] : [element];
+}
+
 /**
  * Advances through `parentAst` along a `Pointer` segment and decides whether
  * the segment is a static schema key/index or a dynamic untrusted record key.
  *
- * Under an `Objects` AST, any property key that is NOT declared in
- * `parentAst.propertySignatures` came from the untrusted input object
- * (e.g. a `Schema.Record` key or an excess property) and is replaced with `"$key"`.
+ * A string or symbol segment prints only when an `Objects` node or a `Schema.Class` at that position
+ * declares it in its `propertySignatures`. Any other key may have come from the untrusted input (a
+ * `Schema.Record` key, an excess property, a key below `Schema.Unknown`, a leaf, another declaration
+ * or no schema at all) and is replaced with `"$key"`. An array index prints.
+ * Under a `Union`, a key is declared when any member declares it, and the walk goes on in every
+ * member that could hold the next segment, so the answer does not depend on member order.
  */
 export function sanitizePointerPath(
   pointerPath: ReadonlyArray<PropertyKey>,
@@ -148,46 +225,25 @@ export function sanitizePointerPath(
   readonly childAst: SchemaAST.AST | undefined;
 } {
   const sanitized: Array<PropertyKey> = [];
-  let currentAst = parentAst;
+  let asts: ReadonlyArray<SchemaAST.AST> = parentAst === undefined ? [] : [parentAst];
 
-  for (let i = 0; i < pointerPath.length; i++) {
-    const seg = pointerPath[i]!;
-    if (currentAst !== undefined) {
-      const unwrapped =
-        currentAst._tag === "Suspend" ? currentAst.thunk() : currentAst;
-      if (unwrapped._tag === "Objects") {
-        const matchedProp = unwrapped.propertySignatures.find(
-          (ps) => ps.name === seg,
-        );
-        if (matchedProp !== undefined) {
-          sanitized.push(seg);
-          currentAst = matchedProp.type;
-          continue;
-        }
-        sanitized.push("$key");
-        const firstIndexSig = unwrapped.indexSignatures[0];
-        currentAst =
-          firstIndexSig !== undefined ? firstIndexSig.type : undefined;
-        continue;
-      }
-      if (unwrapped._tag === "Arrays") {
-        if (typeof seg === "number") {
-          sanitized.push(seg);
-          const elemAst =
-            seg < unwrapped.elements.length
-              ? unwrapped.elements[seg]
-              : unwrapped.rest[0];
-          currentAst = elemAst;
-          continue;
-        }
-        sanitized.push("$index");
-        currentAst = unwrapped.rest[0] ?? unwrapped.elements[0];
-        continue;
-      }
+  for (const seg of pointerPath) {
+    const containers = containersOf(asts);
+    if (containers.length === 0) {
+      sanitized.push(typeof seg === "number" ? seg : "$key");
+      asts = [];
+      continue;
     }
-    sanitized.push(seg);
-    currentAst = undefined;
+    const declared = containers.flatMap((container) => declaredChild(container, seg) ?? []);
+    if (declared.length > 0) {
+      sanitized.push(seg);
+      asts = declared.flatMap((child) => child.types);
+    } else {
+      sanitized.push(containers.some((container) => container._tag === "Objects") ? "$key" : "$index");
+      asts = containers.flatMap(undeclaredTypes);
+    }
   }
 
-  return { sanitized, childAst: currentAst };
+  const [only] = asts;
+  return { sanitized, childAst: asts.length > 1 ? new SchemaAST.Union(asts) : only };
 }

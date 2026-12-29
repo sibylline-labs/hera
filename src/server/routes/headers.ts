@@ -3,10 +3,12 @@ import type {
   HeraActorKind,
   HeraTenantCtxShape,
 } from "../../core/context/index.js"
+import { setOwn } from "../../core/errors/field-rules.js"
 import { HeraError } from "../../core/errors/index.js"
 import { mintRequestId } from "../../core/context/request-id.js"
 import { OrgId, RequestId } from "../../core/schema/index.js"
-import { pathParamName } from "./path-match.js"
+import type { HeraTelemetrySource } from "../../core/telemetry/types.js"
+import { pathParamName, routeSegments } from "./path-match.js"
 
 
 /**
@@ -59,7 +61,8 @@ export function hasGrantedScope(
 
 /**
  * Extracts `:param` / `{param}` segments from a URL pathname given a route pattern like
- * `"/v1/orgs/:orgId/keys/{keyId}"`.
+ * `"/v1/orgs/:orgId/keys/{keyId}"`. Ignores an optional single trailing `/` and returns `{}` when
+ * either input lacks a leading `/`, contains repeated slashes (`//`), or differs in segment count.
  */
 export function extractPathParams(
   pattern: string | undefined,
@@ -68,8 +71,15 @@ export function extractPathParams(
   if (pattern === undefined) {
     return {}
   }
-  const patternParts = pattern.split("/").filter(Boolean)
-  const pathParts = pathname.split("/").filter(Boolean)
+  const patternParts = routeSegments(pattern)
+  const pathParts = routeSegments(pathname)
+  if (
+    patternParts === undefined ||
+    pathParts === undefined ||
+    patternParts.length !== pathParts.length
+  ) {
+    return {}
+  }
   const params: Record<string, string> = {}
   for (let i = 0; i < patternParts.length; i++) {
     const part = patternParts[i]
@@ -78,9 +88,9 @@ export function extractPathParams(
     if (key !== undefined && actual !== undefined) {
       if (key.length > 0) {
         try {
-          params[key] = decodeURIComponent(actual)
+          setOwn(params, key, decodeURIComponent(actual))
         } catch {
-          params[key] = actual
+          setOwn(params, key, actual)
         }
       }
     }
@@ -93,9 +103,9 @@ export function extractQueryRecord(url: URL): Record<string, unknown> {
   for (const key of url.searchParams.keys()) {
     const all = url.searchParams.getAll(key)
     if (all.length === 1) {
-      out[key] = all[0]
+      setOwn(out, key, all[0])
     } else if (all.length > 1) {
-      out[key] = all
+      setOwn(out, key, all)
     }
   }
   return out
@@ -104,17 +114,26 @@ export function extractQueryRecord(url: URL): Record<string, unknown> {
 export function extractHeadersRecord(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {}
   headers.forEach((value, key) => {
-    out[key.toLowerCase()] = value
+    setOwn(out, key.toLowerCase(), value)
   })
   return out
 }
 
+/**
+ * The request id an invocation runs under: a valid `override`, else a valid `x-request-id` (or
+ * `cf-ray`) header, else a fresh `req_<ULID>`. With `source: "external"` the headers are never
+ * read, so an outside caller cannot pick the id that logs carry.
+ */
 export function resolveRequestId(
   request: Request,
-  override?: RequestId | string
+  override?: RequestId | string,
+  source?: HeraTelemetrySource
 ): RequestId {
   if (override !== undefined && RequestId.is(override)) {
     return override
+  }
+  if (source === "external") {
+    return mintRequestId()
   }
   const headerCandidate =
     request.headers.get("x-request-id") ??
@@ -126,23 +145,31 @@ export function resolveRequestId(
   return mintRequestId()
 }
 
+export class RouteMethodRefusal {
+  readonly allow: string
+  constructor(allow: string) {
+    this.allow = allow
+  }
+}
+
 export function enforceMethod(
   expectedMethod: string | undefined,
   actualMethod: string,
   requestId: RequestId
 ): Effect.Effect<void, HeraError, never> {
-  if (
-    expectedMethod !== undefined &&
-    expectedMethod.toUpperCase() !== actualMethod.toUpperCase()
-  ) {
-    return Effect.fail(
-      new HeraError({
-        code: "method_not_allowed",
-        httpStatus: 405,
-        publicMessage: "HTTP method not allowed",
-        requestId,
-      })
-    )
+  if (expectedMethod !== undefined) {
+    const allow = expectedMethod.toUpperCase()
+    if (allow !== actualMethod.toUpperCase()) {
+      return Effect.fail(
+        new HeraError({
+          code: "method_not_allowed",
+          httpStatus: 405,
+          publicMessage: "HTTP method not allowed",
+          requestId,
+          cause: new RouteMethodRefusal(allow),
+        })
+      )
+    }
   }
   return Effect.void
 }

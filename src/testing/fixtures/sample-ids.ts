@@ -17,10 +17,7 @@ import {
 
 export const DEFAULT_ULID = "01JAWX9Z8K4M5N6P7Q8R9S0T1V";
 
-/**
- * Default deterministic Unix epoch timestamp in milliseconds (`2025-10-09T08:53:20.000Z`).
- */
-export const DEFAULT_TEST_TIME_MS = 1_760_000_000_000;
+export { DEFAULT_TEST_TIME_MS } from "./test-time.js";
 
 /**
  * Deterministic pre-minted valid canonical IDs for Hera unit and integration tests.

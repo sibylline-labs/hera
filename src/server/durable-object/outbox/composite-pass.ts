@@ -13,11 +13,14 @@ import { clampAlarmAt } from "./alarm-slot.js"
  *  - A write the hold deferred is never lost: the composite time is read again after the hold is
  *    released (a write landing after the pass's own last read, through an Effect scheduler yield, is
  *    in it), and the earlier time wins. An earlier answer costs at most one extra wake.
+ *  - A pass handed off while still running answers its fallback wake, and nothing else: the pass
+ *    still holds its rows, so a pending time would only wake the host sooner to join it.
  */
 export async function answerCompositePass(deps: {
   readonly isInitialized: () => boolean
   readonly deferArms: <A>(run: () => Promise<A>) => Promise<A>
-  readonly runPass: (arm: (atMs: number) => Promise<void>) => Promise<void>
+  /** Runs the pass; answers the fallback wake when the pass was handed off, still running. */
+  readonly runPass: (arm: (atMs: number) => Promise<void>) => Promise<number | null | void>
   /** The composite time pending in storage now, or `null`. */
   readonly pendingAt: () => number | null
   readonly now: () => number
@@ -26,13 +29,16 @@ export async function answerCompositePass(deps: {
     return null
   }
   let answer: number | null = null
-  await deps.deferArms(() =>
+  const handedOffUntil = await deps.deferArms(() =>
     deps.runPass(async (atMs) => {
       answer = atMs
     })
   )
   if (!deps.isInitialized()) {
     return null
+  }
+  if (typeof handedOffUntil === "number") {
+    return handedOffUntil
   }
   const pendingAt = deps.pendingAt()
   const times = [answer, pendingAt === null ? null : clampAlarmAt(pendingAt, deps.now())].filter(

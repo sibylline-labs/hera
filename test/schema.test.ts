@@ -582,4 +582,80 @@ describe("HeraSchema value-stripping decoder & formatIssues", () => {
       expect(JSON.stringify(encodeErr)).not.toContain("forged_secret_org_id_value");
     }
   });
+
+  // admits: algorithmic: the walker's branch on how many union members failed and how deep; the
+  // issue tree is runtime data
+  it("reports the failing leaf inside an optional, nullable or tagged field, and an ambiguous union as itself", () => {
+    const Env = Schema.Literals(["dev", "prod"]);
+    const Observation = Schema.Struct({ env: Env, n: Schema.optional(Schema.Number) });
+    const Payload = Schema.Struct({
+      observations: Schema.optional(Schema.Array(Observation)),
+      latest: Schema.optional(Schema.NullOr(Observation)),
+      event: Schema.optional(
+        Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("a"), size: Schema.Number }),
+          Schema.Struct({ kind: Schema.Literal("b"), name: Schema.String }),
+        ]),
+      ),
+      untagged: Schema.optional(
+        Schema.Union([Schema.Struct({ x: Schema.Number }), Schema.Struct({ y: Schema.Number })]),
+      ),
+      env: Schema.optional(Env),
+    });
+    const pathsOf = (input: unknown) => {
+      const result = HeraSchema.decodeResult(Payload, input);
+      return Result.isFailure(result) ? result.failure.issues.map((i) => [i.path.join("."), i.code]) : [];
+    };
+
+    expect(pathsOf({ observations: [{ env: "bad" }] })).toEqual([["observations.0.env", "AnyOf"]]);
+    expect(pathsOf({ observations: [{ env: "dev" }, { env: "bad", n: "1" }, {}] })).toEqual([
+      ["observations.1.env", "AnyOf"],
+      ["observations.1.n", "AnyOf"],
+      ["observations.2.env", "MissingKey"],
+    ]);
+    expect(pathsOf({ latest: { env: "bad" } })).toEqual([["latest.env", "AnyOf"]]);
+    expect(pathsOf({ event: { kind: "a", size: "big" } })).toEqual([["event.size", "InvalidType"]]);
+    // Nothing below the union failed, or more than one member could be meant: the union is the leaf.
+    expect(pathsOf({ observations: 7 })).toEqual([["observations", "AnyOf"]]);
+    expect(pathsOf({ env: "bad" })).toEqual([["env", "AnyOf"]]);
+    expect(pathsOf({ untagged: { x: "no" } })).toEqual([["untagged", "AnyOf"]]);
+  });
+
+  // admits: algorithmic: an input-derived key reaching a path once the walk goes below a union, or
+  // through a union's own check; the keys are runtime data
+  it("masks record keys below a union and keys a union's check points at", () => {
+    const secretKey = "sib_live_UNION_RECORD_KEY_SECRET";
+    const Counts = Schema.Record(Schema.String, Schema.Number);
+    const Checked = Schema.Union([Counts, Schema.Array(Schema.Number)]).pipe(
+      Schema.check(
+        Schema.makeFilter((value: object) => ({ path: [Object.keys(value)[0] ?? ""], issue: "refused" })),
+      ),
+    );
+    const issuesOf = (schema: Schema.Top, input: unknown) => {
+      const result = HeraSchema.decodeResult(schema as typeof Counts, input);
+      return Result.isFailure(result) ? result.failure.issues : [];
+    };
+
+    const below = issuesOf(Schema.Struct({ counts: Schema.optional(Counts) }), { counts: { [secretKey]: "x" } });
+    const checked = issuesOf(Schema.Struct({ counts: Checked }), { counts: { [secretKey]: 1 } });
+    // The same check over a union whose members disagree on what `data` holds, in both orders.
+    const Text = Schema.Struct({ data: Schema.String });
+    const Table = Schema.Struct({ data: Counts });
+    const pointing = (members: readonly [Schema.Top, Schema.Top]) =>
+      Schema.Union(members).pipe(
+        Schema.check(Schema.makeFilter(() => ({ path: ["data", secretKey, secretKey], issue: "refused" }))),
+      );
+    for (const members of [[Text, Table], [Table, Text]] as const) {
+      const issues = issuesOf(pointing(members), { data: { [secretKey]: 1 } });
+      expect(issues.map((i) => i.path.slice(0, 2))).toEqual([["data", "$key"]]);
+    }
+    const twice = Schema.Struct({ a: Schema.optional(Schema.String) }).pipe(
+      Schema.check(Schema.makeFilter(() => ({ path: [secretKey, secretKey], issue: "refused" }))),
+    );
+    expect(issuesOf(twice, {}).map((i) => i.path)).toEqual([["$key", "$key"]]);
+
+    expect(below.map((i) => i.path)).toEqual([["counts", "$key"]]);
+    expect(checked.map((i) => i.path)).toEqual([["counts", "$key"]]);
+    expect(JSON.stringify([below, checked])).not.toContain(secretKey);
+  });
 });

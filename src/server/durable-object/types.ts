@@ -9,6 +9,9 @@ import {
 import { type HeraLogger, type LogSink } from "../../core/logger/index.js"
 import { type OrgId, type RequestId } from "../../core/schema/index.js"
 import type { HeraSqlCostOptions } from "./sql/sql-cost.js"
+import type { HeraStageState, HeraStateOutboxOptions } from "./outbox/state-types.js"
+import type { HeraEnqueueOperation } from "./operations/types.js"
+import type { HeraStorageCreationOptions } from "./door-storage.js"
 import type {
   HeraOrderedOutboxEventInput,
   HeraOrderedOutboxRecord,
@@ -183,6 +186,10 @@ export interface HeraKeyedSyncTx<Owner extends string = string> {
   ) => SyncEffect<HeraSqlExecResult, HeraSqlError>
   readonly query: HeraSqlQueryFn
   readonly enqueueOutbox: HeraEnqueueOutbox<Owner>
+  /** Keeps only the newest state of each `(channel, key)`; delivered by `deliverStateOutboxBatch`. */
+  readonly stageState: HeraStageState
+  /** Registers a keyed operation of the class's `static operations`, run by the alarm until it settles. */
+  readonly enqueueOperation: HeraEnqueueOperation
   readonly succeed: <A>(value: A) => SyncEffect<A>
   readonly fail: <E>(error: E) => SyncEffect<never, E>
   readonly die: (defect: unknown) => SyncEffect<never>
@@ -246,7 +253,7 @@ export interface HeraLegacyMigrationLedger {
   readonly versionColumn?: string | undefined
 }
 
-export interface HeraTenantDurableObjectOptions {
+export interface HeraTenantDurableObjectOptions extends HeraStateOutboxOptions, HeraStorageCreationOptions {
   readonly service?: string | undefined
   readonly migrations?: ReadonlyArray<HeraMigration> | undefined
   readonly legacyMigrationLedger?: HeraLegacyMigrationLedger | undefined
@@ -257,6 +264,12 @@ export interface HeraTenantDurableObjectOptions {
   /** Failed attempts before a row moves to `_hera_outbox_dead_letter` (default 20). */
   readonly outboxMaxAttempts?: number | undefined
   readonly alarmErrorBackoffMs?: number | undefined
+  /** How long one alarm invocation waits on its pass before handing it to a later wake (default and maximum 14 minutes). */
+  readonly alarmHandoffMs?: number | undefined
+  /** Floor under every durable arm; earlier work runs from an in-memory timer (default `0`: no floor; at most 14 minutes). */
+  readonly alarmMinDelayMs?: number | undefined
+  /** How many due jobs, then due operations, one pass runs at a time (default `1`: one after another). */
+  readonly alarmJobConcurrency?: number | undefined
   readonly deliverOutboxBatch?: OutboxDeliverySink | undefined
   readonly now?: (() => number) | undefined
   readonly logger?: HeraLogger | undefined

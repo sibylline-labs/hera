@@ -21,10 +21,13 @@ src/
 │   │   │   ├── decoders.ts                   # decode, decodeResult, decodeSync, encodeSync, *Strict twins
 │   │   │   ├── error.ts                      # HeraSchemaError & HeraSchemaIssue
 │   │   │   └── issue-formatter.ts            # Value-stripping issue formatter (never echoes raw input)
-│   │   └── eris/
-│   │       ├── index.ts
-│   │       ├── primitives.ts                 # ServiceName, EnvName, KeyName, GcpProjectId, LogfireProject, ErrorSlug
-│   │       └── srn.ts                        # Srn schema & parseSrn() (srn:sibylline:<service>:<env>:<kind>:<id>)
+│   │   ├── eris/
+│   │   │   ├── index.ts
+│   │   │   ├── primitives.ts                 # ServiceName, EnvName, KeyName, GcpProjectId, LogfireProject, ErrorSlug
+│   │   │   └── srn.ts                        # Srn schema & parseSrn() (srn:sibylline:<service>:<env>:<kind>:<id>)
+│   │   └── json-schema/
+│   │       ├── pattern-guard.ts              # assertExportablePatterns(): refuses isPattern flags Effect drops on export
+│   │       └── wire-ast.ts                   # wireSchema() / wireAst(): wire-side Undefined → absent-or-T before JSON Schema export
 │   ├── config/
 │   │   ├── index.ts                          # HeraConfig namespace + re-exports
 │   │   ├── types.ts                          # HeraConfigValue<T> 3-state union, HeraEnv, HeraConfigError
@@ -32,6 +35,7 @@ src/
 │   │   ├── secret.ts                         # HeraConfig.secret() Redacted reader
 │   │   ├── hex-key.ts                        # HeraConfig.hexKey() 32-byte hex key reader
 │   │   ├── keyring.ts                        # Keyring (versioned v<N>:<hex> keys) & HeraConfig.keyring()
+│   │   ├── last-good.ts                      # The managed-variable and flag readers' cache: staleIfErrorMs, off by default
 │   │   ├── managed-variables.ts              # HeraConfig.managedVariables(): a Logfire managed variable with a code fallback
 │   │   ├── dials.ts                          # HeraConfig.dials() / dialReaders(): a JSON-object variable merged over code defaults
 │   │   └── primitives.ts                     # Declarative config descriptors
@@ -39,7 +43,10 @@ src/
 │   │   ├── index.ts
 │   │   ├── catalog.ts                        # HERA_ERROR_CATALOG, HeraErrorStatus, status/message resolvers
 │   │   ├── types.ts                          # HeraErrorShape, HeraProblemDetails, HeraErrorDefineOptions
-│   │   ├── sanitizers.ts                     # sanitizeErrorFields() & secret key scrubbing
+│   │   ├── field-rules.ts                    # which field names are secret, the markers that replace a value, setOwn()
+│   │   ├── mask-nested.ts                    # FieldGraph: the linear, stack-safe walk that masks what `fields` reach
+│   │   ├── sanitizers.ts                     # sanitizeErrorFields(): secret-name masking at every depth
+│   │   ├── problem-body.ts                   # stringifyProblem(): the problem+json writer, masking as it writes
 │   │   ├── problem-details.ts                # buildProblemDetails() & serializeProblemResponse()
 │   │   ├── converters.ts                     # defineHeraErrorClass(), normalizeToHeraError(), schema/config adapters
 │   │   └── hera-error.ts                     # HeraError class & status factories
@@ -59,11 +66,14 @@ src/
 │   │   └── context.ts                        # HeraPublicCtx, HeraAuthedCtx, HeraTenantCtx, HeraCtx Service tags
 │   ├── fn/
 │   │   ├── index.ts
+│   │   ├── callback-result.ts                # Classify and lift a callback's answer (Effect | promise, Workers RPC included | value)
 │   │   ├── span-enricher.ts                  # enrichSpanFromHeraCtx() automatic span attribute binding
 │   │   └── fn.ts                             # Hera.fn("Service.op") generator & .method() wrapper
 │   ├── cache/                                # HeraCache
 │   │   ├── index.ts                          # HeraCache namespace
-│   │   └── cache.ts                          # makeHeraCache: settled answers only, TTL, negative TTL, LRU cap
+│   │   ├── types.ts                          # HeraCacheOptions / Instance / Store, stale serves, the refresh scheduler
+│   │   ├── windows.ts                        # Option checks and the ages at which a success may be answered
+│   │   └── cache.ts                          # makeHeraCache: settled answers only, TTL, stale windows, LRU cap, store
 │   ├── authority/                            # HeraAuthorityVerifier port
 │   │   ├── index.ts                          # barrel (never exports grantAuthorityCtx)
 │   │   ├── types.ts                          # HeraAuthorityRequest, HeraAuthorityGrant, HeraAuthorityRefusal, HeraAuthorityVerifier
@@ -83,12 +93,40 @@ src/
 │   │   ├── s3-xml.ts                         # ListObjectsV2 and <Error><Code> parsers
 │   │   ├── metadata.ts                       # key / customMetadata checks, x-amz-meta-* mapping, etag quoting
 │   │   └── errors.ts                         # upstream failures → precondition_failed / rate_limited / upstream_error
+│   ├── jws/                                  # HeraJws
+│   │   ├── index.ts                          # HeraJws namespace
+│   │   ├── types.ts                          # HeraJwsSigner, HeraJwsSignInput, HeraJwks, HeraJwsPublicJwk
+│   │   ├── signer.ts                         # HeraJws.signer: keyring status → kid, jwks, sign
+│   │   ├── keys.ts                           # P-256 PKCS#8 import: public JWK, non-extractable signing key
+│   │   └── compact.ts                        # Compact ES256 serialization over WebCrypto
+│   ├── crypto/                               # Token hashing and compare, exported from the root and /core
+│   │   ├── index.ts                          # barrel: sha256Hex, constantTimeEqual
+│   │   └── token-hash.ts                     # sha256Hex over WebCrypto, constantTimeEqual, bytesToHex (internal)
 │   ├── openapi/                              # HeraOpenApi
-│   ├── hal/                                  # HeraHal: HAL `_links` steering, LinksMode shaping
 │   │   ├── index.ts                          # HeraOpenApi namespace
 │   │   ├── types.ts                          # HeraOpenApiOperation, HeraOpenApiSpec, HeraOpenApiDocument
 │   │   ├── components.ts                     # Effect schema → OpenAPI JSON Schema; one components.schemas pool, conflicting names throw
 │   │   └── document.ts                       # HeraOpenApi.document(): paths, parameters, request bodies, responses
+│   ├── hal/                                  # HeraHal: HAL `_links` steering, LinksMode shaping
+│   │   ├── index.ts                          # HeraHal namespace, decodeHalLinks
+│   │   ├── schema.ts                         # link and `_links` schemas, LinksMode
+│   │   ├── mode.ts                           # X-Links-Mode parsing
+│   │   ├── shape.ts                          # shapeHalLinks, shapeHalResponse
+│   │   └── resolve.ts                        # resolveHalNext: a chooser picks `next` by candidate key, static fallback
+│   ├── decision/                             # Hera.decision
+│   │   ├── index.ts                          # barrel: client, question and answer types, limits
+│   │   ├── schema.ts                         # question schemas and bounds, typed answers, fail-open reasons
+│   │   ├── wire.ts                           # scrubbed request body, reply read against its questions
+│   │   └── client.ts                         # Hera.decision(options).ask: one POST, one deadline, no error channel
+│   ├── v1/                                   # @sibylline-labs/hera/v1/descriptors (pure, zero runtime effect)
+│   │   ├── index.ts                          # Pure v1 descriptor barrel
+│   │   ├── srn.ts                            # Flat 8-scheme v1 SRNs (`srn:wire:`, `OPAQUE_HTTP_RAW_SRN`), parseSrnV1, parseObjSrn, formatObjStateSrn
+│   │   ├── srn-helpers.ts                    # serviceSlugFromSrn, queue/cron/public-web predicates, SRN constructors
+│   │   ├── types.ts                          # Closed v1 vocabularies, TrustAnchorExpr, EnvelopeRefusal, phantom brands, QueueWireMessage
+│   │   ├── object.ts                         # defineObject(), StateOf, entry-only .wrap(), terminal/independent states
+│   │   ├── envelope.ts                       # defineEnvelope() (`srn:wire:` + refusals), EnvelopeOf, WireRef
+│   │   ├── boundary-types.ts                 # Compile-time ValidateBoundaryCalls (uniform envelope & parameter state checks)
+│   │   └── descriptors.ts                    # Zero-overhead (d) => d identity helpers: defineTransition, defineDoor, defineClient
 │   └── http/
 │       ├── index.ts
 │       ├── errors.ts                         # HeraHttpError & RateLimitedError
@@ -97,7 +135,9 @@ src/
 │       ├── gunzip.ts                         # gunzipBounded() / gunzipBase64Bounded(): gzip decode cut at a byte limit
 │       ├── request-body.ts                   # readBody(): the capped request-body reader (routes + handlers)
 │       ├── problem-response.ts               # toProblemResponse() helper
+│       ├── refusal-read.ts                   # HeraHttp.readRefusal() / readReply(): a Response back into its refusal or decoded value
 │       ├── raw.ts                            # HeraHttp.raw(): a route success as the bare JSON value
+│       ├── sse-read.ts                       # HeraHttp.sseRead(): bounded text/event-stream body reader, HeraSseReadError
 │       ├── graphql-errors.ts                 # extractGraphqlErrors() bounded errors[] reader
 │       ├── graphql-body-errors.ts            # graphqlErrorsInBody(): errors[] from a non-2xx body (internal)
 │       ├── graphql.ts                        # HeraHttp.graphql (errors[] → GraphqlError, data decode)
@@ -110,13 +150,21 @@ src/
 ├── server/                                   # Plane 2: Cloudflare Worker & Durable Object plane
 │   ├── index.ts
 │   ├── agent/
-│   │   ├── index.ts                          # @sibylline-labs/hera/agent: Hera (fn, agent, agentTool), HeraAgentModels, HeraAgentModelDial, HeraAgentEgress, errors
+│   │   ├── index.ts                          # @sibylline-labs/hera/agent: Hera (fn, agent, agentTool), HeraModelTiers, HeraAgentModels, HeraAgentModelDial, HeraAgentEgress, errors
 │   │   ├── errors.ts                         # agent_tool_input_invalid, agent_model_refused, agent_egress_host_denied, agent_egress_unconfigured
-│   │   ├── models/                           # @sibylline-labs/hera/agent/models (no Pi import): model-id (ids, levels, checks, defaults), dial (HeraAgentModelDial); catalog (the pi-ai rows, agent plane only)
+│   │   ├── models/                           # @sibylline-labs/hera/agent/models (no Pi import): tiers (HeraModelTiers: the tier table, efforts), model-id (ids, levels, checks), dial (HeraAgentModelDial); catalog (the pi-ai rows, agent plane only)
 │   │   ├── egress/                           # config (gateway route, headers), allowlist, provider-chunk, metered-streams, thinking (level on the wire), sign-history (unsigned tool calls), meter, egress
 │   │   ├── tool/                             # agent-tool (Hera.agentTool, branded HeraAgentTool), registration (the only Pi ToolRegistration builder)
-│   │   ├── host/                             # agent-host (Hera.agent), types, run-models (_hera_agent_run_models), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
+│   │   ├── host/                             # agent-host (Hera.agent), agent-object (HeraAgentObject, the class it binds), types, run-models (_hera_agent_run_models), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
 │   │   └── telemetry/                        # @sibylline-labs/hera/agent/telemetry (not in the root barrel): types, span, content-keys, scrub-span, genai-filter, otlp, pipeline, genai-map, carrier, pi-adapter, agent-telemetry
+│   ├── workflow/
+│   │   ├── index.ts                          # @sibylline-labs/hera/workflow (not in the root barrel): Hera (fn, workflow, nonRetryable)
+│   │   ├── workflow.ts                       # the WorkflowEntrypoint class: trigger decode, HeraCtx, how a run ends
+│   │   ├── step.ts                           # do, sleep, sleepUntil, waitForEvent over the platform's step
+│   │   ├── attempt.ts                        # one attempt or rollback; the only importer of cloudflare:workflows
+│   │   ├── errors.ts                         # nonRetryable, HeraWorkflowStepError, how a code crosses the platform
+│   │   ├── limits.ts                         # the 1 MiB estimate, plain-data check and event-type grammar
+│   │   └── types.ts
 │   ├── ambient/
 │   │   ├── index.ts                          # @sibylline-labs/hera/ambient: HeraAmbient, HeraBurstWindow, HeraAmbientPermit, HeraAmbientParams
 │   │   ├── contracts.ts                      # AmbientConsumer / Contextualiser / Decider / Escalator (types only)
@@ -132,30 +180,67 @@ src/
 │   │   ├── run-naming.ts                     # orgRunDoName, parseOrgRunDoName, getTenantRunStub, isRunKey
 │   │   ├── base-do.ts                        # HeraDurableObjectBase: migrations, db, outbox, jobs, composite alarm
 │   │   ├── keyed-do.ts                       # KeyedDurableObject (non-tenant, key codec)
+│   │   ├── key-codec.ts                      # HeraKeyCodec, DurableObjectKeyError, decodeDurableObjectKey: a plain key, Option or Result
+│   │   ├── door-storage.ts                   # HeraDoorStorage, storageCreation: non-creating doors, first writes only in creating doors
 │   │   ├── jobs/
-│   │   │   ├── types.ts                      # HeraJobScheduler, HeraJobRegistry, HeraJobError
-│   │   │   ├── store.ts                      # _hera_jobs DDL & row queries (lease, earliest-wins upsert)
+│   │   │   ├── types.ts                      # HeraJobScheduler, HeraJobRegistry, HeraJobKeyRow, HeraJobError
+│   │   │   ├── store.ts                      # _hera_jobs and _hera_job_keys DDL & row queries (lease, earliest-wins upsert)
 │   │   │   ├── cron.ts                       # effect/Cron parse & next tick (UTC)
-│   │   │   └── scheduler.ts                  # this.jobs writes & the due-jobs pass
+│   │   │   ├── scheduler.ts                  # this.jobs writes & reads
+│   │   │   └── runner.ts                     # The due-jobs pass & runNow: lease, run, settle or back off
 │   │   ├── migrations/
 │   │   │   └── runner.ts                     # Monotonic SQLite migration runner under blockConcurrencyWhile
+│   │   ├── cache/
+│   │   │   ├── index.ts                      # HeraDurableCache namespace
+│   │   │   ├── durable-cache.ts              # _hera_cache: lazy table, schema codec, expiry and row cap
+│   │   │   └── tiered.ts                     # HeraCache over the SQLite tier, hera.cache.store_failed
+│   │   ├── socket/
+│   │   │   ├── index.ts                      # HeraDurableSocket namespace
+│   │   │   ├── types.ts                      # Options, instances, HeraDurableSocketError
+│   │   │   ├── durable-socket.ts             # makeHeraDurableSocket: accept, sends, closes, the three event bodies
+│   │   │   ├── inbound.ts                    # Size, kind and schema checks of one frame
+│   │   │   ├── replay-log.ts                 # _hera_socket_events: append and trim, the resume window
+│   │   │   ├── platform.ts                   # close and send calls that cannot throw
+│   │   │   └── log.ts                        # hera.socket.* lines
+│   │   ├── operations/
+│   │   │   ├── index.ts                      # HeraOperation.define and the public types
+│   │   │   ├── types.ts                      # HeraOperationDefinition / Context / Result, HeraOperations, the three errors
+│   │   │   ├── schema.ts                     # _hera_operations, its memos and generation odometer DDL; defaults
+│   │   │   ├── canonical-json.ts             # Key-sorted JSON a repeated enqueue is compared by
+│   │   │   ├── codec.ts                      # Values to and from stored JSON through a schema, value-stripped errors
+│   │   │   ├── store.ts                      # Rows: insert, due batch, claim, fenced settlement, purge
+│   │   │   ├── memo.ts                       # ctx.memoize: fenced step values
+│   │   │   ├── attempt.ts                    # One attempt: claim, timeout, settle, log lines
+│   │   │   └── operations.ts                 # The facade base-do.ts holds: enqueue, result, purge, the due pass
+│   │   ├── run-due.ts                        # Bounded loop over a pass's due jobs or operations
 │   │   ├── outbox/
 │   │   │   ├── schema.ts                     # Outbox DDL & exponential backoff calculator
 │   │   │   ├── sequence.ts                   # _hera_outbox_seq: the ordered enqueue's per-object sequence and its seed
 │   │   │   ├── store.ts                      # SQLite outbox enqueue, claim, ack, and dead-letter queries
+│   │   │   ├── state-types.ts                # HeraStateOutboxInput / Record / Options: the latest-state outbox's public types
+│   │   │   ├── state-schema.ts               # _hera_state_outbox and its version odometer DDL
+│   │   │   ├── state-store.ts                # tx.stageState upsert, due batch, version-fenced ack and backoff
+│   │   │   ├── state-drainer.ts              # One latest-state delivery pass and its log lines
+│   │   │   ├── state-outbox.ts               # The facade base-do.ts holds: stage, pending, drain, deliver
 │   │   │   ├── alarm-slot.ts                 # Composite alarm slot: clamp, sync, wake re-arm, domain schedule
-│   │   │   ├── composite-alarm.ts            # One alarm pass: drain, domain hook, due jobs, earliest-wins re-arm
+│   │   │   ├── alarm-runner.ts               # One pass per instance: handoff to a later wake, joins, early passes
+│   │   │   ├── alarm-floor.ts                # AlarmDriver under alarmMinDelayMs: coalesced arms, the early timer
+│   │   │   ├── composite-alarm.ts            # One alarm pass: drain both outboxes, domain hook, due jobs and operations, earliest-wins re-arm
 │   │   │   ├── queue-sink.ts                 # HeraOutbox.queueSink: encode, chunked sendBatch, oversize reject
 │   │   │   ├── send-chunks.ts                # Queue limits, UTF-8 sizing, pure sendBatch chunk planner
-│   │   │   ├── sink-result.ts                # Lift a sink/hook result (Effect | Promise | value) into Effect
 │   │   │   └── drainer.ts                    # Outbox due-prefix drainer & default queue sink
 │   │   ├── sql/
+│   │   │   ├── sql-cost.ts                   # SQL cost meter and meteredSql: raw storage.sql, sampled per statement
 │   │   │   ├── storage-adapter.ts            # Cloudflare SqlStorage cursor normalizer
 │   │   │   └── sync-tx.ts                    # SyncTx synchronous transaction token & async-yield guard
 │   │   └── tenant-do.ts                      # TenantDurableObject (OrgId key, tenant ctx)
 │   ├── queue/
 │   │   ├── index.ts
 │   │   ├── consumer.ts                       # queueConsumer(): decode, HeraCtx + span, settle once, `.flow` on the handler
+│   │   ├── units.ts                          # settle: "message" | "group": run, settle and log each unit by itself
+│   │   ├── plan-units.ts                     # Splits a batch into units: decode, groupBy, onInvalid
+│   │   ├── unit-types.ts                     # Specs, group and settleable-batch types of the unit modes
+│   │   ├── invocation.ts                     # What both modes share: telemetry, producer links, request id, log write
 │   │   ├── flow.ts                           # defineEventProducer / defineEventConsumer descriptors, queueProducer typed send
 │   │   └── ...                               # decode, settle, trace-envelope, types
 │   ├── routes/
@@ -168,6 +253,7 @@ src/
 │   │   ├── path-match.ts                     # matchRoutePath (`:param` and `{param}` segments), joinRoutePath, isUnderPrefix
 │   │   ├── body.ts                           # Request params/query/headers/JSON body decoding
 │   │   ├── response.ts                       # Exit-to-Response boundary converter & 503 defect handler
+│   │   ├── defect.ts                         # extractSafeDefectName() & isCataloguedError(), total on any thrown value
 │   │   ├── public-route.ts                   # publicRoute() boundary & capability gate
 │   │   ├── authed-route.ts                   # authedRoute() & tenantRoute() boundaries & capability gates
 │   │   ├── authority.ts                      # authorizeRoute(): authority-guarded route spec, verifier call, refusal → 403, fixed defect
@@ -179,13 +265,27 @@ src/
 │   │       ├── candidates.ts                 # decodeCandidates(): the decoded signature set of a parsed header, capped at 8
 │   │       ├── stripe.ts                     # HeraWebhook.stripe preset: Stripe-Signature parse, `${t}.${body}` payload
 │   │       └── verify-hmac.ts                # verifyHmac(): body cap, constant-time verify over every key x candidate, fixed 401
-│   └── rpc/
-│       ├── index.ts
-│       ├── types.ts                          # HeraRpcMethodSpec, HeraRpcResult, HeraRpcClientOptions
-│       ├── envelope.ts                       # RPC wire envelope helpers & serviceUnavailableCode()
-│       ├── method.ts                         # rpcMethod() server boundary
-│       ├── client.ts                         # rpcClient() caller: error hydration & 503 transport mapping
-│       └── retry.ts                          # isRetryableTransportError, opt-in retry loop, backoff, attempt timeout
+│   ├── rpc/
+│   │   ├── index.ts
+│   │   ├── types.ts                          # HeraRpcMethodSpec, HeraRpcResult, HeraRpcClientOptions
+│   │   ├── fail-of.ts                        # HeraRpcFailOf: the failure arm derived from a handler's declared errors (types only)
+│   │   ├── plain-value.ts                    # toPlainValue(): cycle- & secret-safe Structured-Clone normalizer
+│   │   ├── envelope.ts                       # RPC wire envelope helpers & serviceUnavailableCode()
+│   │   ├── method.ts                         # rpcMethod() server boundary
+│   │   ├── ctx-layer.ts                      # rpcCtxLayer(): a call's ctx (RPC and routes), logging through an outer layer's logger
+│   │   ├── client.ts                         # rpcClient() caller: error hydration & 503 transport mapping
+│   │   └── retry.ts                          # isRetryableTransportError, opt-in retry loop, backoff, attempt timeout
+│   └── v1/                                   # @sibylline-labs/hera/v1 (Worker runtime wrappers + pure descriptor re-exports)
+│       ├── index.ts                          # HeraV1 namespace + core/v1 + server/v1 re-exports
+│       ├── freeze.ts                         # Server-side descriptor validation and deep freeze helpers
+│       ├── verifier.ts                       # verifier(): anchored Effect transition minting branded ObjValue, fail-closed 503 defects
+│       ├── door-router.ts                    # doorRouter(): binds DoorSpec + Hera.router + exposure-derived trace default
+│       ├── queue-door.ts                     # queueDoor(): QueueWireMessage `srn:wire:` + accepts validation + Effect settlement
+│       ├── bff-response.ts                   # BffResult, refusalOf (RFC 7807 problem+json), decodeBffResponse
+│       ├── bff-headers.ts                    # BFF cookie/origin/IP/trace/baggage header forwarding
+│       ├── bff-client.ts                     # Cast-free bffClient (curried phantom, single-call per-call Env, and runtime envelope forms)
+│       ├── rpc-boundary.ts                   # rpcBoundary(): Hera.rpcClient wrapped with frozen ClientSpec
+│       └── queue-client.ts                   # queueClient(): typed QueueWireMessage producer with compile-time & runtime ObjSrn checks
 ├── cli/                                      # Plane 3: Runtime-neutral CLI plane (@sibylline-labs/hera/cli)
 │   ├── index.ts
 │   ├── hera-cli.ts                           # HeraCli composite namespace
@@ -193,6 +293,8 @@ src/
 │   │   ├── index.ts
 │   │   ├── scrubber.ts                       # scrubFreeText() credential/token scrubber
 │   │   ├── scrub-rules.ts                    # REDACTION_CLASSES and the ordered scrub rule table
+│   │   ├── scrub-names.ts                    # Names that are also words (auth, session, seed, cookie), run after the table
+│   │   ├── token-prefixes.ts                 # registerTokenPrefixes(): add-only consumer token shapes
 │   │   ├── eris-error.ts                     # ErisError class & exit code factories (1, 2, 3, 124)
 │   │   └── failure-block.ts                  # renderFailureBlock() (ERROR / slug / fix / docs) & resolveErisHome()
 │   ├── manifest/                             # @sibylline-labs/hera/cli/manifest: pure, siblings-only (hera-cli-manifest-pure)
@@ -220,9 +322,14 @@ src/
 │   │   └── pool.ts                           # forEachBounded(), resolveConcurrency(), resolveDeadlineMs()
 │   ├── process/
 │   │   ├── index.ts
-│   │   ├── types.ts                          # RunnerExecOptions, RunnerExecResult, ProcessEntry
-│   │   ├── spawn.ts                          # Process tree snapshot (psSnapshot, subtree, signalTree)
-│   │   └── runner.ts                         # Runner subprocess service with timeout & SIGTERM->SIGKILL escalation
+│   │   ├── types.ts                          # RunSpec, RunResult, RunnerShape; the detached & interactive specs and results
+│   │   ├── process-events.ts                 # Typed process exit & POSIX signal listener helpers
+│   │   ├── process-group.ts                  # POSIX process-group + ps tree supervision & live-child signal forwarding
+│   │   ├── spawn.ts                          # executeChildProcess, buildChildEnv & post-SIGKILL reap polling
+│   │   ├── detached.ts                       # startDetachedChild: own process group, no stdio, never torn down
+│   │   ├── interactive.ts                    # executeInteractiveChild: inherited stdio, signal hand-off
+│   │   ├── terminal.ts                       # captureTerminal: save and restore modes & foreground group
+│   │   └── runner.ts                         # Runner service, psSnapshot / psSnapshotWithPgids, subtree & signalTree
 │   ├── fs/
 │   │   ├── index.ts
 │   │   ├── pair-types.ts                     # PairStep, PairOptions, PairResult, PairStage
@@ -230,6 +337,8 @@ src/
 │   │   ├── pair-commit.ts                    # Stage writes, prev/ snapshot, rename set + rollback
 │   │   ├── atomic-pair-writer.ts             # AtomicPairWriter: stagePair, writePair, writePairEffect
 │   │   ├── write-file-atomic.ts              # writeFileAtomic: one-file temp + rename
+│   │   ├── swap-dir-atomic.ts                # swapDirAtomic: stage, verify and swap a whole directory
+│   │   ├── swap-dir-tree.ts                  # Its entry names, crash recovery, rename block + rollback, prune
 │   │   ├── lock-helpers.ts                   # PID liveness, lock snapshots (inode + pid) & identity-checked removal
 │   │   ├── break-mutex.ts                    # `<lock>.break` mutex every lock removal runs under
 │   │   └── dir-lock.ts                       # DirLock stale-PID-aware directory lock
@@ -245,15 +354,28 @@ src/
     ├── hera-test.ts                          # HeraTest composite namespace
     ├── fixtures/                             # SAMPLE_IDS, makeTestHexKey, makeTestKeyring
     ├── context/                              # makeTestLayer, makeTestCtx, makeTestTenantCtx, withTestEnv
-    ├── runner/                               # runTest, runTestExit, advanceClock, setClock
+    ├── runner/                               # runTest, runTestExit, advanceClock, setClock; makeTestRunner (HeraTest.runner): fake process Runner
     ├── http-rpc/                             # makeTestRouteRequest, makeTestRpcDouble, parseProblemDetailsResponse
     ├── authority/                            # makeTestAuthority (HeraTest.authority): fake HeraAuthorityVerifier, fails closed
     ├── flags/                                # makeTestFlags (HeraTest.flags): in-memory HeraFlagReader on HeraFlags.fromSource
     ├── object-store/                         # makeTestObjectStore (HeraTest.objectStore): in-memory HeraObjectStoreClient
     ├── telemetry/                            # makeTestTelemetry (HeraTest.telemetry): real HeraTelemetry over an in-memory OTLP host
     ├── agent/                                # @sibylline-labs/hera/testing/agent: HeraAgentTest, scripted-model (the egress seam's scripted upstream)
-    ├── workers-stub/                         # /testing/cloudflare-workers stub & /testing/bun-preload (cloudflare:workers outside workerd)
-    └── durable-object/                       # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, DO-backed layer & HeraTest
+    ├── sql-cost/                             # @sibylline-labs/hera/testing/sql-cost: makeTestSqlCost (HeraTest.sqlCost), no node:* or cloudflare:* imports
+    ├── dst/                                  # @sibylline-labs/hera/testing/dst: deterministic simulation, no node:*, cloudflare:* or effect imports
+    │   ├── index.ts                          # HeraDst namespace & barrel
+    │   ├── types.ts                          # DstSuite, DstPlan, DstFault, DstContext, trace events
+    │   ├── prng.ts                           # Mulberry32, one stream per (seed, step)
+    │   ├── plan.ts                           # Seed -> plan: start times and faults
+    │   ├── simulate.ts                       # Virtual-time event loop: interleaving, faults, trace, invariants
+    │   ├── shrink.ts                         # Delta-shrinker over steps and faults
+    │   ├── seed.ts                           # Pinned seed (--dst-seed, DST_SEED) and the repro command
+    │   ├── storage.ts                        # DoStorage: in-memory, and over a Durable Object's storage
+    │   ├── run.ts                            # runDst / runDstAsync, replay, report, assertDstPassed
+    │   ├── obligations/                      # @sibylline-labs/hera/testing/dst/obligations: shared/ (attestation, sha256), private-field/ (differential pair fuzzer), custody/ (canaries, hostile HTML, pipeline), value-conservation/ (ledger, flows over the twins, invariants)
+    │   └── twins/                            # @sibylline-labs/hera/testing/dst/twins: card-issuer, money-rail (fx, transfer-timeline), merchant/ (store, ucp, page), webhooks, shared (seeded draws)
+    ├── workers-stub/                         # /testing/cloudflare-workers and /testing/cloudflare-workflows stubs & /testing/bun-preload (outside workerd)
+    └── durable-object/                       # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, hibernatable test sockets, DO-backed layer & HeraTest
 ```
 
 ---

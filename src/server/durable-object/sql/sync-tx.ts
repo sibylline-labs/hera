@@ -3,7 +3,6 @@ import * as Effect from "effect/Effect"
 import type * as Schema from "effect/Schema"
 import { HeraError } from "../../../core/errors/index.js"
 import { type OrgId } from "../../../core/schema/index.js"
-import type { HeraLogger } from "../../../core/logger/index.js"
 import {
   type HeraEnqueueOutbox,
   type HeraKeyedSqlClient,
@@ -16,8 +15,10 @@ import {
 } from "../types.js"
 import type { HeraStorageInitializer } from "../migrations/lazy-init.js"
 import type { AnyOutboxEventInput, HeraOrderedOutboxRecord } from "../outbox/types.js"
+import type { HeraStateOutboxInput, HeraStateOutboxRecord } from "../outbox/state-types.js"
+import type { HeraEnqueueOperation } from "../operations/types.js"
 import { captureTxContext } from "./carried-context.js"
-import { createSqlCostMeter, type HeraSqlCostMeter, type HeraSqlCostOptions } from "./sql-cost.js"
+import type { HeraSqlCostMeter } from "./sql-cost.js"
 import {
   decodeSqlRows,
   isAsyncFiberCause,
@@ -38,18 +39,18 @@ class SyncTxRollbackSignal {
 
 /** Meters the drained statement on `meter` (SQL text and counts only, never `params`). */
 const metered = (
-  meter: HeraSqlCostMeter | undefined,
+  meter: HeraSqlCostMeter,
   op: "exec" | "query",
   sql: string,
   result: HeraSqlExecResult
 ): SyncEffect<HeraSqlExecResult> =>
-  meter === undefined ? SyncTx.succeed(result) : brandSyncEffect(Effect.as(meter.statement(op, sql, result), result))
+  brandSyncEffect(Effect.as(meter.statement(op, sql, result), result))
 
 export function execSqlSync(
   sqlStorage: SqlStorage,
   sql: string,
-  params?: ReadonlyArray<unknown>,
-  meter?: HeraSqlCostMeter
+  params: ReadonlyArray<unknown> | undefined,
+  meter: HeraSqlCostMeter
 ): SyncEffect<HeraSqlExecResult, HeraSqlError> {
   const read = SyncTx.try({
     try: () => readSqlCursor(sqlStorage, sql, params),
@@ -61,9 +62,9 @@ export function execSqlSync(
 export function querySqlSync<Row = Record<string, unknown>>(
   sqlStorage: SqlStorage,
   sql: string,
-  params?: ReadonlyArray<unknown>,
-  rowSchema?: Schema.Top,
-  meter?: HeraSqlCostMeter
+  params: ReadonlyArray<unknown> | undefined,
+  rowSchema: Schema.Top | undefined,
+  meter: HeraSqlCostMeter
 ): SyncEffect<ReadonlyArray<Row>, HeraSqlError> {
   const read = SyncTx.try({
     try: () => readSqlCursor(sqlStorage, sql, params),
@@ -110,16 +111,17 @@ export function createHeraSqlClient(options: {
   readonly enqueueOutbox: (
     event: AnyOutboxEventInput
   ) => SyncEffect<HeraOutboxRecord<string> | HeraOrderedOutboxRecord<string>, HeraSqlError>
+  readonly stageState: (input: HeraStateOutboxInput) => SyncEffect<HeraStateOutboxRecord, HeraSqlError>
+  readonly enqueueOperation: HeraEnqueueOperation
+  /** Runs after a `transactWithOutbox` commit that staged at least one record, state or operation. */
   readonly onAfterOutboxCommit: () => void
   readonly storageInit: HeraStorageInitializer
   /** True once `purgeStorage()` passed `beforePurge`: every statement is refused from then. */
   readonly isPurged?: (() => boolean) | undefined
-  /** With a logger, every statement and frame is metered and a hot one writes `hera.sql_hot_query`. */
-  readonly logger?: HeraLogger | undefined
-  readonly sqlCost?: HeraSqlCostOptions | undefined
+  /** The object's one meter: it samples every statement and frame. */
+  readonly meter: HeraSqlCostMeter
 }): HeraKeyedSqlClient<string> {
-  const { storageInit } = options
-  const meter = options.logger === undefined ? undefined : createSqlCostMeter(options.logger, options.sqlCost)
+  const { storageInit, meter } = options
   const isPurged = options.isPurged ?? (() => false)
   const purgedError = (operation: string) => new HeraSqlError({ operation, reason: "Storage was purged; refusing the statement" })
   const unpurged = (operation: string): SyncEffect<void, HeraSqlError> =>
@@ -132,6 +134,21 @@ export function createHeraSqlClient(options: {
       catch: wrapSqlError(operation, "Storage initialisation failed"),
     })
   const identity = options.orgId === undefined ? {} : { orgId: options.orgId }
+  // Records, states and operations staged so far; a frame that did not raise it has nothing to arm for.
+  let staged = 0
+  const counted = <A, E>(
+    operation: string,
+    write: () => SyncEffect<A, E>,
+    wrote: (record: A) => boolean = () => true
+  ): SyncEffect<A, E | HeraSqlError> =>
+    SyncTx.flatMap(
+      SyncTx.flatMap(unpurged(operation), () => ensureStorage(operation)),
+      () =>
+        SyncTx.map(write(), (record) => {
+          if (wrote(record)) staged += 1
+          return record
+        })
+    )
   const txHandle: HeraKeyedSyncTx = {
     ...identity,
     exec: (sql, params) =>
@@ -149,10 +166,10 @@ export function createHeraSqlClient(options: {
       )) as HeraKeyedSyncTx["query"],
     // One cast at the overload boundary: the ordered overload's record is the one carrying `seq`.
     enqueueOutbox: ((event: AnyOutboxEventInput) =>
-      SyncTx.flatMap(
-        SyncTx.flatMap(unpurged("enqueueOutbox"), () => ensureStorage("enqueueOutbox")),
-        () => options.enqueueOutbox(event)
-      )) as HeraEnqueueOutbox<string>,
+      counted("enqueueOutbox", () => options.enqueueOutbox(event))) as HeraEnqueueOutbox<string>,
+    stageState: (input) => counted("stageState", () => options.stageState(input)),
+    enqueueOperation: (input) =>
+      counted("enqueueOperation", () => options.enqueueOperation(input), (operation) => operation.created),
     succeed: SyncTx.succeed,
     fail: SyncTx.fail,
     die: SyncTx.die,
@@ -171,7 +188,8 @@ export function createHeraSqlClient(options: {
         const carried = yield* captureTxContext // the detached body sees only this
         let committedValue!: A
         // Opened before the transaction and closed on both exits below, so the frame never strands.
-        const closeFrame = meter?.openFrame() ?? (() => Effect.void)
+        const closeFrame = meter.openFrame()
+        const stagedBefore = staged
         try {
           options.storage.transactionSync(() => {
             // Read inside the transaction: no event between a caller's check and the write slips past.
@@ -186,6 +204,7 @@ export function createHeraSqlClient(options: {
             committedValue = exit.value
           })
         } catch (err) {
+          staged = stagedBefore
           yield* closeFrame(operation)
           if (err instanceof SyncTxRollbackSignal) {
             if (isAsyncFiberCause(err.cause)) {
@@ -216,7 +235,7 @@ export function createHeraSqlClient(options: {
         }
 
         yield* closeFrame(operation)
-        if (armOutboxAlarmOnCommit) {
+        if (armOutboxAlarmOnCommit && staged > stagedBefore) {
           options.onAfterOutboxCommit()
         }
         return committedValue

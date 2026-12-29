@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import { describe, expect, it } from "vitest"
 import { Hera, type HeraMigration, type HeraTenantDurableObjectOptions, type LogEntry } from "../src/index"
 import { HeraTest } from "../src/testing/durable-object/index"
+import { HeraTest as SqlCostOnly } from "../src/testing/sql-cost/index"
 
 const MIGRATIONS: ReadonlyArray<HeraMigration> = [
   { version: 1, name: "001_items", sql: "CREATE TABLE items (id TEXT PRIMARY KEY, note TEXT)" },
@@ -55,7 +56,8 @@ describe("hera.sql_hot_query", () => {
       ["warn", "query", 0, 300],
     ])
     for (const entry of hot) {
-      expect(Object.keys(entry).filter((key) => !LOG_ENVELOPE.has(key)).sort()).toEqual(["op", "rows_read", "rows_written", "sql_shape"])
+      expect(entry.event).toBe(entry.msg)
+      expect(Object.keys(entry).filter((key) => !LOG_ENVELOPE.has(key)).sort()).toEqual(["event", "op", "rows_read", "rows_written", "sql_shape"])
     }
     expect(hot[1]!.sql_shape).toBe("SELECT id, note FROM items WHERE note = ? OR id = ? OR ? > ?")
     const written = items.lines.join("\n")
@@ -153,5 +155,16 @@ describe("HeraTest.sqlCost", () => {
     sqlCost.reset()
     expect(sqlCost.samples()).toEqual([])
     expect(sqlCost.totals()).toEqual({ rowsRead: 0, rowsWritten: 0 })
+  })
+})
+
+describe("testing/sql-cost subpath", () => {
+  // admits: integration: the workerd-safe subpath's collector must feed a real DO's sqlCost the same samples as the DO barrel's
+  it("collects samples through its own HeraTest.sqlCost", () => {
+    const sqlCost = SqlCostOnly.sqlCost()
+    const items = makeItems({ sqlCost: sqlCost.options })
+    items.run(items.db.exec("INSERT INTO items (id, note) VALUES (?, ?)", ["a", "x"]))
+    expect(sqlCost.totals()).toEqual({ rowsRead: 0, rowsWritten: 1 })
+    expect(SqlCostOnly.makeTestSqlCost).toBe(HeraTest.makeTestSqlCost)
   })
 })

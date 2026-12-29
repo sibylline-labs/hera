@@ -1,4 +1,5 @@
 import { HeraConfig } from "./core/config/index.js";
+import { decision } from "./core/decision/index.js";
 import { fn } from "./core/fn/index.js";
 import { HeraSchema } from "./core/schema/index.js";
 import {
@@ -37,6 +38,7 @@ export const Hera = {
   secret: HeraConfig.secret,
   hexKey: HeraConfig.hexKey,
   keyring: HeraConfig.keyring,
+  decision,
   publicRoute,
   authedRoute,
   tenantRoute,

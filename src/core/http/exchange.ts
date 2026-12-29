@@ -2,8 +2,10 @@ import * as Effect from "effect/Effect"
 import {
   type BoundedBytesResult,
   buildRequestHeaders,
+  type HeraHttpRedirect,
   type HeraHttpRequestOptions,
   type HttpMethod,
+  isRedirectResponse,
   readBytesBounded,
   serializeRequestBody,
 } from "./body-reader.js"
@@ -14,6 +16,7 @@ import {
   makeNetworkHttpError,
   makePayloadTooLargeHttpError,
   makeRateLimitedHttpError,
+  makeRedirectRefusedHttpError,
   makeStatusHttpError,
   makeTimeoutHttpError,
   type RateLimitedError,
@@ -22,7 +25,42 @@ import { extractBodyRetryAfter, parseRetryAfter } from "./retry-after.js"
 
 const TIMEOUT_REASON = Symbol.for("@sibylline-labs/hera/HeraHttpTimeout")
 
-/** A completed 2xx exchange, or a 3xx under `redirect: "manual"` (body unread, empty). */
+function toFetchRedirect(
+  redirect: HeraHttpRedirect | undefined
+): "follow" | "manual" | undefined {
+  return redirect === "refuse" || redirect === "error" ? "manual" : redirect
+}
+
+function closeUpgradeSocket(res: Response): void {
+  const ws = (
+    res as {
+      readonly webSocket?: {
+        readonly accept?: () => void
+        readonly close?: (code?: number) => void
+      } | null
+    }
+  ).webSocket
+  if (ws === null || ws === undefined) {
+    return
+  }
+  try {
+    ws.accept?.()
+  } catch {
+    // Socket may already be accepted or closed by the runtime
+  }
+  try {
+    ws.close?.(1000)
+  } catch {
+    // Ignore close errors during teardown
+  }
+}
+
+/** Not awaited: a source whose own `cancel` never settles must not hold the exchange past `timeoutMs`. */
+function cancelBody(res: Response): void {
+  void res.body?.cancel().catch(() => {})
+}
+
+/** A completed 2xx exchange, or a 3xx under `redirect: "manual"` with `allowRedirect: true` (body unread, empty). */
 export interface HeraHttpExchange {
   readonly url: string
   readonly method: HttpMethod
@@ -39,9 +77,13 @@ const EMPTY_BODY: BoundedBytesResult = {
 /**
  * The whole-exchange core shared by `HeraHttp.request` and `HeraHttp.requestBytes`:
  * one `AbortController` timeout spanning connect, headers, the bounded body read and
- * `finish`; a declared-length pre-check; `429` → `RateLimitedError` (never auto-retried);
- * non-2xx → `HttpStatusError`. Under `redirect: "manual"` a 3xx skips all of that and
- * reaches `finish` with an empty body, so the caller can re-check `location`.
+ * `finish`; a declared-length pre-check; `1xx` (`101` upgrade included) cancels the
+ * stream/socket unread and fails `HttpStatusError` immediately; `429` → `RateLimitedError`
+ * (never auto-retried); non-2xx → `HttpStatusError`. Under `redirect: "refuse"`, `"error"`,
+ * or `"manual"` `fetch` runs with `"manual"` and any 3xx fails `RedirectRefused`, unless
+ * `redirect: "manual"` is paired with `allowRedirect: true` (and `schema: undefined`),
+ * which skips body reading and reaches `finish` with an empty body so the caller can
+ * re-check `location`.
  */
 export function exchange<A>(
   options: HeraHttpRequestOptions<never>,
@@ -81,19 +123,16 @@ export function exchange<A>(
       Effect.gen(function* () {
         const { serialized, isJson } = serializeRequestBody(options.body)
         const headers = buildRequestHeaders(options.headers, isJson)
-        const cancelBody = (res: Response) =>
-          Effect.promise(
-            () => res.body?.cancel().catch(() => undefined) ?? Promise.resolve()
-          )
 
+        const fetchRedirect = toFetchRedirect(options.redirect)
         const res = yield* Effect.tryPromise({
           try: () =>
             fetchImpl(url, {
               method,
               headers,
               ...(serialized !== undefined ? { body: serialized } : {}),
-              ...(options.redirect !== undefined
-                ? { redirect: options.redirect }
+              ...(fetchRedirect !== undefined
+                ? { redirect: fetchRedirect }
                 : {}),
               signal: state.controller.signal,
             }),
@@ -103,20 +142,37 @@ export function exchange<A>(
               : makeNetworkHttpError(url, method, cause),
         })
 
+        const isRedirect = isRedirectResponse(res)
         if (
           options.redirect === "manual" &&
-          res.status >= 300 &&
-          res.status < 400
+          options.allowRedirect === true &&
+          options.schema === undefined &&
+          isRedirect
         ) {
-          yield* cancelBody(res)
+          cancelBody(res)
           return yield* finish({ url, method, res, body: EMPTY_BODY })
+        }
+        if (
+          (options.redirect === "refuse" ||
+            options.redirect === "error" ||
+            options.redirect === "manual") &&
+          isRedirect
+        ) {
+          cancelBody(res)
+          return yield* makeRedirectRefusedHttpError(url, method, res.status)
+        }
+
+        if (res.status >= 100 && res.status < 200) {
+          closeUpgradeSocket(res)
+          cancelBody(res)
+          return yield* makeStatusHttpError(url, method, res.status, "")
         }
 
         const contentLengthHeader = res.headers.get("content-length")
         if (onMaxBytes === "fail" && contentLengthHeader !== null) {
           const declaredBytes = Number(contentLengthHeader)
           if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-            yield* cancelBody(res)
+            cancelBody(res)
             return yield* makePayloadTooLargeHttpError(
               url,
               method,

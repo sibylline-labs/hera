@@ -6,7 +6,7 @@
  * Invariants:
  *  - `bool`, `value` and `evaluate` never fail: every failure answers the caller's fallback with one
  *    closed `reason`, and a value reaches the caller only after it decodes through the schema.
- *  - A fallback writes one warn line, `hera.flags.fallback` with `{ flag, reason }`, once per
+ *  - A fallback writes one warn line, `hera.flags.fallback` with `{ event, flag, reason }`, once per
  *    context per cause per window, however many reads or snapshots hit it. A cause is a whole-read
  *    reason, or one flag's per-flag reason. The window runs from the line on the Effect `Clock`.
  *  - Warn history covers at most `maxContexts` contexts, the longest unwarned dropped first (it may
@@ -32,18 +32,19 @@ import type {
   HeraFlagValue,
 } from "./types.js"
 
-/** The stable message of the one warn line a fallback writes. */
+/** The stable message, and the `event`, of the one warn line a fallback writes. */
 export const HERA_FLAGS_FALLBACK = "hera.flags.fallback"
 
 /** How long a written line suppresses its repeats when the source names no window. */
 const DEFAULT_WARN_WINDOW_MS = 60_000
 
 const warn = fn("HeraFlags.warn")(function* (flag: string, reason: HeraFlagReason) {
+  const fields = { event: HERA_FLAGS_FALLBACK, flag, reason }
   const logger = yield* Effect.serviceOption(HeraLoggerService)
   if (Option.isSome(logger)) {
-    yield* logger.value.warn(HERA_FLAGS_FALLBACK, { flag, reason })
+    yield* logger.value.warn(HERA_FLAGS_FALLBACK, fields)
   } else {
-    yield* Effect.logWarning(HERA_FLAGS_FALLBACK).pipe(Effect.annotateLogs({ flag, reason }))
+    yield* Effect.logWarning(HERA_FLAGS_FALLBACK).pipe(Effect.annotateLogs(fields))
   }
 })
 
@@ -91,7 +92,13 @@ export function fromSource(source: HeraFlagSource, options: HeraFlagSourceOption
     if (!evaluation.ok) return yield* fallBack(evaluation.reason, name)
     const decoded = decodeResult(schema as S & { readonly DecodingServices: never }, evaluation.value)
     if (Result.isFailure(decoded)) return yield* fallBack("invalid", name)
-    return { value: decoded.success, source: "flag", variant: evaluation.variant } as HeraFlagValue<S["Type"]>
+    const { stale } = snapshot
+    return {
+      value: decoded.success,
+      source: "flag",
+      variant: evaluation.variant,
+      ...(stale && { stale }),
+    } as HeraFlagValue<S["Type"]>
   })
 
   const value = <S extends Schema.Top>(name: string, schema: S, ctx: HeraFlagContext, fallback: S["Type"]) =>

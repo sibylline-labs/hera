@@ -2,7 +2,11 @@ import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import type * as Schema from "effect/Schema"
 import { decodeResult } from "../schema/index.js"
-import type { HeraHttpRequestOptions, HttpHeaderValue } from "./body-reader.js"
+import {
+  type HeraHttpRequestOptions,
+  type HttpHeaderValue,
+  isRedirectResponse,
+} from "./body-reader.js"
 import {
   HeraHttpError,
   makeDecodeHttpError,
@@ -105,6 +109,7 @@ export function graphql<S extends Schema.Top>(
     },
     // Never followed: a redirect would carry the credential, or decode another origin's `data`.
     redirect: "manual",
+    allowRedirect: true,
     body: {
       query: options.query,
       ...(options.variables !== undefined ? { variables: options.variables } : {}),
@@ -117,7 +122,7 @@ export function graphql<S extends Schema.Top>(
     fetch: options.fetch,
   }
   const exchanged = exchange(request, ({ url, method, res, body }) => {
-    if (res.status >= 300 && res.status < 400) {
+    if (isRedirectResponse(res)) {
       return Effect.fail(makeStatusHttpError(url, method, res.status, ""))
     }
     let parsed: unknown

@@ -17,7 +17,7 @@ flowchart TD
 
     subgraph Planes["Internal Source Planes (src/)"]
         Server["src/server/** (Routes, RPC, Queues, Worker Guard, TenantDurableObject, SyncTx, Agent)"]
-        Cli["src/cli/** (HeraCli.verb, HeraCli.program, ErisError, Runner, AtomicPairWriter, writeFileAtomic, DirLock)"]
+        Cli["src/cli/** (HeraCli.verb, HeraCli.program, ErisError, Runner, AtomicPairWriter, writeFileAtomic, swapDirAtomic, DirLock)"]
         Core["src/core/** (HeraSchema, HeraConfig, HeraError, HeraLogger, HeraCtx, Hera.fn, HeraHttp, HeraTelemetry, HeraFlags)"]
         Testing["src/testing/** (HeraTest, In-Memory SQLite DO, RPC Doubles, Agent Doubles, Test Clock)"]
     end

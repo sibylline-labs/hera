@@ -1,9 +1,8 @@
 import * as Effect from "effect/Effect"
-import * as Option from "effect/Option"
+import { isEffectResult } from "../../core/fn/callback-result.js"
 import type * as Schema from "effect/Schema"
 import {
   type HeraCtx,
-  type HeraCtxShape,
   HeraTenantCtx,
   type HeraTenantCtxShape,
 } from "../../core/context/index.js"
@@ -20,9 +19,20 @@ import {
   resolveRequestId,
   validateTenantAuth,
 } from "./headers.js"
-import { type HeraAuthorityRouteSpec, authorizeRoute } from "./authority.js"
+import { rpcCtxLayer } from "../rpc/ctx-layer.js"
+import type { HeraAuthorityCtx } from "../../core/authority/ctx.js"
+import {
+  type HeraAuthorityRouteSpec,
+  type HeraRouteAuthorityFor,
+  authorizeRoute,
+} from "./authority.js"
 import { assertRouteBodyOptions } from "./request-body.js"
-import { runRouteInvocation } from "./route-telemetry.js"
+import {
+  annotateAuthedRouteSpan,
+  prepareAuthedRouteSetup,
+  runRouteInvocation,
+  wrapRouteWithLayerAndSpan,
+} from "./route-telemetry.js"
 import {
   attachRouteProperties,
   exitToBoundaryResponse,
@@ -35,6 +45,7 @@ import type {
   HeraRoute,
   HeraRouteInvokeOptions,
   HeraTenantRouteEnv,
+  NormalizedRouteSchema,
 } from "./types.js"
 
 export function tenantRoute<A, E = never>(
@@ -85,15 +96,13 @@ function buildAuthedRouteEffect<
       request,
       invokeOptions?.tenant?.requestId ?? invokeOptions?.heraCtx?.requestId
     )
-  const baseCtx: HeraCtxShape = {
+  const { baseCtx, fallback, reportDefect } = prepareAuthedRouteSetup(
     requestId,
-    actorId: invokeOptions?.heraCtx?.actorId ?? Option.none(),
-    orgId: invokeOptions?.heraCtx?.orgId ?? Option.none(),
-    service:
-      invokeOptions?.tenant?.service ??
-      invokeOptions?.heraCtx?.service ??
-      serviceName,
-  }
+    serviceName,
+    operationName,
+    invokeOptions,
+    boundary
+  )
 
   const program = Effect.gen(function* () {
     yield* enforceMethod(spec.method, request.method, requestId)
@@ -121,63 +130,56 @@ function buildAuthedRouteEffect<
     }
     const effectiveHeraCtx = HeraTenantCtx.toHeraCtx(effectiveTenant)
 
-    const decoded = yield* decodeRouteRequestParts(
-      request,
-      spec,
-      requestId,
-      invokeOptions?.params
+    return yield* Effect.gen(function* () {
+      const decoded = yield* decodeRouteRequestParts(
+        request,
+        spec,
+        requestId,
+        invokeOptions?.params
+      )
+
+      const routeCtx: HeraAuthedRouteContext<
+        ParamsSchema,
+        QuerySchema,
+        HeadersSchema,
+        BodySchema
+      > = {
+        request,
+        requestId,
+        heraCtx: effectiveHeraCtx,
+        tenant: effectiveTenant,
+        orgId: effectiveTenant.orgId,
+        actorId: effectiveTenant.actorId,
+        actorKind: effectiveTenant.actorKind,
+        scopes,
+        params: decoded.params,
+        query: decoded.query,
+        headers: decoded.headers,
+        body: decoded.body,
+      }
+
+      yield* annotateAuthedRouteSpan(effectiveTenant)
+
+      if (spec.authority === undefined) {
+        return yield* spec.handler(
+          routeCtx as unknown as Parameters<typeof spec.handler>[0]
+        )
+      }
+      const authority = yield* authorizeRoute(operationName, spec.authority, routeCtx)
+      return yield* spec.handler(routeCtx, authority)
+    }).pipe(
+      Effect.onExit(reportDefect),
+      Effect.provide(rpcCtxLayer(effectiveHeraCtx, effectiveTenant))
     )
+  })
 
-    const routeCtx: HeraAuthedRouteContext<
-      ParamsSchema,
-      QuerySchema,
-      HeadersSchema,
-      BodySchema
-    > = {
-      request,
-      requestId,
-      heraCtx: effectiveHeraCtx,
-      tenant: effectiveTenant,
-      orgId: effectiveTenant.orgId,
-      actorId: effectiveTenant.actorId,
-      actorKind: effectiveTenant.actorKind,
-      scopes,
-      params: decoded.params,
-      query: decoded.query,
-      headers: decoded.headers,
-      body: decoded.body,
-    }
-
-    yield* Effect.annotateCurrentSpan({
-      requestId: effectiveTenant.requestId,
-      request_id: effectiveTenant.requestId,
-      orgId: effectiveTenant.orgId,
-      org_id: effectiveTenant.orgId,
-      service: effectiveTenant.service,
-      ...(Option.isSome(effectiveTenant.actorId)
-        ? {
-            actorId: effectiveTenant.actorId.value,
-            actor_id: effectiveTenant.actorId.value,
-          }
-        : {}),
-    })
-
-    const handled =
-      spec.authority === undefined
-        ? spec.handler(routeCtx)
-        : Effect.flatMap(
-            authorizeRoute(operationName, spec.authority, routeCtx),
-            (authority) => spec.handler(routeCtx, authority)
-          )
-    return yield* Effect.provide(handled, HeraTenantCtx.layer(effectiveTenant))
-  }).pipe(Effect.withSpan(operationName))
-
-  const withUserLayer =
-    invokeOptions?.layer !== undefined
-      ? Effect.provide(program, invokeOptions.layer)
-      : program
-
-  return withUserLayer as Effect.Effect<
+  return wrapRouteWithLayerAndSpan(program, {
+    operationName,
+    userLayer: invokeOptions?.layer,
+    boundary,
+    fallbackCtx: () => fallback,
+    reportDefect,
+  }) as Effect.Effect<
     A,
     HeraError | AnyHeraDefinedError,
     Exclude<R, HeraCtx | HeraTenantCtx>
@@ -213,9 +215,12 @@ export function authedRoute<
   A = unknown,
   E = HeraError | AnyHeraDefinedError,
   R = HeraTenantCtx | HeraCtx,
-  V extends string = string,
+  const V extends string = string,
 >(
-  spec: HeraAuthorityRouteSpec<ParamsSchema, QuerySchema, HeadersSchema, BodySchema, A, E, R, V>
+  spec: Omit<HeraAuthorityRouteSpec<ParamsSchema, QuerySchema, HeadersSchema, BodySchema, A, E, R, V>, "authority" | "handler"> & {
+    readonly authority: HeraRouteAuthorityFor<HeraAuthedRouteContext<NormalizedRouteSchema<NoInfer<ParamsSchema>>, NormalizedRouteSchema<NoInfer<QuerySchema>>, NormalizedRouteSchema<NoInfer<HeadersSchema>>, NormalizedRouteSchema<NoInfer<BodySchema>>>, V>
+    readonly handler: (ctx: HeraAuthedRouteContext<NormalizedRouteSchema<NoInfer<ParamsSchema>>, NormalizedRouteSchema<NoInfer<QuerySchema>>, NormalizedRouteSchema<NoInfer<HeadersSchema>>, NormalizedRouteSchema<NoInfer<BodySchema>>>, authority: HeraAuthorityCtx<NoInfer<V>>) => Effect.Effect<A, E, R>
+  }
 ): HeraRoute<A, R>
 export function authedRoute<
   ParamsSchema extends Schema.Top | undefined = undefined,
@@ -231,7 +236,7 @@ export function authedRoute<
     | Effect.Effect<unknown, unknown, HeraAuthedRouteEnv>
     | ((...args: ReadonlyArray<never>) => Effect.Effect<unknown, unknown, HeraAuthedRouteEnv>)
 ): unknown {
-  if (typeof specOrTarget === "function" || Effect.isEffect(specOrTarget)) {
+  if (typeof specOrTarget === "function" || isEffectResult(specOrTarget)) {
     return specOrTarget
   }
   const spec = specOrTarget
@@ -255,7 +260,10 @@ export function authedRoute<
       request,
       invokeOptions?.tenant?.requestId ?? invokeOptions?.heraCtx?.requestId
     )
-    const boundary: RouteBoundary = { requestId }
+    const boundary: RouteBoundary = {
+      requestId,
+      onDefect: invokeOptions?.onDefect ?? spec.onDefect,
+    }
     const effect = buildAuthedRouteEffect(
       spec,
       serviceName,
@@ -267,6 +275,7 @@ export function authedRoute<
     return runRouteInvocation(request, operationName, invokeOptions, effect, (exit) =>
       exitToBoundaryResponse(exit, {
         status: successStatus,
+        method: spec.method,
         requestId,
         orgId: boundary.orgId ?? invokeOptions?.tenant?.orgId,
         service:
@@ -275,7 +284,7 @@ export function authedRoute<
           invokeOptions?.heraCtx?.service ??
           serviceName,
         operationName,
-        onDefect: invokeOptions?.onDefect ?? spec.onDefect,
+        onDefect: boundary.defectReported === true ? undefined : boundary.onDefect,
       })
     )
   }

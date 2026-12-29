@@ -5,6 +5,9 @@ import type { HeraAmbientBackoff, HeraAmbientFloors } from "./types.js"
 /** The states of a post that can still change, or still hold a payload. */
 export const LIVE_STATES = "state IN ('reserved', 'open', 'claimed')"
 
+/** The kinds that wait for a confirmation once posted. */
+export const PROPOSAL_KINDS = "kind IN ('proposal', 'invited_proposal')"
+
 /**
  * A post's lifecycle. A proposal goes `reserved → open → claimed → settled`, back to `open` when its
  * work fails, and `claimed → claimed` when a lapsed lease is taken over; any other post ends `posted`.

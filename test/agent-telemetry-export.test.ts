@@ -1,6 +1,7 @@
+import * as Redacted from "effect/Redacted"
 import { describe, expect, it } from "vitest"
 import { GITLEAKS_FIXTURES } from "./fixtures/gitleaks-secrets.js"
-import { attr, rig } from "./agent-telemetry-helpers.js"
+import { rig } from "./agent-telemetry-helpers.js"
 
 const SECRET = GITLEAKS_FIXTURES["github-pat"]!
 const chat = (model: string) => ({ name: "pi.ai.request", attributes: { provider: "g", model, api: "a" } })
@@ -41,10 +42,10 @@ describe("agent export on HeraTelemetry", () => {
     })
     await r.telemetry.flush()
     const [span] = r.spans()
-    expect(span!.events?.map((e) => e.name)).toEqual(["kept.event"])
+    expect(span!.events.map((e) => e.name)).toEqual(["kept.event"])
     expect(r.bodies.join("")).not.toContain("pi.ai.block")
-    expect(Number(attr(span!, "first_chunk_latency_ms"))).toBeGreaterThanOrEqual(1)
-    expect(span!.attributes?.filter((a) => a.key === "first_chunk_latency_ms")).toHaveLength(1)
+    expect(Number(span!.attributes["first_chunk_latency_ms"])).toBeGreaterThanOrEqual(1)
+    expect(Object.keys(span!.attributes).filter((k) => k === "first_chunk_latency_ms")).toHaveLength(1)
   })
 
   // admits: Logfire Error Tracking groups only on logfire.exception.fingerprint with an exception event (Gate-0); the message must not leave.
@@ -56,11 +57,11 @@ describe("agent export on HeraTelemetry", () => {
       })
     ).rejects.toThrow(TypeError)
     await r.telemetry.flush()
-    const [span] = r.spans() as Array<ReturnType<typeof r.spans>[number] & { status?: { code?: number } }>
-    expect(span!.status?.code).toBe(2)
-    expect(attr(span!, "logfire.exception.fingerprint")).toMatch(/^[0-9a-f]{16}$/)
-    const exception = span!.events?.find((e) => e.name === "exception")
-    const field = (key: string) => exception?.attributes?.find((a) => a.key === key)?.value.stringValue
+    const [span] = r.spans()
+    expect(span!.statusCode).toBe(2)
+    expect(span!.attributes["logfire.exception.fingerprint"]).toMatch(/^[0-9a-f]{16}$/)
+    const exception = span!.events.find((e) => e.name === "exception")
+    const field = (key: string) => exception?.attributes[key]
     expect(field("exception.type")).toBe("TypeError")
     expect(field("exception.message")).toBe("[REDACTED]")
     expect(field("exception.stacktrace")).toMatch(/^TypeError: \[REDACTED\]\n\s+at /)
@@ -79,7 +80,7 @@ describe("agent export on HeraTelemetry", () => {
     r.telemetry.invokeAgent({ agent: "a", conversationId: 1, error: { name: "AgentError", message: SECRET }, startMs: 1, endMs: 2 })
     await r.settle()
     await r.telemetry.flush()
-    const fingerprint = (name: string) => attr(r.spans().find((s) => s.name === name)!, "logfire.exception.fingerprint")
+    const fingerprint = (name: string) => r.spans().find((s) => s.name === name)!.attributes["logfire.exception.fingerprint"]
     expect(fingerprint("chat first")).toBe(fingerprint("chat second"))
     expect(fingerprint("invoke_agent a")).toMatch(/^[0-9a-f]{16}$/)
     expect(fingerprint("invoke_agent a")).not.toBe(fingerprint("chat first"))
@@ -112,6 +113,18 @@ describe("agent export on HeraTelemetry", () => {
     expect(r.bodies).toEqual([])
     expect(r.reports.map((x) => x.outcome)).toEqual(["unconfigured"])
   })
+
+  // admits: integration: HeraAgentTelemetry.make delegates non-whitespace sink.baseUrl strings ("///", "  ///  ") to core resolveTelemetryConfig and must catch HeraConfigError as an unconfigured pipeline with zero OTLP fetch calls; cross-module error translation and runtime fetch silence cannot be verified by tsc or ast-grep
+  it.each(["/", "///", "  ///  "] as const)(
+    "slash-only sink.baseUrl (%j) leaves HeraAgentTelemetry unconfigured and never calls fetch",
+    async (baseUrl) => {
+      const r = rig({ sink: { baseUrl, token: Redacted.make("write-token") } })
+      await expect(r.telemetry.context.startSpan(chat("m"), async () => "ok")).resolves.toBe("ok")
+      await r.telemetry.flush()
+      expect(r.bodies).toEqual([])
+      expect(r.reports.map((x) => x.outcome)).toEqual(["unconfigured"])
+    }
+  )
 
   // admits: spans refused before the GenAI filter were never counted, so an operator saw 1 dropped of 5.
   it("counts every span the buffer refused as dropped", async () => {

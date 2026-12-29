@@ -10,7 +10,7 @@ Hera provides three route helpers matched to the three context tiers (`HeraPubli
 
 | Helper | Mode 1: HTTP Boundary (`spec`) | Mode 2: Compile-Time Capability Gate (`effect` / `fn`) |
 |---|---|---|
-| `Hera.publicRoute` | Decodes `params`/`query`/`headers`/`body`, provides `HeraCtx`, returns `Response` | Constrains the handler's `R` channel to `HeraPublicRouteEnv` (rejects `HeraAuthedCtx` / `HeraTenantCtx` at compile time) |
+| `Hera.publicRoute` | Decodes `params`/`query`/`headers`/`body`, provides `HeraCtx` + `HeraPublicCtx`, returns `Response`; rejects `HeraAuthedCtx` and `HeraTenantCtx` in the handler's `R` channel at compile time (while still allowing custom services supplied via `invokeOptions.layer`) | Constrains the handler's `R` channel to `HeraPublicRouteEnv` (rejects `HeraAuthedCtx` / `HeraTenantCtx` at compile time) |
 | `Hera.authedRoute` | Verifies auth (`resolveAuth` or invoke options), enforces `scopes` (every entry required), `anyOfScopes` (at least one), and `actorKind` (one kind or an array of kinds), decodes request parts, provides `HeraTenantCtx`, returns `Response` | Constrains the handler's `R` channel to `HeraAuthedRouteEnv` |
 | `Hera.tenantRoute` | Alias capability gate for tenant-scoped handlers | Constrains the handler's `R` channel to `HeraTenantRouteEnv` |
 
@@ -61,6 +61,30 @@ export const CreateSubscriptionRoute = Hera.authedRoute({
     })(),
 });
 ```
+
+`resolveAuth` answers the tenant, a promise of it or an Effect. A service binding's RPC call can be
+returned as it is, with or without `async`:
+
+```ts
+import { Hera } from "@sibylline-labs/hera";
+import type { HeraTenantCtxShape } from "@sibylline-labs/hera/context";
+import * as Effect from "effect/Effect";
+
+interface Env {
+  readonly AUTH: { resolve(authorization: string | null): Promise<HeraTenantCtxShape | null> };
+}
+
+export const whoami = (env: Env) =>
+  Hera.authedRoute({
+    method: "GET",
+    path: "/v1/whoami",
+    resolveAuth: (request) => env.AUTH.resolve(request.headers.get("authorization")),
+    handler: ({ orgId }) => Effect.succeed({ orgId }),
+  });
+```
+
+A promise that rejects answers `401 unauthorized`, unless its reason is a Hera error, which is
+answered as itself.
 
 ### Authority-Guarded Routes (`authority`)
 
@@ -139,11 +163,55 @@ export const DeviceTokenRoute = Hera.publicRoute({
 });
 ```
 
+### Refusing Undeclared Query Parameters (`strictQuery`)
+
+By default a route's `query` schema strips a parameter it does not declare, so a client that mistypes a
+filter (`?pr=7` for `?state=…`) gets the unfiltered answer with a `200`. Set `strictQuery: true` on
+`Hera.publicRoute` or `Hera.authedRoute` and an undeclared parameter is
+`400 invalid_query` problem+json before the handler runs. Declared parameters decode as before, and a
+repeated key still arrives as an array and fails a `Schema.String` field.
+
+- With no `query` schema, a strict route accepts no parameter at all.
+- `__proto__` is a parameter like any other: it is refused here, and on a route without a schema the handler sees it as an own key.
+- The `issues` carry a structural `$key` path only: neither the parameter's name nor its value is echoed.
+- A route that does not set the option strips as before.
+
+```ts
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Hera } from "@sibylline-labs/hera";
+
+export const ListAsks = Hera.authedRoute({
+  method: "GET",
+  path: "/asks",
+  strictQuery: true,
+  query: Schema.Struct({ state: Schema.optionalKey(Schema.String) }),
+  handler: ({ query }) => Effect.succeed({ state: query.state }),
+});
+```
+
 ### Automatic Boundary Guarantees
 
-1. **Method & Schema Enforcement**: Wrong HTTP methods return `405 method_not_allowed`. Invalid `params`, `query`, `headers`, or JSON `body` return `400` (`invalid_path_params`, `invalid_query`, `invalid_headers`, `invalid_request_body`, or `invalid_json`) with value-stripped `issues`. On a route with `maxBodyBytes`, a declared over-cap `content-length` is `413 payload_too_large` before any of these decodes; a streamed overrun is `413` at the body read, after `params`, `query` and `headers`.
+1. **Method & Schema Enforcement**: Wrong HTTP methods return `405 method_not_allowed` with `Allow: <METHOD>` (RFC 9110 §15.5.6). Invalid `params`, `query`, `headers`, or JSON `body` return `400` (`invalid_path_params`, `invalid_query`, `invalid_headers`, `invalid_request_body`, or `invalid_json`) with value-stripped `issues`. On a route with `maxBodyBytes`, a declared over-cap `content-length` is `413 payload_too_large` before any of these decodes; a streamed overrun is `413` at the body read, after `params`, `query` and `headers`.
 2. **Auth, Scope & Principal Enforcement**: A request with no resolvable tenant returns `401 unauthorized`; missing scopes return `403 scope_denied`; disallowed actor kinds return `403 actor_kind_denied`.
-3. **Closed 503 Defect Catch**: Any uncaught defect (`Cause.die`) is logged with `extractSafeDefectName` and returns `503 internal_unavailable` as problem details (`application/problem+json`) with `X-Request-Id`. The `hera.boundary.defect` line carries the `request_id` the handler saw, and for an `authedRoute` the accepted tenant's `org_id` and `service`, whether the tenant came from `invokeOptions.tenant`, `resolveAuth` or an ambient `HeraTenantCtx` layer (a `publicRoute` logs `org_id` when its `heraCtx.orgId` is `Some`).
+3. **Closed 503 Defect Catch**: Any uncaught defect (`Cause.die`) is logged with `extractSafeDefectName` and returns `503 internal_unavailable` as problem details (`application/problem+json`) with `X-Request-Id`. The `hera.boundary.defect` line carries the `request_id` the handler saw, and for an `authedRoute` the accepted tenant's `org_id` and `service`, whether the tenant came from `invokeOptions.tenant`, `resolveAuth` or an ambient `HeraTenantCtx` layer (a `publicRoute` logs `org_id` when its `heraCtx.orgId` is `Some`). `onDefect` (`invokeOptions?.onDefect ?? spec.onDefect`, including via `Hera.router`) runs inside the calling fiber before the route span and context layers exit (including on synchronous handler throws, `resolveAuth` / `authority` defects, and invoke `layer` construction defects), so a `.sync` log line written from `onDefect` carries `request_id`, `org_id`, `actor_id`, `trace_id` and `span_id` (and exports through `HeraTelemetry` when `telemetry` is set); a throw inside `onDefect` is trapped so the boundary still returns `503 internal_unavailable`.
+
+### The Request Id at a Public Edge (`resolveRequestId`)
+
+A route runs under the request id of the `tenant` or `heraCtx` in its invoke options, else a valid
+`x-request-id` header, else a fresh `req_<ULID>`. At a public edge that header is the outside
+caller's choice. `resolveRequestId(request, override?, source?)` with `"external"` never reads it, so
+mint the id there and pass it in:
+
+```ts
+import { type HeraRoute, resolveRequestId } from "@sibylline-labs/hera/routes";
+
+export const edge = (route: HeraRoute) => (request: Request) =>
+  route(request, { heraCtx: { requestId: resolveRequestId(request, undefined, "external") } });
+```
+
+`"internal"`, for a trusted service binding, and no `source` at all both adopt a valid header. A valid
+`override` is used whatever the source.
 
 ### Success Replies: Envelope or Raw
 
@@ -177,12 +245,12 @@ export const DeviceCodeRoute = Hera.publicRoute({
 
 ### Routing a Route Table (`Hera.router`)
 
-`Hera.router(routes, { prefix?, notFound?, methodNotAllowed?, door? })` turns a table of `HeraRoute`s into one `(request, opts?) => Promise<Response>`. It matches each route's `method` and `path` (literal segments and `:param` or OpenAPI-form `{param}` segments, same segment count), calls the first match in table order with `opts` plus the extracted `params`, and answers:
+`Hera.router(routes, { prefix?, notFound?, methodNotAllowed?, door? })` turns a table of `HeraRoute`s into one `(request, opts?) => Promise<Response>`. It matches each route's `method` and `path` (literal segments and `:param` or OpenAPI-form `{param}` segments, same segment count; a route `path` of `""` has zero segments, so under a `prefix` it is the prefix itself, while a path that is not `""` or `/`-rooted, or holds `//`, throws a `TypeError` naming the route at build), calls the first match in table order with `opts` plus the extracted `params`, and answers:
 
 - an unmatched path with `404 route_not_found` as `application/problem+json`;
 - a matched path whose routes take other methods with `405 method_not_allowed` and an `Allow` header listing them in table order.
 
-The path test is exported on its own as `matchRoutePath(pattern, pathname)`. A route with no `method` takes any method. A route with no `path` throws when the router is built. List a literal path before a `:param` path it overlaps (`/yaks/config` before `/yaks/:key`). `opts` passes straight through, so a ProductRpc `handle(request, ctx)` can map the gateway's ctx to a `HeraTenantCtxShape` and dispatch `authedRoute`s whose handlers are `Hera.tenantRoute`-gated. When the caller has no request id of its own, `resolveRequestId(request)` gives the one the boundary would use (a valid `x-request-id` or `cf-ray`, else a fresh `req_<ULID>`):
+The path test is exported on its own as `matchRoutePath(pattern, pathname)`. It ignores an optional single trailing `/` on either side (`"/v1/yaks/1/"` matches `"/v1/yaks/:id"`, `"/"` matches `"/"`) and rejects any path or pattern containing repeated slashes (`//`). A route with no `method` takes any method. A route with no `path` throws when the router is built. List a literal path before a `:param` path it overlaps (`/yaks/config` before `/yaks/:key`). `opts` passes straight through, so a ProductRpc `handle(request, ctx)` can map the gateway's ctx to a `HeraTenantCtxShape` and dispatch `authedRoute`s whose handlers are `Hera.tenantRoute`-gated. When the caller has no request id of its own, `resolveRequestId(request)` gives the one the boundary would use (a valid `x-request-id` or `cf-ray`, else a fresh `req_<ULID>`):
 
 ```ts
 import * as Effect from "effect/Effect";
@@ -234,7 +302,7 @@ export const handle = (request: Request, ctx: GatewayCtx): Promise<Response> =>
 
 ### Gateway Prefix Rows (`Hera.prefixRouter`)
 
-`Hera.prefixRouter(rows)` is the gateway shape: each row names a `prefix`, the service `binding` it forwards to, and an `access` map from HTTP method to the access level the gateway verifies (extra fields such as `product` ride along). Matching is longest-prefix on a segment boundary, so `/v1/yaks` matches `/v1/yaks` and `/v1/yaks/config` and never `/v1/yaksx`. A method the row's `access` does not name (checked with `Object.hasOwn`) is `405` with `Allow` in the map's key order, never a default access. A prefix ending in `/`, or listed twice, throws when the router is built.
+`Hera.prefixRouter(rows)` is the gateway shape: each row names a `prefix`, the service `binding` it forwards to, and an `access` map from HTTP method to the access level the gateway verifies (extra fields such as `product` ride along). Matching is longest-prefix on a segment boundary with repeated slashes (`//`) rejected as `NotFound`, so `/v1/yaks` matches `/v1/yaks` and `/v1/yaks/config` and never `/v1/yaksx` or `/v1/yaks//config` (a non-canonical `//` path never falls back from a stricter child prefix to a broader parent row). A method the row's `access` does not name (checked with `Object.hasOwn`) is `405` with `Allow` in the map's key order, never a default access. A prefix ending in `/`, or listed twice, throws when the router is built.
 
 The longest-prefix test is exported on its own as `matchPrefixRoute(pathname, rows)`. `match(request)` returns `Matched` (with `route` and `access`), `MethodNotAllowed` (with `allow`) or `NotFound`, with no I/O. `handle(request, forward)` answers the two refusals as problem+json and calls `forward({ request, route, access })` for a match, so verify-once and the binding call stay in the gateway:
 
@@ -263,7 +331,7 @@ A door is one way into a Worker from outside: a public API, a vendor webhook, an
 | Field | Values |
 |---|---|
 | `door` | the door's name, `/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/` |
-| `exposure` | `"public"`, `"webhook"` or `"binding"`; omit it when the Worker's wrangler config already derives it |
+| `exposure` | `"public"`, `"webhook"` or `"binding"`; omit it when the Worker's `cloudflare.config.ts` already derives it |
 | `auth` | one or more `{ kind, gate?, verified_by?, because? }`; `kind` is `bearer`, `session-cookie`, `webhook-hmac`, `oauth-callback`, `delegated` or `none` |
 | `principals` | `anonymous`, `user`, `admin`, `service`, `vendor`, `operator` |
 | `impact_floor` | `"U0"` to `"U3"` |
@@ -309,7 +377,7 @@ export const webhookGithub = Hera.defineEntrypoint({
 });
 ```
 
-`@sibylline-labs/pragma` reads these calls statically, by the callee name `defineEntrypoint`, so the descriptor needs no pragma comment. Each one becomes an `srn:entrypoint:<service>/<door>` node in the graph, where `<service>` is the service whose discover paths own the file, and pragma runs its auth gates over it: a door must state `auth` and `principals`, a `none` door needs a `because` and must admit `anonymous`, a `delegated` door names a `verified_by` service that terminates auth concretely, and a Worker its wrangler config exposes publicly must declare at least one door. Pragma never evaluates code, so every value must be a string literal, an array or a nested object literal; a spread, a variable or a computed value is reported unreadable.
+`@sibylline-labs/pragma` reads these calls statically, by the callee name `defineEntrypoint`, so the descriptor needs no pragma comment. Each one becomes an `srn:entrypoint:<service>/<door>` node in the graph, where `<service>` is the service whose discover paths own the file, and pragma runs its auth gates over it: a door must state `auth` and `principals`, a `none` door needs a `because` and must admit `anonymous`, a `delegated` door names a `verified_by` service that terminates auth concretely, and a Worker its `cloudflare.config.ts` exposes publicly must declare at least one door. Pragma never evaluates code, so every value must be a string literal, an array or a nested object literal; a spread, a variable or a computed value is reported unreadable.
 
 ### Verifying Signed Webhooks (`HeraWebhook.verifyHmac`)
 
@@ -365,6 +433,23 @@ export const verifyStripe = HeraWebhook.stripe({ secret: env.STRIPE_WEBHOOK_SECR
 
 ---
 
+### Hashing and Comparing a Stored Token (`sha256Hex`, `constantTimeEqual`)
+
+`sha256Hex(data)` (`src/core/crypto/`, exported from `@sibylline-labs/hera` and `@sibylline-labs/hera/core`) answers the lowercase hex SHA-256 of a string's UTF-8 bytes, or of a `Uint8Array`. Store the hash of a random token, never the token. It is not for passwords, which need a slow hash.
+
+`constantTimeEqual(a, b)` is `===` for two secrets: its time depends on their lengths, not on where they first differ. Unequal lengths answer `false`. It is case-sensitive, and it does not check that either side is set, so refuse an unset secret first: two empty strings are equal.
+
+```ts
+import { constantTimeEqual, sha256Hex } from "@sibylline-labs/hera/core";
+
+export async function isDeployToken(presented: string, storedHash: string | undefined): Promise<boolean> {
+  if (storedHash === undefined || storedHash === "") return false;
+  return constantTimeEqual(await sha256Hex(presented), storedHash);
+}
+```
+
+A signed webhook needs neither: `HeraWebhook.verifyHmac` compares inside WebCrypto.
+
 ## 2. Typed Worker-to-Worker RPC (`@sibylline-labs/hera/rpc`)
 
 `Hera.rpcMethod` and `Hera.rpcClient` provide schema-validated RPC across Cloudflare Worker service bindings or Durable Object stubs. The callee returns a Structured-Clone-safe `HeraRpcResult<A>` wire envelope:
@@ -374,7 +459,9 @@ export const verifyStripe = HeraWebhook.stripe({ secret: env.STRIPE_WEBHOOK_SECR
 
 ### Server-Side `Hera.rpcMethod`
 
-The spec is `{ name?, service?, input?, layer?, onDefect?, handler }`. `name` is the method name (required in the object form; `Hera.rpcMethod(name, spec)` also works). There is no `output` schema: the handler's return value becomes `value` after being copied into a plain object. The handler receives the decoded `input` and a `HeraRpcHandlerContext` (`method`, `service`, `requestId`, `heraCtx`, `tenant?`).
+The spec is `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler }`. `name` is the method name (required in the object form; `Hera.rpcMethod(name, spec)` also works). There is no `output` schema: the handler's return value becomes `value` after being normalized for Structured Clone — preserving primitives (`undefined`, `null`, `boolean`, `number`, `string`, `bigint`), `Date`, `RegExp`, boxed primitives, `ArrayBuffer` and typed views, `Array`, `Map`, `Set`, and cyclic object/collection references, while copying custom class instances onto plain `Object.prototype` records, masking `Redacted` values as `"[REDACTED]"`, and omitting `Error`, functions, and symbols. The handler receives the decoded `input` and a `HeraRpcHandlerContext` (`method`, `service`, `requestId`, `heraCtx`, `tenant?`). `onDefect` (`meta?.onDefect ?? spec.onDefect`) runs inside the calling fiber before the `rpc.<service>.<method>` span and context layers exit (including when `spec.layer` dies during construction), so a `.sync` log line written from `onDefect` carries the call's `request_id`, `org_id`, `actor_id`, `trace_id` and `span_id` (and exports through `HeraTelemetry` when `telemetry` is set); a throw inside `onDefect` is trapped so the boundary still returns `{ ok: false, status: 503, code: "<service>_unavailable" }`.
+
+A logger in `layer` (`createHeraLogger({ ... }).layer`) becomes the call's logger: the handler's lines and Hera's own go to its sink with its bound fields and redaction rules, and the call's `request_id`, `org_id` and `actor_id` are bound over its own. It also wins over a `logger` in the caller's `tenant` meta. Without one, the call logs through a default logger named after the service. A route's invoke `layer` (`route.handle(request, { layer })`) works the same way for `publicRoute` and `authedRoute`, and an `httpRpcMethod` serving a `router` passes the call's logger on to its routes.
 
 ```ts
 import * as Schema from "effect/Schema";
@@ -397,14 +484,58 @@ export const CheckEntitlementRpc = Hera.rpcMethod({
 });
 ```
 
+#### Declared failures in the result type
+
+When every error a handler can fail with comes from `HeraError.define` or a registry's `define` ([service domain codes](../ERRORS.md#service-domain-codes-heraerrorcodes)), the method's result type lists them. A contract that names its failures then takes the method without a cast:
+
+```ts
+import * as Effect from "effect/Effect";
+import { Hera, HeraError } from "@sibylline-labs/hera";
+
+const Codes = HeraError.codes("accounts", {
+  member_deactivated: { status: 403 },
+  over_seats: { status: 402 },
+});
+class MemberDeactivated extends Codes.define("MemberDeactivated", { code: "member_deactivated" }) {}
+class OverSeats extends Codes.define("OverSeats", { code: "over_seats" }) {}
+
+type Fail<S extends number, C extends string> = {
+  readonly ok: false;
+  readonly status: S;
+  readonly code: C;
+};
+type VerifyResult =
+  | { readonly ok: true; readonly value: { readonly seat: number } }
+  | Fail<403, "member_deactivated">
+  | Fail<402, "over_seats">
+  | Fail<503, "accounts_unavailable">;
+
+const verify = Hera.rpcMethod({
+  name: "verify",
+  service: "accounts",
+  handler: (): Effect.Effect<{ readonly seat: number }, MemberDeactivated | OverSeats> =>
+    Effect.fail(new OverSeats()),
+});
+
+export const answer = (): Promise<VerifyResult> => verify();
+```
+
+- `<service>_unavailable` / 503 is always in the union, because any defect answers it. Write `service` as a literal to get its exact code; a `string` gives `${string}_unavailable`.
+- With an `input` schema, `invalid_rpc_input` / 400 is in the union too.
+- If the handler can also fail with a plain `HeraError` (`HeraError.notFound()`, a registry's `make`) or any other error, or declares no failure, the result stays the wide `HeraRpcResult<A>`.
+- `HeraRpcFailOf<E, InputSchema, Service>` is the failure arm on its own, and `HeraRpcMethod<InputSchema, A, F>` takes one.
+
 ### Caller-Side `Hera.rpcClient`
 
-`Hera.rpcClient(binding | () => binding, { service?, codes?, onTransportError?, retry? })` wraps a service binding or Durable Object stub whose methods are `rpcMethod`s. Each method becomes an `Effect` that:
+`Hera.rpcClient(binding | () => binding, { service?, codes?, onTransportError?, retry?, propagate? })` wraps a service binding or Durable Object stub whose methods are `rpcMethod`s (or entrypoint methods returning plain values or a `Response`). Each method becomes an `Effect` that:
 
+- Passes a raw `Response` (`instanceof Response`, 2xx or non-2xx) through unchanged as the success value (`isHeraRpcResult` refuses `Response`, so a non-2xx `Response` is never misread as an `{ ok: false, status }` failure envelope). For HTTP forwarding across a Worker service binding, prefer `Hera.httpRpcMethod` and `Hera.httpRpcClient` below so no stream crosses JS RPC.
 - Succeeds with the `value` of an `{ ok: true }` envelope.
 - Fails with a `HeraError` rehydrated from an `{ ok: false }` envelope or an RFC 7807 problem details object (`type`, `code`, `status`), reading `code`, `status`, `fields`, `issues` and `retryAfter`/`retry_after`.
 - Keeps a service domain code (and its declared status) only when its registry is in `codes` (`HeraError.codes`, see [ERRORS.md](../ERRORS.md)); any other non-catalog code becomes `${service}_unavailable`.
 - Fails with `503 ${service}_unavailable` (e.g. `accounts_unavailable`; `service_unavailable` when no `service` is named) when the call itself rejects or times out. `fields.retryable` classifies the rejection (`retry.isRetryable`, default `isRetryableTransportError`; a timeout is always retryable, a thrown `HeraError` never), and the same facts, plus the 1-based `attempt` and `timedOut`, go to `onTransportError` once per failed attempt.
+
+`rpcClient` reserves two member names, `call` (the by-name form, `client.call("method", ...args)`) and `then`. A binding that declares a method under either name is a compile error, because the client would shadow it; rename the method (`callTool`, not `call`).
 
 `rpcClient` retries only when asked, and forwards the calling fiber's correlation and trace context only when asked:
 
@@ -425,7 +556,7 @@ import {
   type OrgId,
 } from "@sibylline-labs/hera";
 
-// The shape wrangler's generated types give the accounts service binding.
+// The shape `cf workers types` generates for the accounts service binding.
 declare const env: {
   readonly ACCOUNTS: {
     checkEntitlement(
@@ -501,12 +632,12 @@ export const forward = Hera.fn("Gateway.forward")(function* (request: Request) {
 
 ## 3. Queue Consumers (`Hera.queueConsumer`)
 
-`Hera.queueConsumer` turns a `Hera.fn` handler into a Worker `queue` handler. It decodes every message body with an optional Effect Schema, provides `HeraCtx` (a fresh `requestId` per batch, `service` = `service ?? name`) and a span named `name`, then settles the whole batch exactly once from the handler's exit. The returned function never rejects.
+`Hera.queueConsumer` turns a `Hera.fn` handler into a Worker `queue` handler. It decodes every message body with an optional Effect Schema, provides `HeraCtx` (a fresh `requestId` per batch, `service` = `service ?? name`) and a span named `name`, then settles the whole batch exactly once from the handler's exit. The returned function never rejects; the [settle modes below](#settling-messages-one-by-one-settle-message-settle-group) name their one exception.
 
 ```ts
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Hera, HeraError, type HeraQueueBatch } from "@sibylline-labs/hera";
+import { Hera, HeraError } from "@sibylline-labs/hera";
 
 const Envelope = Schema.Struct({ event_id: Schema.String, org_id: Schema.String });
 
@@ -519,7 +650,7 @@ const archive = Hera.queueConsumer({
   service: "events",
   schema: Envelope,
   retryDelaySeconds: 60,
-  handler: Hera.fn("Events.archive")(function* (batch: HeraQueueBatch<typeof Envelope.Type>, env: Env) {
+  handler: Hera.fn("Events.archive")(function* (batch, env: Env) {
     // batch.messages: decoded bodies. batch.invalid: the ones that failed decode, with their
     // raw body and { path, code } issues. Park them here; they settle with the batch.
     const lines = batch.messages.map((m) => JSON.stringify(m.body)).join("\n");
@@ -539,16 +670,70 @@ export default {
 | Handler exit | Batch call | Log line |
 |---|---|---|
 | Success | `ackAll()` | none |
-| `HeraError` (or `HeraError.define` instance) with `fields.retryable === true` | `retryAll({ delaySeconds })`: the error's `retryAfter`, else `retryDelaySeconds` (default `30`), clamped to `0`–`43200` | `hera.queue.batch_retry` (warn) with `code`, `delaySeconds` |
+| `HeraError` (or `HeraError.define` instance) with `fields.retryable === true` | `retryAll({ delaySeconds })`: the error's `retryAfter`, else `retryDelaySeconds` (default `30`), rounded up to whole seconds and clamped to `0`–`86400`, [Cloudflare's 24 hours](https://developers.cloudflare.com/queues/platform/limits/). A `NaN` or infinite value is passed over | `hera.queue.batch_retry` (warn) with `code`, `delaySeconds` |
 | Any other typed failure | `retryAll()`, so the queue's `max_retries` moves it to the dead-letter queue instead of dropping it | `hera.queue.batch_failed` (error) with `code` |
 | Defect (`Effect.die`, a throw while building the Effect) or interrupt | `retryAll()` | `hera.queue.batch_defect` (error) with the defect's class name only, never its message |
 
 - **A poisoned message never stalls the batch.** A body that fails decode is not a failure: Hera logs `hera.queue.message_invalid` (error) with `queue`, `messageId`, `attempts` and `issues` (paths and codes, never values) and passes it to the handler in `batch.invalid`. It is acked or retried with the rest of the batch, so a handler that must keep it parks it before returning.
 - **Settlement comes first.** The batch is settled before any outcome line is written, and a throwing log sink cannot skip it. If `ackAll`/`retryAll` itself throws, Hera logs `hera.queue.settle_failed` and resolves; workerd then redelivers.
-- **Annotate `batch` in a `Hera.fn` generator.** `Hera.fn` (like `Effect.fn`) infers its parameters from the generator, not from `handler`'s type, so an unannotated `batch` is `any`. A plain arrow handler `(batch, env) => …` is typed from the spec without annotation.
+- **Contextual parameter types.** Both `Hera.fn` generators (`Hera.fn("...")(function* (batch, env: Env) { ... })`) and plain arrow handlers (`(batch, env) => ...`) receive `batch`'s decoded `HeraQueueBatch` type from `schema` without manual annotation on `batch` (omitting `: Env` types `env` as `unknown`, or takes `Env` from `Hera.queueConsumer<Env>({ ... })`).
 - **Without `schema`,** bodies pass through as `unknown` and `batch.invalid` is always empty.
 - **One consumer per queue shape.** A Worker bound to several queues dispatches on `batch.queue` and calls the matching consumer.
 - **Producer links.** A body sent by `HeraOutbox.queueSink({ trace: true })` arrives as `{ __heraTrace: { v: 1, traceparent?, requestId? }, payload }`. The consumer unwraps it before decode (the schema sees `payload`), sets `traceparent` and `requestId` on the message, and opens its batch span (`kind: "consumer"`) with one `SpanLink` per message whose `traceparent` is valid, so the batch links back to every producer trace. When every traced message carries the same `requestId`, the batch's `HeraCtx` uses it instead of minting one. A body without a well-formed envelope passes through unchanged.
+
+### Settling Messages One by One (`settle: "message"`, `settle: "group"`)
+
+By default one handler exit settles the whole batch, so one bad put retries everything beside it. `settle` narrows that:
+
+| `settle` | The handler receives | Its exit settles |
+|---|---|---|
+| omitted, or `"batch"` | the batch, with `batch.invalid` | the whole batch |
+| `"message"` | one decoded message | that message |
+| `"group"`, with `groupBy: (message) => string` | `{ queue, key, messages }`: the decoded messages that share a key | that group's messages |
+
+```ts
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Hera, HeraError } from "@sibylline-labs/hera";
+
+const Entry = Schema.Struct({ org_id: Schema.String, day: Schema.String, line: Schema.String });
+
+interface Env {
+  readonly LEDGER: { put(key: string, body: string): Promise<unknown> };
+}
+
+const ledger = Hera.queueConsumer({
+  name: "Ledger.export",
+  schema: Entry,
+  settle: "group",
+  groupBy: (message) => `${message.body.org_id}/${message.body.day}`,
+  // 30 s, 60 s, 120 s, … by the message's own attempts.
+  retryDelaySeconds: (attempts) => 30 * 2 ** (attempts - 1),
+  // This queue carries a copy, so an undecodable message is dropped instead of dead-lettered.
+  onInvalid: () => Effect.void,
+  handler: Hera.fn("Ledger.export")(function* (group, env: Env) {
+    const body = group.messages.map((m) => m.body.line).join("\n");
+    yield* Effect.tryPromise({
+      try: () => env.LEDGER.put(`ledger/${group.key}/${crypto.randomUUID()}.jsonl`, body),
+      catch: (cause) =>
+        HeraError.serviceUnavailable("Ledger unavailable", { fields: { retryable: true }, cause }),
+    });
+  }),
+});
+
+export default {
+  queue: (batch: MessageBatch<unknown>, env: Env) => ledger(batch, env),
+};
+```
+
+An exit means what it means for a batch: success is `ack()`, a `fields.retryable` error is a delayed `retry()`, anything else is `retry()` now. The log lines are `hera.queue.message_retry` (warn), `hera.queue.message_failed` and `hera.queue.message_defect` (error), one per failed message or group, with `messageIds` and the highest `attempts`. An undecodable message with no `onInvalid` has its `hera.queue.message_invalid` line only, and messages the run never reached share one line.
+
+- **One message never decides another.** Messages or groups run one at a time, in arrival order, each in its own fiber, and each is settled before the next starts. A defect or an interruption in a handler, in `groupBy` or in the delay function stays with its own message or group. An invocation that dies half way has already acked what landed.
+- **Nothing is acked by silence.** Cloudflare acks every message a resolved `queue` handler left unsettled. Hera settles each one itself, and retries any the run never reached. If a `retry()` call throws, the whole batch is retried, so delivery stays at least once: keep handlers idempotent. If `retryAll()` throws as well, the returned promise rejects, which redelivers too.
+- **Undecodable messages** log `hera.queue.message_invalid` and go to the optional `onInvalid(message, env)`, whose exit settles them. Without `onInvalid` they are retried, and `max_retries` moves them to the dead-letter queue.
+- **`retryDelaySeconds`** also takes a function of the message's 1-based `attempts`. An error's `retryAfter` still wins. A function that throws or answers no finite number falls back to 30.
+- **`HeraCtx.requestId`** is the producers' request id when the messages of the unit share one, else the batch's.
+- **The group key is never logged**, because it comes from message bodies.
 
 ### Declared Event Flows (`Hera.defineEventProducer`, `Hera.defineEventConsumer`, `Hera.queueProducer`)
 

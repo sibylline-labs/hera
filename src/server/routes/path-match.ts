@@ -1,8 +1,18 @@
 /**
- * Splits a route pattern or URL pathname into its non-empty `/` segments.
+ * Splits a `/`-rooted route pattern or URL pathname into its segments without collapsing repeated
+ * slashes (`//`). A single trailing `/` on a non-root path is ignored (`"/v1/yaks/"` →
+ * `["v1", "yaks"]`), and `"/"` has zero segments (`[]`). Returns `undefined` when `path` does not
+ * start with `"/"` or contains `"//"`.
  */
-function segmentsOf(path: string): ReadonlyArray<string> {
-  return path.split("/").filter(Boolean)
+export function routeSegments(path: string): ReadonlyArray<string> | undefined {
+  if (!path.startsWith("/") || path.includes("//")) {
+    return undefined
+  }
+  if (path === "/") {
+    return []
+  }
+  const trimmed = path.endsWith("/") ? path.slice(1, -1) : path.slice(1)
+  return trimmed.split("/")
 }
 
 /**
@@ -20,14 +30,19 @@ export function pathParamName(segment: string): string | undefined {
 }
 
 /**
- * Whether `pathname` matches a route pattern like `"/v1/orgs/:orgId/keys/{keyId}"`: the same
- * segment count, every literal segment equal, every `:param` / `{param}` segment non-empty. A
- * trailing `/` on either side is ignored. `extractPathParams` reads the values once this holds.
+ * Whether `pathname` matches a route pattern like `"/v1/orgs/:orgId/keys/{keyId}"`: both are
+ * `/`-rooted with no repeated slashes (`//`), have the same segment count, every literal segment is
+ * equal, and every `:param` / `{param}` segment is non-empty. A single trailing `/` on either side
+ * is ignored. `extractPathParams` reads the values once this holds.
  */
 export function matchRoutePath(pattern: string, pathname: string): boolean {
-  const patternParts = segmentsOf(pattern)
-  const pathParts = segmentsOf(pathname)
-  if (patternParts.length !== pathParts.length) {
+  const patternParts = routeSegments(pattern)
+  const pathParts = routeSegments(pathname)
+  if (
+    patternParts === undefined ||
+    pathParts === undefined ||
+    patternParts.length !== pathParts.length
+  ) {
     return false
   }
   for (let i = 0; i < patternParts.length; i++) {
@@ -41,19 +56,35 @@ export function matchRoutePath(pattern: string, pathname: string): boolean {
 
 /**
  * Joins a router prefix (`"/v1"`) and a route path (`"/yaks/:id"`) into one pattern, with exactly
- * one `/` between segments.
+ * one `/` between segments, without repairing malformed inputs containing `//`. An empty route
+ * path `""` has zero segments, so it joins to the prefix itself (and to `"/"` with no prefix). A
+ * malformed input yields a string that `routeSegments` refuses, which `Hera.router` reports at
+ * build.
  */
 export function joinRoutePath(prefix: string | undefined, path: string): string {
   if (prefix === undefined) {
-    return path
+    return path === "" ? "/" : path
   }
-  return `/${[...segmentsOf(prefix), ...segmentsOf(path)].join("/")}`
+  const prefixParts = routeSegments(prefix)
+  const pathParts = path === "" ? [] : routeSegments(path)
+  if (prefixParts === undefined || pathParts === undefined) {
+    return `${prefix}//${path}`
+  }
+  return `/${[...prefixParts, ...pathParts].join("/")}`
 }
 
 /**
- * Whether `pathname` is `prefix` or extends it at a `/` boundary, so `/v1/yaks` matches
- * `/v1/yaks` and `/v1/yaks/x` and never `/v1/yaksx`.
+ * Whether `pathname` is `prefix` or extends it at a `/` boundary with no repeated slashes (`//`),
+ * so `/v1/yaks` matches `/v1/yaks` and `/v1/yaks/x` and never `/v1/yaksx` or `/v1/yaks//x`.
  */
 export function isUnderPrefix(prefix: string, pathname: string): boolean {
+  if (
+    !prefix.startsWith("/") ||
+    prefix.includes("//") ||
+    !pathname.startsWith("/") ||
+    pathname.includes("//")
+  ) {
+    return false
+  }
   return pathname === prefix || pathname.startsWith(`${prefix}/`)
 }

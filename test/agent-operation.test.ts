@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest"
 import { HeraAgentEgress } from "../src/server/agent/egress/egress.js"
 import { HERA_AGENT_METER_TABLE, HeraAgentMeter, type MeterSql } from "../src/server/agent/egress/meter.js"
 import { makeOperationResolver } from "../src/server/agent/host/operation-resolver.js"
-import { HeraAgentModels } from "../src/server/agent/models/model-id.js"
 import { agentTool } from "../src/server/agent/tool/agent-tool.js"
 import { toRegistration } from "../src/server/agent/tool/registration.js"
 import { HeraAgentTest } from "../src/testing/agent/index.js"
@@ -63,7 +62,7 @@ describe("operation resolver and tool context", () => {
     const models = HeraAgentEgress.make({
       config: { accountId: "acct", gateway: "gw", apiKey: "k" },
       metadata: { tenant: "org_t", agent: "probe", service: "test" },
-      model: HeraAgentModels.default,
+      model: { id: "gemma-4-26b-a4b-it" },
       meter: HeraAgentMeter.memory(),
       upstream: HeraAgentTest.script([HeraAgentTest.toolCall("lookup", { key: "a" }), HeraAgentTest.text("done")]),
     })

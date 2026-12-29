@@ -32,7 +32,7 @@ let mf: Miniflare | undefined
 
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true })
-  // The same esbuild settings as the per-org agent suite (wrangler's workerd bundle shape).
+  // The same esbuild settings as the per-org agent suite (the workerd bundle shape `cf` builds).
   await build({
     entryPoints: [join(import.meta.dirname, "fixture", "agent-run-worker.ts")],
     outfile: join(outDir, "agent-run-worker.js"),

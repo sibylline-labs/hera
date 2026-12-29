@@ -19,6 +19,8 @@ import {
   Ulid,
   YakId,
 } from "./brand/ids.js";
+import { closedRecord } from "./closed-record.js";
+import { closedStruct } from "./closed-struct.js";
 import {
   decode,
   decodeResult,
@@ -46,6 +48,8 @@ import {
   parseSrn,
 } from "./eris/index.js";
 
+export * from "./closed-record.js";
+export * from "./closed-struct.js";
 export * from "./decode/error.js";
 export * from "./decode/ast-describer.js";
 export * from "./decode/issue-formatter.js";
@@ -60,6 +64,8 @@ export * from "./eris/index.js";
  */
 export const HeraSchema = {
   brandedId,
+  closedRecord,
+  closedStruct,
   formatIssues,
   decode,
   decodeUnknownEffect,

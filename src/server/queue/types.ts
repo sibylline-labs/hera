@@ -57,6 +57,13 @@ export interface HeraQueueBatch<A> {
 
 export type HeraQueueError = HeraError | AnyHeraDefinedError
 
+export type HeraQueueDecoded<S extends Schema.Top | undefined> =
+  [S] extends [never]
+    ? unknown
+    : S extends Schema.Top
+      ? S["Type"]
+      : unknown
+
 export interface HeraQueueConsumerSpec<
   S extends Schema.Top | undefined,
   Env,
@@ -72,6 +79,11 @@ export interface HeraQueueConsumerSpec<
    * `consumes` edges. Carried on the returned handler as `.flow`; it does not filter messages.
    */
   readonly flow?: HeraEventConsumerFlow | undefined
+  /**
+   * What one handler run settles. `"batch"`, the default, is the whole batch; `"message"` and
+   * `"group"` settle each message or group by itself (`HeraQueueMessageSpec`, `HeraQueueGroupSpec`).
+   */
+  readonly settle?: "batch" | undefined
   /** Delay for a retryable failure that carries no `retryAfter`; defaults to 30. */
   readonly retryDelaySeconds?: number | undefined
   /** Defaults to `createHeraLogger({ service })`. */
@@ -79,7 +91,7 @@ export interface HeraQueueConsumerSpec<
   /** Traces and exports each batch as one invocation; `waitUntil` comes from the handler's `ctx`. */
   readonly telemetry?: HeraTelemetry | ((env: Env) => HeraTelemetry | undefined) | undefined
   readonly handler: (
-    batch: HeraQueueBatch<S extends Schema.Top ? S["Type"] : unknown>,
+    batch: HeraQueueBatch<NoInfer<HeraQueueDecoded<S>>>,
     env: Env
   ) => Effect.Effect<void, E, HeraCtx>
 }

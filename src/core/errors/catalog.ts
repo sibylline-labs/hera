@@ -18,12 +18,13 @@ export type HeraErrorStatus =
   | 500
   | 502
   | 503
+  | 504
 
 /**
  * Runtime list of valid `HeraErrorStatus` values.
  */
 export const HERA_ERROR_STATUSES: ReadonlyArray<HeraErrorStatus> = [
-  400, 401, 402, 403, 404, 405, 409, 412, 413, 422, 429, 500, 502, 503,
+  400, 401, 402, 403, 404, 405, 409, 412, 413, 422, 429, 500, 502, 503, 504,
 ] as const
 
 export function isHeraErrorStatus(u: unknown): u is HeraErrorStatus {
@@ -200,6 +201,9 @@ export const HERA_ERROR_CATALOG = {
     status: 503,
     publicMessage: "Agent model egress is not configured",
   },
+
+  // 504 Gateway Timeout
+  gateway_timeout: { status: 504, publicMessage: "Upstream timed out" },
 } as const satisfies Record<
   string,
   { readonly status: HeraErrorStatus; readonly publicMessage: string }
@@ -236,6 +240,7 @@ const DEFAULT_STATUS_MESSAGES: Readonly<Record<HeraErrorStatus, string>> = {
   500: "Internal server error",
   502: "Bad gateway",
   503: "Service unavailable",
+  504: "Upstream timed out",
 }
 
 export function resolveCatalogPublicMessage(

@@ -81,6 +81,20 @@ describe("TenantDurableObject composite alarm self-healing", () => {
     }
   )
 
+  // admits: a hook that runs longer than the backoff is retried at once; the backoff is measured from the pass start
+  it("backs a failing hook off from the live clock, not the pass start", async () => {
+    const harness = makeTestDurableObjectState({ initialTimeMs: T0 })
+    const tenantDo = new AlarmDO(harness.state, {})
+    tenantDo.hook = async () => {
+      harness.advanceClock(60_000)
+      throw new Error("boom")
+    }
+    await run(tenantDo.scheduleDomainAlarm(T0))
+    await tenantDo.alarm()
+    expect(tenantDo.getDomainAlarmAt()).toBe(T0 + 60_000 + BACKOFF_MS)
+    expect(tenantDo.fires).toEqual([T0])
+  })
+
   // admits: the hook return overwrites an earlier mid-pass arm; an interleaving across an await
   it("never moves a scheduleDomainAlarm made during the hook later than it was armed", async () => {
     const harness = makeTestDurableObjectState({ initialTimeMs: T0 })

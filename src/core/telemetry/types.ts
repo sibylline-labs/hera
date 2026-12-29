@@ -42,7 +42,7 @@ export interface HeraTelemetryConfig {
   /** Clock and sampling source; injected by tests. */
   readonly now?: (() => number) | undefined
   readonly random?: (() => number) | undefined
-  /** Called once per POST with its closed outcome; never with a body or error text. */
+  /** Called once per exported signal with its closed outcome; never with a body or error text. */
   readonly onExport?: ((report: HeraTelemetryExportReport) => void) | undefined
 }
 
@@ -67,7 +67,10 @@ export interface HeraTelemetryEnd {
 export interface HeraTelemetryInvocation {
   /** Whether the root was head-sampled (or the trusted parent was). */
   readonly sampled: boolean
-  /** Runs `effect` under this invocation's tracer, loggers and log capture. */
+  /**
+   * Runs `effect` under this invocation's tracer and log capture. The caller's own Effect loggers
+   * still hear each line; Effect's two defaults do not, and none of them writes to Effect's `Console`.
+   */
   readonly provide: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /** Decides promotion and hands the export to `waitUntil`. A second call does nothing. */
   readonly end: (outcome?: HeraTelemetryEnd) => void
@@ -86,7 +89,8 @@ export interface HeraTelemetryHook {
   readonly waitUntil: (promise: Promise<unknown>) => void
 }
 
-export type HeraTelemetryExportOutcome = "sent" | "rejected" | "unreachable"
+/** `"unserializable"`: the payload threw while it was encoded, so nothing was posted. */
+export type HeraTelemetryExportOutcome = "sent" | "rejected" | "unreachable" | "unserializable"
 
 export interface HeraTelemetryExportReport {
   readonly signal: "traces" | "logs"

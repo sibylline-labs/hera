@@ -76,7 +76,7 @@ describe("HeraFlags.ofrep on workerd", () => {
       const got = await read(ORG_A)
       expect(got.value).toBe(false)
       expect(got.warns).toHaveLength(1)
-      expect(got.warns[0]).toMatchObject({ msg: "hera.flags.fallback", flag: "hera_ofrep_probe", reason: "unreachable" })
+      expect(got.warns[0]).toMatchObject({ msg: "hera.flags.fallback", event: "hera.flags.fallback", flag: "hera_ofrep_probe", reason: "unreachable" })
       expect(JSON.stringify(got)).not.toContain(TOKEN)
     } finally {
       down = false

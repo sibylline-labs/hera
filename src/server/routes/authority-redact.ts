@@ -1,3 +1,4 @@
+import { setOwn } from "../../core/errors/field-rules.js"
 import { GITLEAKS_SHAPES } from "../../core/logger/gitleaks.js"
 import { scrubLogString } from "../../core/logger/redaction.js"
 
@@ -33,7 +34,7 @@ function cleanValue(value: unknown, secret: string, seen: WeakSet<object>, depth
   for (const [key, inner] of Object.entries(value)) {
     if (isUnsafeAuthorityText(key, secret)) continue
     const cleaned = cleanValue(inner, secret, seen, depth + 1)
-    if (cleaned !== undefined) out[key] = cleaned
+    if (cleaned !== undefined) setOwn(out, key, cleaned)
   }
   return out
 }

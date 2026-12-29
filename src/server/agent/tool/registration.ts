@@ -4,14 +4,21 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Schema from "effect/Schema"
+import { assertExportablePatterns } from "../../../core/schema/json-schema/pattern-guard.js"
+import { wireSchema } from "../../../core/schema/json-schema/wire-ast.js"
 import { AgentToolInputInvalidError } from "../errors.js"
 import type { HeraAgentOperationResolver } from "../host/operation-resolver.js"
 import { recordToolContent } from "../telemetry/content-recorder.js"
 import type { HeraAgentTool, HeraAgentToolOutput } from "./agent-tool.js"
 
-/** The tool's JSON Schema as Pi's `parameters` (a draft 2020-12 document; `$defs` kept). */
+/**
+ * The tool's JSON Schema as Pi's `parameters` (a draft 2020-12 document; `$defs` kept).
+ * Wire-side `Undefined` branches are normalized first so `Schema.optional` documents as absent-or-`T`
+ * rather than nullable, matching `prepareArguments`, and unexportable `isPattern` flags fail closed.
+ */
 export function toolParameters(tool: HeraAgentTool): ToolRegistration["parameters"] {
-  const document = Schema.toJsonSchemaDocument(tool.input)
+  assertExportablePatterns(tool.input, tool.name, "Hera.agentTool")
+  const document = Schema.toJsonSchemaDocument(wireSchema(tool.input))
   const defs = document.definitions
   return (Object.keys(defs).length === 0 ? document.schema : { ...document.schema, $defs: defs }) as ToolRegistration["parameters"]
 }
@@ -31,10 +38,10 @@ const asResult = (output: HeraAgentToolOutput): ToolExecutionResult =>
 /** A typed failure reaches the model as an error result naming its tag and code, never its text. */
 function failureResult(cause: Cause.Cause<unknown>): ToolExecutionResult {
   const error = Cause.squash(cause)
-  const record = typeof error === "object" && error !== null ? (error as Record<string, unknown>) : {}
-  const tag = typeof record._tag === "string" ? record._tag : error instanceof Error ? error.name : "Error"
-  const code = typeof record.code === "string" ? ` (${record.code})` : ""
-  return { output: [{ type: "text", text: `tool failed: ${tag}${code}` }], isError: true }
+  const { _tag, code } = (typeof error === "object" && error !== null ? error : {}) as Record<string, unknown>
+  const tag = typeof _tag === "string" ? _tag : error instanceof Error ? error.name : "Error"
+  const suffix = typeof code === "string" ? ` (${code})` : ""
+  return { output: [{ type: "text", text: `tool failed: ${tag}${suffix}` }], isError: true }
 }
 
 /**

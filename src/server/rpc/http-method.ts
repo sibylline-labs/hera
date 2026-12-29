@@ -11,8 +11,11 @@
  *    raw `Response` or a bare `HttpRpcReply` (a callee answering with no `{ ok }` envelope).
  */
 import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
 import { HeraError, type AnyHeraDefinedError } from "../../core/errors/index.js"
 import type { HeraCtx } from "../../core/context/index.js"
+import { HeraLoggerService } from "../../core/logger/index.js"
 import type { HeraRouter } from "../routes/router.js"
 import { rpcClient } from "./client.js"
 import {
@@ -73,11 +76,15 @@ function answer<E, R>(
 ): Effect.Effect<Response, E, R> {
   if (spec.handler !== undefined) return spec.handler(request, ctx)
   const router = spec.router
-  return Effect.promise(() =>
-    router(request, {
-      heraCtx: ctx.heraCtx,
-      ...(ctx.tenant !== undefined ? { tenant: ctx.tenant } : {}),
-    })
+  return Effect.flatMap(Effect.serviceOption(HeraLoggerService), (logger) =>
+    Effect.promise(() =>
+      router(request, {
+        heraCtx: ctx.heraCtx,
+        ...(ctx.tenant !== undefined ? { tenant: ctx.tenant } : {}),
+        // The call's logger (a `spec.layer` logger with the call's ids bound) carries into the routes.
+        ...(Option.isSome(logger) ? { layer: Layer.succeed(HeraLoggerService, logger.value) } : {}),
+      })
+    )
   )
 }
 

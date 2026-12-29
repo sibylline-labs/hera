@@ -1,13 +1,12 @@
 import { AgentModelRefusedError } from "../errors.js"
 
-/**
- * The first catalog ids. The union stays closed at these three, because a consumer may key a total
- * table by it (`Record<HeraAgentModelId, Price>`); a new catalog row joins `HeraKnownAgentModelId`.
- */
-export type HeraAgentModelId = "gemma-4-26b-a4b-it" | "gemini-4-argon" | "gemini-4-hydrogen"
-
 /** Every id with a catalog row: pinned limits, prices and thinking levels. */
-export type HeraKnownAgentModelId = HeraAgentModelId | "gemini-helium" | "gemini-4-neon"
+export type HeraKnownAgentModelId =
+  | "gemma-4-26b-a4b-it"
+  | "gemini-4-hydrogen"
+  | "gemini-helium"
+  | "gemini-4-neon"
+  | "gemini-4-carbon"
 
 /** Any Gemini or Gemma id. Narrow an untrusted string with `HeraAgentModels.isAllowed`. */
 export type HeraGeminiModelId = `gemini-${string}` | `gemma-${string}`
@@ -16,7 +15,7 @@ export const HERA_AGENT_THINKING_LEVELS = ["off", "minimal", "low", "medium", "h
 /** The same union as pi-ai's `ModelThinkingLevel`, spelled here so this module needs no Pi package. */
 export type HeraAgentThinkingLevel = (typeof HERA_AGENT_THINKING_LEVELS)[number]
 
-/** A model choice: an id and, when the model thinks, the level it thinks at. */
+/** A resolved model: an id and, when the model thinks, the level it thinks at. Agents ask for a `HeraTierModel`. */
 export interface HeraAgentModel {
   readonly id: HeraGeminiModelId
   readonly thinkingLevel?: HeraAgentThinkingLevel | undefined
@@ -30,8 +29,8 @@ export interface HeraAgentRunModel extends HeraAgentModel {
 /** One path segment of a Gemini API model name: lowercase, no `/`, at most 64 characters after the family. */
 const MODEL_ID = /^(?:gemini|gemma)-[a-z0-9][a-z0-9._-]{0,63}$/
 
-/** `gemini-2.5-flash` is never selectable, and neither is a dated or suffixed variant of it. */
-const BANNED = /^gemini-2\.5-flash(?:$|[._-])/
+/** Never selectable, and neither is a dated or suffixed variant. Google serves `gemini-4-argon` as Carbon, at Carbon's rates. */
+const BANNED = /^gemini-(?:2\.5-flash|4-argon)(?:$|[._-])/
 
 const LOW_TO_HIGH: ReadonlyArray<HeraAgentThinkingLevel> = ["low", "medium", "high"]
 const MINIMAL_TO_HIGH: ReadonlyArray<HeraAgentThinkingLevel> = ["minimal", ...LOW_TO_HIGH]
@@ -39,10 +38,10 @@ const MINIMAL_TO_HIGH: ReadonlyArray<HeraAgentThinkingLevel> = ["minimal", ...LO
 /** The levels each catalog model accepts. */
 const LEVELS: Readonly<Record<HeraKnownAgentModelId, ReadonlyArray<HeraAgentThinkingLevel>>> = {
   "gemma-4-26b-a4b-it": ["minimal", "high"],
-  "gemini-4-argon": LOW_TO_HIGH,
   "gemini-4-hydrogen": LOW_TO_HIGH,
   "gemini-helium": MINIMAL_TO_HIGH,
   "gemini-4-neon": LOW_TO_HIGH,
+  "gemini-4-carbon": LOW_TO_HIGH,
 }
 
 export const isKnownModelId = (id: string): id is HeraKnownAgentModelId => Object.hasOwn(LEVELS, id)
@@ -70,10 +69,8 @@ export function assertAllowedModel(model: HeraAgentModel): void {
   }
 }
 
-/** The code defaults: Gemma with thinking off, and Argon at `low` as the fallback. */
 export const HeraAgentModels = {
-  default: { id: "gemma-4-26b-a4b-it" } as HeraAgentModel,
-  fallback: { id: "gemini-4-argon", thinkingLevel: "low" } as HeraAgentModel,
+  /** The catalogued ids. */
   ids: Object.keys(LEVELS) as ReadonlyArray<HeraKnownAgentModelId>,
   /** Whether an agent may run `id`, catalogued or not; narrows an untrusted string. */
   isAllowed: isAllowedModelId,

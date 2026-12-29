@@ -138,7 +138,8 @@ export function writeLogEntry(
 }
 
 /**
- * The write behind a `.sync` call. Inside a running fiber (a hera callback such as `rpcClient`'s `onTransportError`) the
+ * The write behind a `.sync` call. Inside a running fiber (a hera callback such as `rpcClient`'s
+ * `onTransportError`, `publicRoute` / `authedRoute`'s `onDefect`, or `rpcMethod`'s `onDefect`) the
  * line reads that fiber's ambient as {@link writeLogEntry} does; outside one it is the wall clock.
  * Effect sets the current fiber only while its run loop executes, so a resumed async continuation
  * never sees a stale one.

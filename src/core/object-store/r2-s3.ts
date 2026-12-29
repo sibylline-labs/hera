@@ -22,7 +22,8 @@ import {
   unquoteEtag,
 } from "./metadata.js"
 import { parseListObjectsV2, parseS3ErrorCode } from "./s3-xml.js"
-import { type HeraS3Credentials, sha256Hex, signSigV4 } from "./sigv4.js"
+import { sha256Hex } from "../crypto/token-hash.js"
+import { type HeraS3Credentials, signSigV4 } from "./sigv4.js"
 import type {
   HeraObjectHeadResult,
   HeraObjectListItem,
@@ -134,16 +135,7 @@ export function r2S3(config: HeraR2S3Config): HeraObjectStoreClient {
       }
       return yield* Effect.fail(toStoreError(op, key, err))
     }
-    const res = result.success
-    if (res.status === 304) {
-      return answered(304)
-    }
-    if (res.status >= 300) {
-      return yield* Effect.fail(
-        upstreamError(op, { status: res.status, upstream: "HttpStatusError" })
-      )
-    }
-    return responded(res)
+    return responded(result.success)
   })
 
   const refuse = (error: HeraError | null) =>

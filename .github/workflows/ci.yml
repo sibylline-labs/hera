@@ -77,8 +77,9 @@ jobs:
           git archive HEAD | tar -x -C "${tree}"
           gitleaks dir "${tree}" --config .gitleaks.toml --redact --no-banner
 
-  # Packs the npm tarball, checks `npm publish --dry-run` on an unpacked synthetic version,
-  # and installs the tarball into an isolated consumer directory to verify subpath exports.
+  # Builds and packs the npm tarball, checks `npm publish --dry-run` on an unpacked synthetic version, then
+  # installs Hera as consumers do: the tarball under plain Node, bun and tsc, and this commit
+  # pinned by git SHA.
   npm-pack:
     runs-on: ${{ github.event.repository.private && 'sib-8vcpu' || 'ubuntu-latest' }}
     timeout-minutes: 15
@@ -93,11 +94,13 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - run: bun run build:package
       - name: Pack and dry-run publish
         id: pack
         run: |
           set -euo pipefail
-          tarball=$(npm pack --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")
+          tarball=$(npm pack ./dist/npm --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")
           echo "tarball=${RUNNER_TEMP}/${tarball}" >>"$GITHUB_OUTPUT"
           dry="${RUNNER_TEMP}/dry-run"
           mkdir -p "${dry}"
@@ -105,28 +108,7 @@ jobs:
           cd "${dry}/package"
           npm version 0.0.0-ci-dry-run --no-git-tag-version --ignore-scripts --allow-same-version
           npm publish --dry-run --ignore-scripts --tag ci-dry-run
-      - name: Install tarball in an isolated consumer and resolve subpaths
+      - name: Install the tarball and the git SHA as consumers do
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: |
-          set -euo pipefail
-          app="${RUNNER_TEMP}/consumer"
-          mkdir -p "${app}"
-          cd "${app}"
-          printf '{"name":"consumer","private":true,"type":"module","dependencies":{"@sibylline-labs/hera":"file:%s","effect":"4.0.6"}}\n' "${TARBALL}" > package.json
-          bun install
-          cat > check.ts <<'TS'
-          import { HeraError } from "@sibylline-labs/hera/core";
-          import { HeraSchema } from "@sibylline-labs/hera/schema";
-          import { defineVerb } from "@sibylline-labs/hera/cli/manifest";
-          import { HeraTui } from "@sibylline-labs/hera/tui";
-          import { HeraTest } from "@sibylline-labs/hera/testing";
-          if (typeof HeraError.notFound !== "function" || typeof HeraSchema.decode !== "function") {
-            throw new Error("core or schema subpath did not resolve");
-          }
-          if (typeof defineVerb !== "function" || typeof HeraTui.run !== "function" || typeof HeraTest.runTest !== "function") {
-            throw new Error("cli/manifest, tui or testing subpath did not resolve");
-          }
-          console.log("resolved @sibylline-labs/hera subpaths from tarball");
-          TS
-          bun check.ts
+        run: scripts/check-consumers.sh "${TARBALL}" "${RUNNER_TEMP}/consumers"

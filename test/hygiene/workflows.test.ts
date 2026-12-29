@@ -16,6 +16,7 @@ interface Step {
   readonly uses?: string;
   readonly if?: string;
   readonly run?: string;
+  readonly "working-directory"?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly with?: Readonly<Record<string, string | boolean | number>>;
 }
@@ -64,7 +65,7 @@ describe("GitHub Actions workflow security posture", () => {
   // a missing or renamed workflow or release job would silently skip downstream assertions.
   it("finds ci.yml and release.yml with the expected release job graph", () => {
     expect(workflowFiles).toEqual(expect.arrayContaining(["ci.yml", "release.yml"]));
-    expect(Object.keys(readWorkflow("release.yml").jobs)).toEqual(["plan", "verify", "publish", "npm"]);
+    expect(Object.keys(readWorkflow("release.yml").jobs)).toEqual(["plan", "verify", "pack", "publish", "npm"]);
   });
 
   // admits: boundary-io: a floating action tag or branch lets upstream ref changes execute code
@@ -139,7 +140,7 @@ describe("GitHub Actions workflow security posture", () => {
     if (npm === undefined) return;
 
     const needs = Array.isArray(npm.needs) ? [...npm.needs].sort() : npm.needs === undefined ? [] : [npm.needs];
-    expect(needs).toEqual(["plan", "publish", "verify"]);
+    expect(needs).toEqual(["pack", "plan", "publish", "verify"]);
     expect(npm.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(npm["runs-on"]).toMatch(/^(ubuntu|macos|windows)-[\w.-]+$/);
 
@@ -163,6 +164,15 @@ describe("GitHub Actions workflow security posture", () => {
       }
     }
 
+    // The job publishes the tarball `pack` built and hashed, never a checkout: the root manifest
+    // exports TypeScript source, and any job in the run can overwrite an artifact.
+    expect(npm.steps.some((s) => s.uses?.startsWith("actions/checkout@"))).toBe(false);
+    expect(npm.env?.SHA256).toBe("${{ needs.pack.outputs.sha256 }}");
+    const digestIdx = npm.steps.findIndex((s) => s.run?.includes('"${SHA256}  tarball/hera.tgz" | sha256sum -c -'));
+    const downloadIdx = npm.steps.findIndex((s) => s.uses?.startsWith("actions/download-artifact@"));
+    expect(downloadIdx).toBeGreaterThan(-1);
+    expect(digestIdx).toBeGreaterThan(downloadIdx);
+
     const versionStep = npm.steps.find((s) => /\bnpm version\b/.test(s.run ?? ""));
     expect(versionStep?.run ?? "").toContain("--no-git-tag-version");
     expect(versionStep?.run ?? "").toContain("--allow-same-version");
@@ -172,8 +182,10 @@ describe("GitHub Actions workflow security posture", () => {
     const realIdx = npm.steps.findIndex((s) => /\bnpm publish\b(?!.*--dry-run)/.test(s.run ?? ""));
     expect(viewIdx).toBeGreaterThan(-1);
     expect(dryIdx).toBeGreaterThan(viewIdx);
+    expect(dryIdx).toBeGreaterThan(digestIdx);
     expect(realIdx).toBeGreaterThan(dryIdx);
     expect(npm.steps[realIdx]?.run ?? "").toContain("--access public");
+    expect([dryIdx, realIdx].map((i) => npm.steps[i]?.["working-directory"])).toEqual(["package", "package"]);
   });
 
   // admits: algorithmic: the shell regex inside release.yml plan must accept valid vMAJOR.MINOR.PATCH

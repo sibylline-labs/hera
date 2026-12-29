@@ -7,6 +7,7 @@ import {
   HeraError,
   resolveCatalogPublicMessage,
 } from "../../core/errors/index.js";
+import { isEffectResult } from "../../core/fn/callback-result.js";
 import { scrubLogString } from "../../core/logger/index.js";
 import type { ActorId, OrgId, RequestId } from "../../core/schema/index.js";
 import {
@@ -140,7 +141,7 @@ export async function invokeRpcDoubleMethod(
 
   try {
     const rawOut = fn(input, meta);
-    if (Effect.isEffect(rawOut)) {
+    if (isEffectResult(rawOut)) {
       const providedEffect = withTestTenantCtx(
         rawOut as Effect.Effect<unknown, unknown, HeraTenantCtx | HeraCtx>,
         {

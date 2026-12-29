@@ -13,37 +13,14 @@ import {
   type OrgId,
   type RequestId,
 } from "../../core/schema/index.js"
+import { extractSafeDefectName, isCataloguedError } from "./defect.js"
 import type {
   HeraBoundaryDefectLog,
   HeraRoute,
   HeraRouteInvokeOptions,
 } from "./types.js"
+import { RouteMethodRefusal } from "./headers.js"
 import { isUpgradeResponse } from "./upgrade-response.js"
-
-/**
- * Extracts only the structural class/tag identifier of a defect, never its `.message`.
- */
-export function extractSafeDefectName(defect: unknown): string {
-  if (typeof defect === "object" && defect !== null) {
-    if (
-      "_tag" in defect &&
-      typeof (defect as { readonly _tag?: unknown })._tag === "string"
-    ) {
-      return (defect as { readonly _tag: string })._tag
-    }
-    const ctorName = (
-      defect as { readonly constructor?: { readonly name?: unknown } }
-    ).constructor?.name
-    if (typeof ctorName === "string" && ctorName.length > 0) {
-      return ctorName
-    }
-    return "ObjectDefect"
-  }
-  if (typeof defect === "string") {
-    return "StringDefect"
-  }
-  return typeof defect
-}
 
 export function serializeSuccessResponse(
   value: unknown,
@@ -89,12 +66,12 @@ export function serializeSuccessResponse(
 
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
     const record = value as Record<string, unknown>
+    const { ok, request_id: ownRequestId } = record
     const payload = {
-      ok: typeof record.ok === "boolean" ? record.ok : true,
+      ok: typeof ok === "boolean" ? ok : true,
       ...record,
       data: value,
-      request_id:
-        typeof record.request_id === "string" ? record.request_id : requestId,
+      request_id: typeof ownRequestId === "string" ? ownRequestId : requestId,
     }
     return new Response(JSON.stringify(payload), {
       status,
@@ -115,6 +92,8 @@ export function serializeSuccessResponse(
   )
 }
 
+export { extractSafeDefectName } from "./defect.js"
+
 /**
  * What a route's `handle` and its effect share for one request: the one resolved request id, and
  * the ctx the effect accepted (tenant `orgId`, `service`), so the boundary log names what the
@@ -124,25 +103,23 @@ export interface RouteBoundary {
   readonly requestId: RequestId
   orgId?: OrgId | undefined
   service?: string | undefined
+  readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
+  defectReported?: boolean | undefined
 }
 
-export function exitToBoundaryResponse<A>(
-  exit: Exit.Exit<A, unknown>,
-  options: {
-    readonly status: number
-    readonly requestId: RequestId
-    readonly orgId?: OrgId | undefined
-    readonly service: string
-    readonly operationName: string
-    readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
-  }
-): Response {
+export interface RouteDefectLogOptions {
+  readonly requestId: RequestId
+  readonly orgId?: OrgId | undefined
+  readonly service: string
+  readonly operationName: string
+}
+
+export function exitToRouteDefectLog(
+  exit: Exit.Exit<unknown, unknown>,
+  options: RouteDefectLogOptions
+): HeraBoundaryDefectLog | undefined {
   if (Exit.isSuccess(exit)) {
-    return serializeSuccessResponse(
-      exit.value,
-      options.status,
-      options.requestId
-    )
+    return undefined
   }
 
   const cause = exit.cause
@@ -151,32 +128,18 @@ export function exitToBoundaryResponse<A>(
 
   if (!hasDefectOrInterrupt) {
     const failOpt = Cause.findErrorOption(cause)
-    if (Option.isSome(failOpt)) {
-      const err = failOpt.value
-      if (HeraError.isAny(err)) {
-        return HeraError.toResponse(err, { requestId: options.requestId })
-      }
-      if (HeraSchema.isHeraSchemaError(err)) {
-        return HeraError.fromSchemaError(err).toResponse({
-          requestId: options.requestId,
-        })
-      }
-      if (err instanceof HeraConfig.HeraConfigError) {
-        return HeraError.fromConfigError(err).toResponse({
-          requestId: options.requestId,
-        })
-      }
+    if (Option.isSome(failOpt) && isCataloguedError(failOpt.value)) {
+      return undefined
     }
   }
 
-  // Defect, interrupt, or uncatalogued error: log redacted internal event and return closed 503.
   const dieReasons = cause.reasons.filter(Cause.isDieReason)
   const firstDefect =
     dieReasons.length > 0
       ? dieReasons[0]?.defect
       : Option.getOrUndefined(Cause.findErrorOption(cause))
 
-  const defectLog: HeraBoundaryDefectLog = {
+  return {
     level: "error",
     event: "hera.boundary.defect",
     boundary: "http",
@@ -191,8 +154,64 @@ export function exitToBoundaryResponse<A>(
         : "uncatalogued",
     defect_name: extractSafeDefectName(firstDefect),
   }
+}
 
-  options.onDefect?.(defectLog)
+function resolveAllowHeader(
+  err: HeraError | AnyHeraDefinedError,
+  routeMethod: string | undefined
+): string | undefined {
+  if (err.httpStatus !== 405) {
+    return undefined
+  }
+  if (HeraError.is(err) && err.cause instanceof RouteMethodRefusal) {
+    return err.cause.allow
+  }
+  return routeMethod?.toUpperCase()
+}
+
+export function exitToBoundaryResponse<A>(
+  exit: Exit.Exit<A, unknown>,
+  options: RouteDefectLogOptions & {
+    readonly status: number
+    readonly method?: string | undefined
+    readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
+  }
+): Response {
+  if (Exit.isSuccess(exit)) {
+    return serializeSuccessResponse(
+      exit.value,
+      options.status,
+      options.requestId
+    )
+  }
+
+  const defectLog = exitToRouteDefectLog(exit, options)
+  if (defectLog === undefined) {
+    const err = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+    if (HeraError.isAny(err)) {
+      const allow = resolveAllowHeader(err, options.method)
+      return HeraError.toResponse(err, {
+        requestId: options.requestId,
+        ...(allow !== undefined ? { headers: { allow } } : {}),
+      })
+    }
+    if (HeraSchema.isHeraSchemaError(err)) {
+      return HeraError.fromSchemaError(err).toResponse({
+        requestId: options.requestId,
+      })
+    }
+    if (err instanceof HeraConfig.HeraConfigError) {
+      return HeraError.fromConfigError(err).toResponse({
+        requestId: options.requestId,
+      })
+    }
+  } else if (options.onDefect !== undefined) {
+    try {
+      options.onDefect(defectLog)
+    } catch {
+      // A defect callback must never reject across the HTTP route boundary.
+    }
+  }
 
   return new HeraError({
     code: "internal_unavailable",

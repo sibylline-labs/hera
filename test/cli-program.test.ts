@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { describe, expect, test } from "vitest";
 import { HeraCli, type HeraCliCtxInput, fn } from "../src/cli/index.js";
 import { HeraTest } from "../src/testing/index.js";
@@ -54,6 +54,40 @@ describe("HeraCli.program: one declaration, run end to end", () => {
     expect(await cli.run(argv, s.ctx)).toBe(exit);
     expect(s.stderr()).toContain(slug);
     expect(s.stdout()).toBe("");
+  });
+
+  // admits: integration: any CLI argv diagnostic path (--output, unknown command with --output json,
+  // unknown long or short flag with =value, pre-verb flag with =value, or unexpected positional arg)
+  // echoing raw registered-handle bytes or rejected flag =value bytes onto stderr across runPure ->
+  // ErisError.usage -> renderFailureBlock.
+  test("argv refusals emit zero registered-handle or rejected flag-value bytes on stderr", async () => {
+    HeraCli.registerTokenPrefixes([{ prefix: "ord_", length: 70 }]);
+    const ulid = "01HZY3N8Q2W5K7M9P1R3T5V7X9";
+    const secret43 = `${["xo", "xb-", "0".repeat(10)].join("")}_${["gh", "p_", "0".repeat(16)].join("")}_TAIL99`;
+    const handle = `ord_${ulid}_${secret43}`;
+    const shortSecret = "ord_short_malformed_secret";
+
+    for (const [argv, expectedSlug] of [
+      [["--output", handle, "yak", "issue"], "slug: output-format-unknown"],
+      [["--output=" + handle, "yak", "issue"], "slug: output-format-unknown"],
+      [["yak", handle, "--output", "json"], "slug: yak-unknown-command"],
+      [["yak", "issue", "--summary", "x", `--token=${handle}`], "slug: yak-unknown-flag"],
+      [["yak", "issue", "--summary", "x", `-t=${handle}`], "slug: yak-unknown-flag"],
+      [["yak", "issue", "--summary", "x", `-t=${shortSecret}`], "slug: yak-unknown-flag"],
+      [[`--parent=${shortSecret}`, "yak", "issue"], "slug: fixture-unknown-command"],
+      [["yak", `-m=${shortSecret}`, "issue"], "slug: yak-unknown-command"],
+      [["yak", "issue", "--summary", "x", `${handle}\rslug: spoofed`], "slug: yak-unexpected-arg"],
+    ] as const) {
+      const s = io();
+      expect(await cli.run(argv, s.ctx)).toBe(2);
+      const err = s.stderr();
+      expect(err).toContain(expectedSlug);
+      expect(err).not.toContain("ord_");
+      expect(err).not.toContain("TAIL99");
+      expect(err).not.toContain(shortSecret);
+      expect(err).not.toContain("\r");
+      expect(s.stdout()).toBe("");
+    }
   });
 
   // admits: integration: help or docs dispatching into a handler instead of answering from the manifest.
@@ -123,5 +157,39 @@ describe("HeraCli.program: one declaration, run end to end", () => {
     const s = io();
     expect(await HeraCli.program(prog).run(["x"], s.ctx)).toBe(1);
     expect(s.stderr()).toContain("slug: cli-handler-load-failed");
+  });
+
+  // admits: integration: verifies runProgram forwards HeraCli.handler's layer into the inner verb
+  // execution; program.ts crosses a boundary cast (`as Parameters<typeof verb>[0]`) that tsc cannot audit.
+  test("a lazy verb's layer provides its handler's service through HeraCli.program", async () => {
+    class Registry extends Context.Service<Registry, { readonly host: string }>()("test/Registry") {}
+    const args = HeraCli.args({ flags: { tag: HeraCli.flag.string({ summary: "Tag", required: true }) } });
+    const prog = HeraCli.compose({
+      name: "tool",
+      plugins: [
+        HeraCli.plugin({
+          name: "reg",
+          commands: {
+            ping: HeraCli.verb({
+              summary: "Ping registry",
+              ...args,
+              load: async () =>
+                HeraCli.handler(
+                  args,
+                  (a, ctx) =>
+                    fn("Reg.ping")(function* () {
+                      const reg = yield* Registry;
+                      ctx.stdout(`${reg.host}:${a.tag}\n`);
+                    })(),
+                  { layer: Layer.succeed(Registry, { host: "https://registry.example" }) },
+                ),
+            }),
+          },
+        }),
+      ],
+    });
+    const s = io();
+    expect(await HeraCli.program(prog).run(["ping", "--tag", "v1"], s.ctx)).toBe(0);
+    expect(s.stdout()).toBe("https://registry.example:v1\n");
   });
 });

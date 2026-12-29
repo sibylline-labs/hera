@@ -182,13 +182,16 @@ describe("SDK repository layout & documentation hygiene", () => {
       "docs/guides/caching.md",
       "docs/guides/logging.md",
       "docs/guides/object-store.md",
+      "docs/guides/jws.md",
       "docs/guides/openapi.md",
       "docs/guides/agent-telemetry.md",
       "docs/guides/agent.md",
+      "docs/guides/workflows.md",
       "docs/guides/flags.md",
       "docs/guides/telemetry.md",
       "docs/guides/hal.md",
       "docs/guides/ambient.md",
+      "docs/guides/v1-boundaries.md",
     ];
 
     for (const docRel of requiredDocs) {

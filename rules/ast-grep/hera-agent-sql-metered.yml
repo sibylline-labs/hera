@@ -1,0 +1,26 @@
+id: hera-agent-sql-metered
+language: TypeScript
+severity: error
+message: >-
+  Do not run agent-plane SQL on the raw storage.sql handle: the SQL cost meter never sees it.
+  Pass this.meteredSql instead, so each statement is sampled and a hot one writes hera.sql_hot_query.
+note: >-
+  The alarm driver keeps the raw handle: its one sqlite_master probe is alarm bookkeeping, which is not metered.
+files:
+  - "src/server/agent/**/*.ts"
+rule:
+  any:
+    # property or subscript access: ctx.storage.sql / ctx.storage?.sql / ctx.storage["sql"]
+    - pattern: $OBJ.storage.sql
+    - pattern: $OBJ.storage?.sql
+    - pattern: $OBJ.storage["sql"]
+    # destructuring: const { sql } = ctx.storage
+    - kind: variable_declarator
+      all:
+        - has: { field: name, kind: object_pattern, regex: \bsql\b }
+        - has: { field: value, regex: \bstorage$ }
+  not:
+    inside:
+      kind: new_expression
+      stopBy: end
+      has: { field: constructor, regex: ^LifecycleAlarmDriver$ }

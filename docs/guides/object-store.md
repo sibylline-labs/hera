@@ -5,7 +5,7 @@
 | Member | What it is |
 |---|---|
 | `HeraObjectStore.r2S3(config)` | R2 over its S3-compatible endpoint, SigV4-signed, over `HeraHttp.requestBytes` |
-| `HeraObjectStore.credentialsFromApiToken({ apiToken, accountId? })` | Derives the S3 key pair from a Cloudflare API token |
+| `HeraObjectStore.credentialsFromApiToken({ apiToken, accountId?, apiBase? })` | Derives the S3 key pair from a Cloudflare API token |
 | `HeraTest.objectStore()` (`@sibylline-labs/hera/testing`) | In-memory fake, plus `snapshot()` for assertions |
 
 Every store is a `HeraObjectStoreClient`: `get`, `put`, `head` and `list`. Their result types mirror a Worker `R2Object` / `R2Objects` (`etag` unquoted, `customMetadata`, `truncated`, `cursor`), so an `R2Bucket` binding fits behind the same interface.
@@ -61,7 +61,7 @@ const publish = (apiToken: string, accountId: string, bundle: Uint8Array, seenEt
 
 ## 3. Credentials
 
-`credentialsFromApiToken` follows R2's documented derivation: the access key id is the token's id, read from `GET /user/tokens/verify` (then `/accounts/<accountId>/tokens/verify` for an account-owned token), and the secret access key is the SHA-256 hex of the token value. Both come back `Redacted`. You can also pass an R2 key pair (`{ accessKeyId, secretAccessKey }`, both `Redacted`) straight to `r2S3`. Neither half leaves `Redacted` except inside the SigV4 signer.
+`credentialsFromApiToken` follows R2's documented derivation: the access key id is the token's id, read from `GET /user/tokens/verify` (then `/accounts/<accountId>/tokens/verify` for an account-owned token) against `apiBase` (default `https://api.cloudflare.com/client/v4`; an explicit blank or slash-only `apiBase` fails `invalid_request` before calling `fetch`), and the secret access key is the SHA-256 hex of the token value. Both come back `Redacted`. You can also pass an R2 key pair (`{ accessKeyId, secretAccessKey }`, both `Redacted`) straight to `r2S3`. Neither half leaves `Redacted` except inside the SigV4 signer.
 
 ## 4. Errors
 
@@ -71,10 +71,10 @@ Every failure is a closed `HeraError` ([ERRORS.md](../ERRORS.md)):
 |---|---|---|
 | a failed `ifMatch` / `ifNoneMatch: "*"` (`412`, or `404` on a put carrying `ifMatch`) | `precondition_failed` | 412 |
 | `429` | `rate_limited`, with `retryAfter` | 429 |
-| a bad key, metadata entry or `limit` (refused before any request) | `invalid_request` | 400 |
+| a bad key, metadata entry, `limit` or blank/slash-only `apiBase` (refused before any request) | `invalid_request` | 400 |
 | anything else: timeout, network, `401`/`403`, `5xx`, a 3xx, an unreadable reply, a `get` or `list` on a missing bucket (`NoSuchBucket`) | `upstream_error` | 502 |
 
-`fields` carry only `op`, `object` (the key, on `precondition_failed`), `status`, `upstream` (the `HeraHttpError` reason) and `s3Code` (the S3 `<Code>`, e.g. `AccessDenied`, `NoSuchBucket`); never a response body, URL or header value.
+`fields` carry only `op`, `invalid` (the refused input name, on `invalid_request`), `object` (the key, on `precondition_failed`), `status`, `upstream` (the `HeraHttpError` reason) and `s3Code` (the S3 `<Code>`, e.g. `AccessDenied`, `NoSuchBucket`); never a response body, URL or header value.
 
 ## 5. Keys and custom metadata
 

@@ -4,9 +4,28 @@ Standalone CLI binaries (such as `eris`) import CLI host capabilities from `@sib
 
 `@sibylline-labs/hera/cli` contains zero `cloudflare:workers` imports so `bun build --compile` produces self-contained native executables. Its only hard dependency is `effect`: the agent plane's packages (`agents`, `@earendil-works/*`) are optional peers that a CLI never installs ([agent guide](agent.md) for the consumers that do).
 
-A CLI that needs one module imports its subpath instead of the barrel: `@sibylline-labs/hera/cli/errors` (`ErisError`, `failureLines`, `scrubFreeText`), `/cli/manifest` (the pure verb declarations, help and completion), `/cli/fs` (`DirLock`, `AtomicPairWriter`, `writeFileAtomic`), `/cli/process` (`Runner`) and `/cli/runtime` (`HeraCli.verb`'s building blocks, `forEachBounded`). The barrel also re-exports the core planes, so it loads more at start-up.
+A CLI that needs one module imports its subpath instead of the barrel: `@sibylline-labs/hera/cli/errors` (`ErisError`, `failureLines`, `scrubFreeText`), `/cli/manifest` (the pure verb declarations, help and completion), `/cli/fs` (`DirLock`, `AtomicPairWriter`, `writeFileAtomic`, `swapDirAtomic`), `/cli/process` (`Runner`) and `/cli/runtime` (`HeraCli.verb`'s building blocks, `forEachBounded`). The barrel also re-exports the core planes, so it loads more at start-up.
 
-`scrubFreeText` covers the same 13 credential classes as eris's outbound scan (`REDACTION_CLASSES`: `pem`, `jwt`, `sib-token`, `sibdc-code`, `aws-key`, `github-token`, `slack-token`, `google-api-key`, `sk-key`, `auth-header`, `gcp-private-key`, `conn-string`, `assignment`), in the same order, and scrubbing its output again changes nothing.
+`scrubFreeText` covers the same 13 credential classes as eris's outbound scan (`REDACTION_CLASSES`: `pem`, `jwt`, `sib-token`, `sibdc-code`, `aws-key`, `github-token`, `slack-token`, `google-api-key`, `sk-key`, `auth-header`, `gcp-private-key`, `conn-string`, `assignment`). Scrubbing its output again changes nothing.
+
+When a redacted run ends on a header or a governed name (`<token>API_TOKEN=…`, `Authorization: Bearer Authorization: Basic …`), the value after it is redacted with it, so a diagnostic can lose that name and the word that follows. A URL with a password is redacted whole, path included. `postgres`, `mysql`, `mongodb`, `redis` and `amqp` URLs keep their scheme, user and host, unless text is glued before the scheme or the password holds a `NAME=`.
+
+Names that hold `auth`, `session`, `seed` or `cookie` are also English words. One spelled as a key (`SESSION`, `x-session`, `auth_header`: a `_`, a digit, an inner `-` or all upper case) redacts any value of 4 or more characters. One that reads as a word (`authorized: /pls`, `session: filing …`) redacts only a quoted value, or a bare one that looks like a secret: 16 or more characters, or 8 or more with a digit. `author` and `authority` are not governed. An unquoted recovery phrase of 12 to 24 words after a `mnemonic` or `seed` name goes whole.
+
+A documentation placeholder after a name, `x-api-key:` or a known auth scheme (`Authorization: Bearer <token>`) is kept, so a fix hint such as `eris config set dev STRIPE_API_KEY=<value>` prints as written. A placeholder is one to six words of letters in angle brackets, joined by a space or `_`, `.`, `|`, `-`, each word at most 20 letters. Anything else in brackets (`<hunter2>`) is treated as a value and redacted, and so is a placeholder with text glued after it.
+
+A scope literal is kept too, so `a secret:read root must be execute-only` prints as written. It is a name, a colon with nothing between, then one to four generic verbs (`read`, `write`, `list`, `delete`, `manage`, `execute` and a few more, lowercase) joined by `:`, with at most closing punctuation after. Any other word, a digit, a symbol, a space after the colon, an `=` or a tail glued to the verb (`secret:read1`, `secret: read`, `secret=read`) is a value and is redacted.
+
+Hera does not know the tokens your CLI mints. Register their shape once at start-up, before any error can be built:
+
+```ts
+import { registerTokenPrefixes } from "@sibylline-labs/hera/cli/errors";
+
+// acme_<26-character org id>_<43-character secret>: 70 characters after the prefix.
+registerTokenPrefixes([{ prefix: "acme_", length: 70 }]);
+```
+
+Every later scrub in the process prints such a token as `<redacted:custom-token>` and reports `custom-token` in `redactions` (`ScrubClass`): in `ErisError`, the failure block, `Runner`'s spawn errors and authority refusals. `length` is the number of `[A-Za-z0-9_-]` characters every issued token has after the prefix (the shortest, if they vary), from 16 to 512; a shorter run is not matched, so `acme_service_token=...` is still read as a setting and its value redacted. A longer setting name that starts with the prefix is redacted as a token, and a value set on it with `=` is redacted too; text after a `:` is kept, so `<token>: not found` still reads. `prefix` is 3 to 32 characters and ends in `_` or `-`. A malformed entry throws a `TypeError` and the call registers nothing. Registration only adds: the built-in classes run first, so a token inside `API_TOKEN=...` or a `Bearer` header still prints under their marker, and there is no way to remove a rule.
 
 ---
 
@@ -21,9 +40,17 @@ A CLI that needs one module imports its subpath instead of the barrel: `@sibylli
 
 The handler's error channel is `ErisError`. Build one with `ErisError.operational`, `usage`, `precondition`, or `timeout` (each takes a slug and `{ what, fix?, docs? }`), or map an HTTP failure with `ErisError.fromHttpError`. A verb called with raw args resolves to its exit code.
 
+When a handler requires any Effect service beyond the ambient CLI services (`HeraCliCtx | Runner | HeraLoggerService`), `layer` (`Layer<Exclude<R, HeraCliCtx | Runner | HeraLoggerService>, ErisError, never>`) is required at compile time — omitting `layer` or passing a partial layer fails `tsc`. Verbs that use only ambient services omit `layer` (or pass an optional ambient override layer in tests).
+
 ```ts
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { EnvName, ErisError, HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+class DeployTarget extends Context.Service<DeployTarget, { readonly endpoint: string }>()(
+  "example/DeployTarget",
+) {}
 
 export const verifyVerb = HeraCli.verb({
   name: "eris verify",
@@ -31,15 +58,17 @@ export const verifyVerb = HeraCli.verb({
   args: Schema.Struct({
     env: EnvName,
   }),
+  layer: Layer.succeed(DeployTarget, { endpoint: "https://api.example.test" }),
   handler: (args, ctx) =>
     fn("VerifyCli.verify")(function* () {
+      const target = yield* DeployTarget;
       if (args.env === "prod" && !ctx.env.ERIS_TOKEN) {
         return yield* ErisError.precondition("missing-eris-token", {
           what: "eris verify: missing ERIS_TOKEN for prod environment",
           fix: "eris auth login",
         });
       }
-      ctx.stdout(`Verified ${args.env}\n`);
+      ctx.stdout(`Verified ${args.env} against ${target.endpoint}\n`);
     })(),
 });
 ```
@@ -87,7 +116,7 @@ A verb without `authority` keeps a two-parameter handler: a handler that asks fo
 A binary with many verbs declares each one once. A verb's spec holds its summary, its flags (each with a summary, and optionally an alias, `repeatable`, `choices`, `maxLength` and `completeValue`), its positional operands, whether it accepts `--output json`, and a `load` thunk that resolves to its handler. Everything else derives from that spec:
 
 - **Routing.** Leading words walk the group tree. A bare group, or `--help` / `-h` anywhere before `--`, prints help and exits `0`. A word no group holds exits `2` with slug `<group>-unknown-command`.
-- **Strict argv.** `--flag value` or `--flag=value` for a value flag, `--flag` for a boolean, `-x` for an alias, and `--` ends the flags. A repeatable flag collects its values in order, `-` alone and negative numbers are operands, and a dash-led value has to be joined (`--name=-x`). An unknown flag, a missing value, a duplicate flag, a boolean given `=x`, a missing required flag or operand, and an extra operand each exit `2` with a slug derived from the path's first word (`yak-unknown-flag`, `yak-flag-missing-value`, …), or from the verb's `slugPrefix`.
+- **Strict argv.** `--flag value` or `--flag=value` for a value flag, `--flag` for a boolean, `-x` (or `-x=value`) for an alias, and `--` ends the flags. A repeatable flag collects its values in order, `-` alone and negative numbers are operands, and a dash-led value has to be joined (`--name=-x`). An unknown flag, a missing value, a duplicate flag, a boolean given `=x`, a missing required flag or operand, and an extra operand each exit `2` with a slug derived from the path's first word (`yak-unknown-flag`, `yak-flag-missing-value`, …), or from the verb's `slugPrefix`; rejected `--flag=value` and `-x=value` tokens omit `=value` from the diagnostic.
 - **Decoding.** The tokenized line decodes against an Effect Schema derived from the same flag data (`maxLength`, `choices`, `int` included). A failure exits `2` with `<prefix>-invalid-args`.
 - **Help.** Prose `--help`, and `--help --output json` as an `eris-help/1` document whose every flag carries its declared summary. `docs` prints every path's help (`--json` prints the documents).
 - **Completion.** `completion bash` and `completion zsh` emit a deterministic script (bash 3.2 clean). A value or operand completes from its literal words, `@file`, or a `HeraCliCompletionDomain` shell helper `__<prog>_dom_<name>`, which composition checks.
@@ -182,11 +211,11 @@ export const cli = HeraCli.program(
 // await cli.run(["yak", "issue", "--summary", "x", "--project", "Hera"]) → 0
 ```
 
-`HeraCli.handler(args, { authority, run })` guards a lazy verb the way `authority` guards an eager one: the verifier runs after decoding and before the handler, which receives the grant. Composition throws `HeraCliManifestError` at build time for a duplicate path or plugin, a reserved flag (`--help`, `--output`, `--json`, `--version`), a non-camelCase flag key (a key's flag name is its kebab form: `noRedact` is `--no-redact`), a misplaced rest operand, an unsafe completion word, or an extension of a verb that does not exist. Never patch a global to change what a verb sends: `hera-no-global-fetch-mutation` refuses any assignment to `globalThis.fetch`.
+`HeraCli.handler(args, run, { layer })` provides a lazy verb's extra Effect services (with the same compile-time requirement as `HeraCli.verb` whenever `run` needs a service outside `HeraCliCtx | Runner | HeraLoggerService`), and `HeraCli.handler(args, { authority, layer?, run })` guards a lazy verb the way `authority` guards an eager one: the verifier runs after decoding and before the handler, which receives the grant. Composition throws `HeraCliManifestError` at build time for a duplicate path or plugin, a reserved flag (`--help`, `--output`, `--json`, `--version`), a non-camelCase flag key (a key's flag name is its kebab form: `noRedact` is `--no-redact`), a misplaced rest operand, an unsafe completion word, or an extension of a verb that does not exist. Never patch a global to change what a verb sends: `hera-no-global-fetch-mutation` refuses any assignment to `globalThis.fetch`.
 
 ## 2. Subprocess Supervision & Process Tree Termination (`HeraCli.Runner`)
 
-`HeraCli.Runner` (`Runner`) executes child processes from a `cmd` plus an `args` array (no shell), with a child environment built by `buildChildEnv`, captured `stdout` / `stderr`, and full descendant process-tree termination on timeout or fiber interrupt (`SIGTERM` -> grace period -> `SIGKILL` via `psSnapshot` and `signalTree`). `runner.run(spec)` takes `{ cmd, args?, cwd?, env?, stdin?, timeoutMs?, killGraceMs?, streamStdout?, streamStderr? }` and returns an `Effect` of `{ exitCode, stdout, stderr, timedOut, ... }`. A timed-out command resolves with `timedOut: true` and `exitCode: 124`; it does not fail the Effect.
+`HeraCli.Runner` (`Runner`) executes child processes from a `cmd` plus an `args` array (no shell), with a child environment built by `buildChildEnv`, captured `stdout` / `stderr`, and full descendant process-tree termination on timeout or fiber interrupt (`SIGTERM` -> grace period -> `SIGKILL` across a dedicated POSIX process group plus `psSnapshot` / `signalTree`, polling until all target process groups and tracked PIDs are reaped from the OS process table before resolving). `runner.run(spec)` takes `{ cmd, args?, cwd?, env?, stdin?, timeoutMs?, killGraceMs?, streamStdout?, streamStderr? }` and returns an `Effect` of `{ exitCode, stdout, stderr, timedOut, ... }`. A timed-out command resolves with `timedOut: true` and `exitCode: 124`; it does not fail the Effect.
 
 ```ts
 import { HeraCli, fn } from "@sibylline-labs/hera/cli";
@@ -202,15 +231,61 @@ export const runGitCheck = fn("Git.check")(function* () {
 });
 ```
 
+`Runner` has two more modes, for the children `run` cannot serve. Both take `{ cmd, args?, cwd?, env? }`, build the child's environment with `buildChildEnv` as `run` does, and fail with `runner-spawn-failed` when the command cannot be started.
+
+| Mode | Child's stdio | Waits | Deadline and teardown | Answers |
+|---|---|---|---|---|
+| `run` | piped and captured | yes | `timeoutMs`; the whole tree is stopped on timeout, interrupt or a signal to the CLI | `{ exitCode, stdout, stderr, timedOut, ... }` |
+| `spawnDetached` | none | no | none: the child outlives the CLI | `{ pid }` |
+| `runInteractive` | the CLI's own | yes | no deadline; stopped on interrupt or a signal to the CLI | `{ exitCode, signal? }` |
+
+### Leaving a child running (`runner.spawnDetached`)
+
+`spawnDetached` starts a child in its own process group and returns once it has started. The CLI exits without waiting for it, and a caller that captures the CLI's output is not held up, because the child has none of its pipes. Nothing in the CLI signals the child afterwards, so give it its own deadline, and a lock (`HeraCli.withDirLock`) if only one should run.
+
+```ts
+import { HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+export const warmCache = fn("Cache.warm")(function* () {
+  const runner = yield* HeraCli.Runner;
+  yield* runner.spawnDetached({ cmd: "mytool", args: ["cache", "rebuild"] });
+});
+```
+
+### Handing the child the terminal (`runner.runInteractive`)
+
+`runInteractive` runs a login prompt, an editor or a TUI on the CLI's own stdin, stdout and stderr, and answers its exit status. A child ended by signal `n` answers `exitCode: 128 + n` and the signal's name.
+
+```ts
+import { HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+export const login = fn("Auth.login")(function* () {
+  const runner = yield* HeraCli.Runner;
+  const { exitCode } = yield* runner.runInteractive({ cmd: "gcloud", args: ["auth", "login"] });
+  return exitCode === 0;
+});
+```
+
+The CLI gets the terminal back however the child ends: the modes it had before (a child killed in raw mode leaves echo off) and the foreground.
+
+- **Ctrl-C and Ctrl-\\** go to the child, from the terminal itself. The CLI keeps running and answers the child's exit status, so check for `signal: "SIGINT"` if Ctrl-C should end the CLI too.
+- **SIGTERM or SIGHUP sent to the CLI** stops the child and its descendants (`SIGTERM`, then `SIGKILL` after `killGraceMs`, default 2 s), restores the terminal, and then ends the CLI by the same signal, unless the CLI has its own listener for it. Interrupting the fiber stops the child the same way.
+- **`process.exit` while the child runs** sends it `SIGTERM`.
+
+A mode the child sets on purpose, such as `stty -echo`, is undone too. Taking the foreground back from a job-control shell that was killed needs `perl` on the machine. Run one interactive child at a time.
+
+A test provides `HeraTest.runner()` instead of starting processes: see [testing](testing.md#6-faking-the-process-runner-heratestrunner).
+
 ---
 
-## 3. Atomic File Writes & Directory Locks (`writeFileAtomic`, `AtomicPairWriter`, `DirLock`)
+## 3. Atomic File Writes & Directory Locks (`writeFileAtomic`, `AtomicPairWriter`, `swapDirAtomic`, `DirLock`)
 
 A mid-write crash, a signal or a concurrent CLI invocation must never leave a half-written file or a readable secret:
 
 - **`HeraCli.writeFileAtomic(file, data, opts?)`**: Replaces one file atomically. It writes a crypto-random sibling temp (`.<name>.<12 hex>.tmp`, opened `wx`), fsyncs it, gives it its final mode and renames it over the target. `mode` is `"preserve"` by default (the existing target's mode, or the umask default for a new file) or an explicit number such as `0o600`. `mkdir: true` (or `{ mode }`) creates the parent first, and `encoding` applies to string data. On any thrown step the temp is removed, the target is untouched and the original error is rethrown. The call is synchronous, so only SIGKILL can leave a temp behind.
 - **`HeraCli.writePair(dir, env, secret, opts?, devVars?)` / `HeraCli.stagePair(dir, opts?)` (`AtomicPairWriter`)**: Writes `.env`, `.secret.env` and, when bytes are given, `.dev.vars` as one set: either every new file lands, or the previous set stays byte-identical (bytes, mode, mtime). Files are staged in `<dir>/.eris-pull.XXXXXX/` under their final basenames, so a stage left by SIGKILL is hidden by the bare `.env` / `.secret.env` / `.dev.vars` patterns a `.gitignore` already carries. `.env` gets the umask default and the secret files `0600`. The existing set is snapshotted into the stage's `prev/` and the renames run synchronously; a failed rename rolls the earlier ones back. The result is `{ ok: true, envPath, secretPath, devVarsPath? }` or `{ ok: false, message, critical, stage? }`; `critical` means a rollback failed and the stage was kept so the operator can recover from `prev/`. SIGINT, SIGTERM and SIGHUP remove the stage and still end the process by the signal. `stagePair` creates the stage first and returns `{ commit, discard }`, so a caller can fetch the contents after the stage exists. `opts.faults` fails a named step (tests only). `HeraCli.writePairEffect({ dir, env, secret, devVars?, options? })` (also `AtomicPairWriter.write`) is the Effect form; it fails with an `ErisError` whose slug is `pair-writer-failed`, or `pair-writer-rollback-failed` for a critical result.
-- **`HeraCli.withDirLock` (`DirLock`)**: Takes `<dir>/.eris-lock`, a directory holding a `pid` file, and releases it when the wrapped Effect succeeds, fails, or is interrupted. A lock is reclaimed when its holder PID is dead (`isPidAlive`) or the lock is older than `maxAgeMs` (default 30 s). Breaking a stale lock and releasing one remove the lock only while it is still the lock observed (same directory inode, same `pid`): every removal runs under a sibling `<lock>.break` mutex and re-checks that identity before moving the directory, so a contender acting on an old observation never moves another holder's lock, and a release never removes a lock taken since. A `.break` mutex left by a process that died inside it is cleared by the next remover. Contention fails with an `ErisError` whose slug is `lock-held`.
+- **`HeraCli.swapDirAtomic({ target, files, verify })`**: Replaces a whole directory as one unit; see [below](#replacing-a-directory-swapdiratomic).
+- **`HeraCli.withDirLock` (`DirLock`)**: Takes `<dir>/.eris-lock`, a directory holding a `pid` file, and releases it when the wrapped Effect succeeds, fails, or is interrupted. A lock is reclaimed when its holder PID is dead (`isPidAlive`), fails an optional `isHolderLive?: (pid: number) => boolean` predicate on `DirLockOptions` (so a crashed daemon whose PID was recycled by the OS to an unrelated live process is treated as stale even under a large `maxAgeMs`; throwing from `isHolderLive` propagates without breaking the lock), or the lock is older than `maxAgeMs` (default 30 s). Breaking a stale lock and releasing one remove the lock only while it is still the lock observed (same directory inode, same `pid`): every removal runs under a sibling `<lock>.break` mutex, re-checks that identity before moving the directory aside, and re-reads both the moved directory's inode and `pid` file afterwards (restoring the directory on any mismatch), so a contender acting on an old observation never removes another holder's lock, and a release never removes a lock taken since. A `.break` mutex left by a process that died inside it is cleared by the next remover. Contention fails with an `ErisError` whose slug is `lock-held`.
 - **`forEachBounded` deadlines**: `deadlineMs` and `defaultDeadlineMs` are milliseconds; `deadlineEnvVar` names an env var read as integer seconds, as eris's `ERIS_BATCH_TIMEOUT` is (`60` is 60 000 ms). An unset, non-integer, zero or negative value falls back to the default (60 s).
 
 ```ts
@@ -230,6 +305,40 @@ export const program = HeraCli.withDirLock(
 HeraCli.writeFileAtomic(`${targetDir}/state.json`, "{}\n", { mode: 0o600, mkdir: true });
 ```
 
+### Replacing a Directory (`swapDirAtomic`)
+
+Use it for a directory whose files only make sense together, such as a pulled policy bundle. A reader, a failed run or a crash sees the whole old directory or the whole new one.
+
+```ts
+import * as Effect from "effect/Effect";
+import { ErisError, swapDirAtomic } from "@sibylline-labs/hera/cli";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export const pull = (target: string, manifest: string, policy: string) =>
+  swapDirAtomic({
+    target,
+    files: { "manifest.json": manifest, "loops/default.md": policy },
+    // Runs on the staged tree. A failure here leaves the old directory live.
+    verify: (tree) =>
+      Effect.tryPromise({
+        try: async () => JSON.parse(await readFile(join(tree, "manifest.json"), "utf8")),
+        catch: (cause) => ErisError.precondition("bad-manifest", { what: "The pulled manifest is not JSON", cause }),
+      }),
+  });
+```
+
+**After a swap, `target` is a symlink** to a sibling directory `.<name>.tree.<12 hex>`. That is what makes the swap one `rename`: no single rename can replace a directory that has files in it. The answer is `{ target, tree }`, where `tree` is the directory now live.
+
+- **Files**: keys are `/`-separated paths relative to the directory. Directories are created `0700` and files `0600`. The new directory holds exactly `files`; nothing is carried over from the old one.
+- **Reading several files**: resolve `target` once (`realpathSync`) and read below the result, or a swap between two reads can mix old and new. A replaced tree stays for `graceMs` (default 10 minutes) for such a reader. A later swap removes it.
+- **The first swap over a real directory** moves it aside, then renames the link in, back to back. SIGKILL or a power cut between the two leaves nothing at `target`. The next `swapDirAtomic` on that `target` puts the old directory back before it does anything else, even if it then fails. Later swaps have no such moment.
+- **Failure, interruption, SIGINT, SIGTERM and SIGHUP** before the swap remove the staged tree and leave `target` as it was. What SIGKILL leaves behind, a later swap clears; an abandoned tree waits out `graceMs` first.
+- **One run at a time**: the run holds a `DirLock` named `.<name>.swap-lock` in the parent directory, `verify` included. A second run on the same `target` fails with `lock-held`. A lock whose holder is alive is honoured for an hour.
+- **Deletes**: only `.<name>.tree.<12 hex>` entries beside `target`, and their `.link` and `.prev` forms. Do not use those names for anything else.
+
+`verify`'s own error passes through. The other failures are `ErisError`s with the slugs `dir-swap-failed`, `dir-swap-refused` and `dir-swap-rollback-failed` ([errors](../ERRORS.md)).
+
 ---
 
 ## 4. Whole-Exchange Timeout HTTP Client (`@sibylline-labs/hera/http`)
@@ -240,8 +349,9 @@ HeraCli.writeFileAtomic(`${targetDir}/state.json`, "{}\n", { mode: 0o600, mkdir:
 - **RFC 9110 `Retry-After` Parsing**: On `429 Too Many Requests`, parses both delta-seconds and HTTP-date `Retry-After` headers (or JSON body `retry_after`) into `RateLimitedError` without blind auto-retries.
 - **Binary Bodies (`HeraHttp.requestBytes`)**: Same exchange, timeout and errors, but the body comes back as the exact `bytes` read (`readBytesBounded`), never decoded as text. Use it to hash or relay a binary payload.
 - **GraphQL (`HeraHttp.graphql`) and OAuth 2.0 (`HeraOAuth2.client`)**: built on the same exchange; see the two sections below.
-- **Route Replies (`HeraHttp.raw`, `HeraHttp.toProblemResponse`)**: server-side builders, not exchange calls. `raw` answers a route success as the bare JSON value; see [workers-and-routes.md](workers-and-routes.md#success-replies-envelope-or-raw). `HeraHttp.sse` answers with a Server-Sent Events stream; see [below](#server-sent-events-herahttpsse).
-- **Manual Redirects (`redirect`)**: Passed to `fetch`. Under `redirect: "manual"` a 3xx resolves as a response with an empty, unread body, so a caller that pins a credential to one host can read `location`, re-check it, and follow it itself.
+- **Route Replies (`HeraHttp.raw`, `HeraHttp.toProblemResponse`)**: server-side builders, not exchange calls. `raw` answers a route success as the bare JSON value; see [workers-and-routes.md](workers-and-routes.md#success-replies-envelope-or-raw). `HeraHttp.sse` answers with a Server-Sent Events stream; see [below](#server-sent-events-herahttpsse). To read one from an upstream, use [`HeraHttp.sseRead`](#reading-server-sent-events-herahttpsseread). To read a refusal, use [`HeraHttp.readRefusal`](#reading-a-refusal-back-herahttpreadrefusal-herahttpreadreply).
+- **Redirect Refusal & Manual Redirects (`redirect`, `allowRedirect`)**: Under `redirect: "refuse"`, `"error"` (its portable alias), or `"manual"`, `HeraHttp` passes `"manual"` to `fetch` — so edge runtimes such as `workerd` that reject `fetch(..., { redirect: "error" })` never throw — cancels any 3xx (or `opaqueredirect`) body unread, and fails closed by default with a typed `HeraHttpError` (`reason: "RedirectRefused"`, `slug: "http-redirect-refused"`, `status`) for both schemaless and schema-bearing requests. Only `redirect: "manual"` paired with `allowRedirect: true` (disallowed when `schema` is set) resolves a 3xx as a response with an empty, unread body so a caller that pins a credential to one host can inspect `headers.get("location")`, re-check it, and follow it itself.
+- **Immediate `1xx` / `101 Switching Protocols` Teardown**: On any `1xx` (`100`..`199`) response, `HeraHttp` cancels `res.body` unread, closes any runtime `res.webSocket` handle, aborts the exchange controller, and fails immediately with `HeraHttpError` (`reason: "HttpStatusError"`, `slug: "http-status-error"`, `status`, `body: ""`) instead of reading the upgraded socket stream until `timeoutMs`.
 
 ```ts
 import * as Schema from "effect/Schema";
@@ -254,6 +364,7 @@ const StatusResponseSchema = Schema.Struct({
 export const fetchUpstreamStatus = Hera.fn("Upstream.fetchStatus")(function* (url: string) {
   const response = yield* HeraHttp.get(url, {
     timeoutMs: 3_000,
+    redirect: "refuse",
     schema: StatusResponseSchema,
   });
   return response.data;
@@ -261,7 +372,12 @@ export const fetchUpstreamStatus = Hera.fn("Upstream.fetchStatus")(function* (ur
 
 // Digest a binary asset, following redirects only to the pinned host.
 export const digestAsset = Hera.fn("Upstream.digestAsset")(function* (url: string) {
-  const response = yield* HeraHttp.requestBytes({ url, redirect: "manual", maxBytes: 25 * 1024 * 1024 });
+  const response = yield* HeraHttp.requestBytes({
+    url,
+    redirect: "manual",
+    allowRedirect: true,
+    maxBytes: 25 * 1024 * 1024,
+  });
   if (response.status >= 300 && response.status < 400) {
     return { redirectTo: response.headers.get("location") };
   }
@@ -373,6 +489,88 @@ export const Completions = Hera.publicRoute({
         if (outcome._tag === "failed") console.warn("stream failed", outcome.code);
       },
     }).pipe(Effect.withSpan("Completions.stream")),
+});
+```
+
+### Reading Server-Sent Events (`HeraHttp.sseRead`)
+
+`HeraHttp.sseRead(response, options)` reads an upstream's `text/event-stream` body as an `AsyncIterable<string>`: one string per event, its `data:` lines joined with a line feed. Comments and the other fields (`event`, `id`, `retry`) are skipped. Lines may end with CRLF, LF or CR, and a chunk may end anywhere, inside a UTF-8 character included.
+
+| Option | Meaning |
+|---|---|
+| `maxFrameBytes` | required; the most bytes held for one event: its `data:` lines so far plus the line being read, field names included |
+| `maxBytes` | required; the most bytes read over the whole stream. Events that end inside it are yielded before the read fails |
+| `sentinel` | the payload that ends the stream, such as `[DONE]`. It is not yielded, and nothing after it is read |
+| `signal` | aborting it cancels the body and throws `signal.reason`, even while the reader waits for the next chunk |
+
+- **Failures** throw a `HeraSseReadError` with a `reason` and a `slug`: `FrameTooLarge`, `BodyTooLarge`, `Incomplete` or `ReadFailed` ([ERRORS.md](../ERRORS.md)). The error holds nothing the upstream sent. `ReadFailed` keeps only the `errorName` of what was thrown.
+- **A cut-off stream is a failure.** A body that ends inside an event is `Incomplete`. A stream cut between two events looks complete unless you set `sentinel`, so set it whenever the upstream sends one.
+- **Check the response first.** `sseRead` looks at neither the status nor the `content-type`.
+- **Stopping.** Leaving the loop cancels the body. To stop while the reader is waiting, abort `signal`.
+- A cap that is not a positive safe integer throws a `RangeError`.
+
+This source relays an upstream completion, and fits the `upstreamChunks` slot in the example above. Pass the same `signal` to `fetch` and to `sseRead`:
+
+```ts
+import { HeraHttp } from "@sibylline-labs/hera";
+
+export async function* completionChunks(url: string, signal: AbortSignal): AsyncGenerator<unknown> {
+  const response = await fetch(url, { headers: { accept: "text/event-stream" }, signal });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`upstream answered ${response.status}`);
+  }
+  const events = HeraHttp.sseRead(response, {
+    maxFrameBytes: 1024 * 1024,
+    maxBytes: 64 * 1024 * 1024,
+    sentinel: "[DONE]",
+    signal,
+  });
+  for await (const data of events) yield JSON.parse(data);
+}
+```
+
+### Reading a Refusal Back (`HeraHttp.readRefusal`, `HeraHttp.readReply`)
+
+`HeraHttp.request` fails with the refused body as text. When you hold the `Response` yourself, from a service binding or your own `fetch`, these two read it:
+
+- `HeraHttp.readRefusal(response, { maxBytes? })` turns a non-2xx response into a `HeraRefusal`. `maxBytes` defaults to 64 KiB. Check the status first: it does not.
+- `HeraHttp.readReply(response, { schema, maxBytes })` answers `{ ok: true, value }` for a 2xx body that decodes, or the `HeraRefusal`. `maxBytes` is required, since it also caps the success body. An empty 2xx body decodes as `undefined`.
+
+Both read the problem+json a Hera route writes and the older `{ "error": { "code", "message" } }` body.
+
+| `HeraRefusal` | Where it comes from |
+|---|---|
+| `ok` | always `false` |
+| `status` | the response's status, never the body's |
+| `code` | `error.code`, else the top-level `code`, as sent; `unexpected_response` when the body names none |
+| `reason` | the problem's `reason` member, which is how a Hera error field named `reason` is written |
+| `requestId` | `request_id`, else the `x-request-id` header |
+| `retryAfterSeconds` | the `Retry-After` header, else `retry_after` rounded up |
+| `detail` | `Redacted`: the problem's `detail`, or the older body's `message` |
+| `issues` | `Redacted`: the schema issues sent, without entries of another shape. For a 2xx that fails `schema`, the issues of that decode |
+
+- **No response throws.** A body that is over `maxBytes`, not JSON, cut off, already read or without a code is `unexpected_response`, and the status and headers are still there. Only a `maxBytes` that is not a positive safe integer rejects, with a `RangeError`.
+- **A code is never guessed.** One that Hera's catalog does not list is kept as it came, typed `string`. `isHeraErrorCode(refusal.code)` or your registry's `has` narrows it. A `code`, `reason` or request id must look like an identifier (letters, digits, `_`, `.`, `:`, `-`, at most 128 characters), or it counts as absent.
+- **The upstream's text stays closed.** `detail` and `issues` print as `<redacted>` and do not type-check as a `publicMessage`. `Redacted.value` opens them where you mean to show another service's words.
+- **Time.** Neither has a timeout. The `signal` you pass to `fetch` ends the body read too, and the read then answers `unexpected_response`.
+
+```ts
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Hera, HeraError, HeraHttp } from "@sibylline-labs/hera";
+
+const Org = Schema.Struct({ id: Schema.String, seats: Schema.Number });
+
+export const readOrg = Hera.fn("Accounts.readOrg")(function* (accounts: Fetcher, id: string) {
+  const response = yield* Effect.tryPromise({
+    try: () => accounts.fetch(`https://accounts.internal/v1/orgs/${id}`, { signal: AbortSignal.timeout(5_000) }),
+    catch: () => HeraError.serviceUnavailable(),
+  });
+  const reply = yield* Effect.promise(() => HeraHttp.readReply(response, { schema: Org, maxBytes: 256 * 1024 }));
+  if (reply.ok) return reply.value;
+  if (reply.code === "org_not_found") return yield* HeraError.notFound();
+  return yield* HeraError.badGateway(undefined, { requestId: reply.requestId, retryAfter: reply.retryAfterSeconds });
 });
 ```
 

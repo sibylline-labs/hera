@@ -27,6 +27,8 @@ const LOCAL_WORKERD_ON = "1"
 const WORKERD_JURISDICTION_UNIMPLEMENTED =
   "Jurisdiction restrictions are not implemented"
 
+const LOCAL_WORKERD_HINT = `Local workerd cannot pin jurisdictions: set ${LOCAL_WORKERD_VAR}=${LOCAL_WORKERD_ON} in .dev.vars to fall back to the unpinned namespace. Never set it on a deployed Worker.`
+
 export interface TenantCtxOptions {
   readonly requestId?: RequestId | undefined
   readonly actorId?: ActorId | Option.Option<ActorId> | undefined
@@ -156,7 +158,13 @@ export function withJurisdiction<T extends Rpc.DurableObjectBranded | undefined>
       error.message.includes(WORKERD_JURISDICTION_UNIMPLEMENTED) &&
       options.env !== undefined &&
       Reflect.get(options.env, LOCAL_WORKERD_VAR) === LOCAL_WORKERD_ON
-    if (!isLocalWorkerdFallback) throw error
-    return namespace
+    if (isLocalWorkerdFallback) return namespace
+    if (
+      error instanceof Error &&
+      error.message.includes(WORKERD_JURISDICTION_UNIMPLEMENTED)
+    ) {
+      throw new Error(`${error.message} ${LOCAL_WORKERD_HINT}`, { cause: error })
+    }
+    throw error
   }
 }

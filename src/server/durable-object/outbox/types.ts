@@ -107,11 +107,11 @@ export interface HeraOutboxDeadLetter<Owner extends string = OrgId> extends Hera
 
 export type OutboxQueueContentType = "text" | "bytes" | "json" | "v8"
 
-/** The slice of workerd's `Queue` a send uses, so `env.EVENTS: Queue<unknown>` satisfies it. */
+/** The slice of workerd's `Queue` a send uses, so `env.EVENTS: Queue<unknown>` satisfies it; the answer is not read. */
 export interface OutboxQueueBinding {
   sendBatch(
     messages: Iterable<{ readonly body: unknown; readonly contentType?: OutboxQueueContentType }>
-  ): Promise<void>
+  ): Promise<unknown>
 }
 
 /** What a Hera DO hands a sink beside the batch: its `env`, key (`OrgId` on a tenant) and logger. */

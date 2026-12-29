@@ -2,8 +2,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
-import { Hera, HeraAgentModels, type HeraAgentUpstream } from "../../../src/server/agent/index.js"
+import { Hera, type HeraAgentUpstream } from "../../../src/server/agent/index.js"
 import { HeraAgentTest } from "../../../src/testing/agent/index.js"
+import { HeraTest } from "../../../src/testing/sql-cost/index.js"
 
 interface Env {
   readonly ORG: DurableObjectNamespace<AgentOrg>
@@ -81,7 +82,7 @@ export class AgentOrg extends Hera.agent<Env>({
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO fixture_cfg VALUES ('script', 'concurrent')")
     const root = await this.pi()
     const second = await (await root.pi()).createConversation(
-      { ownership: { kind: "ownerless" }, agent: { model: { provider: "google", modelId: HeraAgentModels.default.id } } },
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "google", modelId: "gemma-4-26b-a4b-it" } } },
       BACKGROUND_CONTEXT
     )
     const prompt = "Call lookup with key alpha, then reply with the value."
@@ -99,6 +100,10 @@ export class AgentOrg extends Hera.agent<Env>({
     this.ctx.abort("forced eviction")
   }
 
+  async flush(): Promise<void> {
+    await this.agentTelemetry?.flush()
+  }
+
   async purge(): Promise<void> {
     const events: string[] = []
     purgeEvents.set(this.orgId, events)
@@ -113,6 +118,7 @@ export class AgentOrg extends Hera.agent<Env>({
       events.push("abort")
       abort(reason)
     }
+    await this.purgeStorage()
     await this.purgeStorage()
   }
 
@@ -164,6 +170,10 @@ export default {
           return Response.json(await content.start(url.searchParams.get("operation") ?? "op-1"))
         case "carrier":
           return Response.json(await content.carrier(url.searchParams.get("session") ?? ""))
+        case "sqlShapes":
+          return Response.json(await content.sqlShapes())
+        case "carrierBehind":
+          return Response.json(await content.carrierBehind(url.searchParams.get("session") ?? "", Number(url.searchParams.get("count"))))
         default:
           return Response.json(await content.observe())
       }
@@ -184,11 +194,17 @@ export default {
       case "purge":
         await stub.purge()
         return Response.json({ ok: true })
+      case "flush":
+        await stub.flush()
+        return Response.json({ ok: true })
       default:
         return Response.json(await stub.observe())
     }
   },
 } satisfies ExportedHandler<Env>
+
+/** Every SQL cost sample the content object makes. */
+const cost = HeraTest.sqlCost()
 
 /** The same agent with `contentExport: true`: its spans carry GenAI content. */
 export class AgentOrgContent extends Hera.agent<Env>({
@@ -209,12 +225,14 @@ export class AgentOrgContent extends Hera.agent<Env>({
     sink: { baseUrl: "http://otlp.test", token: Redacted.make("fixture-token") },
     contentExport: true,
   }),
+  durableObject: { sqlCost: cost.options },
 }) {
   protected override createEgressUpstream(): HeraAgentUpstream {
     return HeraAgentTest.script(SCRIPTS["plain"] ?? [])
   }
 
   async start(operationId: string) {
+    cost.reset()
     return this.submit({ operationId, prompt: "Call lookup with key alpha, then reply with the value." })
   }
 
@@ -225,5 +243,23 @@ export class AgentOrgContent extends Hera.agent<Env>({
 
   carrier(session: string) {
     return this.runTraceCarrier(session) ?? null
+  }
+
+  /** Every statement sampled so far, by the SQL shape the meter reports. */
+  sqlShapes(): ReadonlyArray<string> {
+    return cost.statements().map((sample) => sample.sqlShape)
+  }
+
+  /** Puts `count` newer tasks of another conversation in Pi's own table, then looks `session` up. */
+  carrierBehind(session: string, count: number) {
+    this.ctx.storage.sql.exec(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+       INSERT INTO pi_tasks (id, conversation_id, kind, status, abort_requested, background, record)
+       SELECT 1000000 + i, 999999, 'pi.generation', 'terminal', 0, 0, json_object('id', 1000000 + i, 'conversationId', 999999) FROM n`,
+      count
+    )
+    cost.reset()
+    const carrier = this.runTraceCarrier(session) ?? null
+    return { carrier, lookup: cost.statements().filter((sample) => sample.sqlShape.includes("FROM pi_tasks")) }
   }
 }

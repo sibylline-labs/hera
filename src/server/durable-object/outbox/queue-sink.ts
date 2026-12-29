@@ -9,7 +9,7 @@ import {
   type OutboxQueueContentType,
 } from "../types.js"
 import { wrapTraceEnvelope } from "../../queue/trace-envelope.js"
-import { liftSinkOrHookResult } from "./sink-result.js"
+import { liftCallbackResult } from "../../../core/fn/callback-result.js"
 import {
   type HeraOutboxQueueLimits,
   planQueueSends,
@@ -31,11 +31,11 @@ export interface HeraOutboxRejection {
   readonly limit: number
 }
 
-export interface HeraOutboxQueueSinkOptions {
+export interface HeraOutboxQueueSinkOptions<Env = unknown> {
   /** The queue, or how to find it in `env`; defaults to `env.EVENTS`. */
   readonly binding?:
     | OutboxQueueBinding
-    | ((env: unknown) => OutboxQueueBinding | undefined)
+    | ((env: Env) => OutboxQueueBinding | undefined)
     | undefined
   /** Defaults to the record's `payload`, sized from `payloadJson`. A failure fails the batch. */
   readonly encode?:
@@ -69,9 +69,9 @@ const tracedBody = (record: HeraOutboxRecord): Effect.Effect<HeraOutboxEncodedMe
     return { body, bytes: body === record.payload ? utf8Bytes(record.payloadJson) : utf8Bytes(JSON.stringify(body)) }
   })
 
-function resolveBinding(
-  binding: HeraOutboxQueueSinkOptions["binding"],
-  env: unknown
+function resolveBinding<Env>(
+  binding: HeraOutboxQueueSinkOptions<Env>["binding"],
+  env: Env
 ): OutboxQueueBinding | undefined {
   if (typeof binding === "function") {
     return binding(env)
@@ -97,7 +97,7 @@ function rejectOversize(
     }
     const hookExit = yield* Effect.exit(
       Effect.try({ try: () => onOversize(rejection), catch: (err) => err }).pipe(
-        Effect.flatMap((res) => liftSinkOrHookResult(res))
+        Effect.flatMap((res) => liftCallbackResult(res))
       )
     )
     if (hookExit._tag === "Failure") {
@@ -118,13 +118,13 @@ function rejectOversize(
  * with it (reject the event, keep the state change, log loudly). The first failed send
  * fails the batch; chunks already sent stay sent, so delivery is at-least-once.
  */
-export function queueSink(options: HeraOutboxQueueSinkOptions = {}): OutboxDeliverySink {
+export function queueSink<Env = unknown>(options: HeraOutboxQueueSinkOptions<Env> = {}): OutboxDeliverySink {
   const limits: HeraOutboxQueueLimits = { ...QUEUE_LIMITS, ...options.limits }
   const encode = options.encode ?? (options.trace === true ? tracedBody : payloadBody)
   const rejectLimit = Math.min(limits.maxMessageBytes, limits.maxBatchBytes)
   return (records, context) =>
     Effect.gen(function* () {
-      const queue = resolveBinding(options.binding, context.env)
+      const queue = resolveBinding(options.binding, context.env as Env)
       if (queue === undefined || typeof queue.sendBatch !== "function") {
         return yield* Effect.fail(new Error("Outbox queue binding is not bound"))
       }

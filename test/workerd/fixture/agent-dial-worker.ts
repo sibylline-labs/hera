@@ -25,14 +25,14 @@ export class DialAgent extends Hera.agent<Env>({
       execute: ({ key }) => Effect.succeed(`${key}=v`),
     }),
   ],
-  model: { id: "gemini-4-argon", thinkingLevel: "medium" },
+  model: { tier: "flash", effort: "medium" },
   variables: () => HeraConfig.managedVariables({ token: Redacted.make("fixture-read-key"), base: "http://logfire.test", ttlMs: 1 }),
   egress: () => ({ accountId: "acct_fixture", gateway: "gw-fixture", apiKey: Redacted.make("fixture-key") }),
 }) {
   readonly incarnation = crypto.randomUUID().slice(0, 8)
 
   protected override createEgressUpstream(): HeraAgentUpstream {
-    const inner = HeraAgentTest.script([...RUN, ...RUN, ...RUN, ...RUN])
+    const inner = HeraAgentTest.script(Array.from({ length: 6 }, () => RUN).flat())
     const sql = this.ctx.storage.sql
     sql.exec("CREATE TABLE IF NOT EXISTS sent (n INTEGER PRIMARY KEY, request TEXT NOT NULL)")
     return {

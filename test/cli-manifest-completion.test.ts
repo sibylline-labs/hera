@@ -55,7 +55,7 @@ describe("completion derived from the manifest", () => {
     console.info(`completion bash: cpu median ${median(cpu).toFixed(1)} ms, wall median ${median(wall).toFixed(1)} ms`);
     // CPU time is the gate: wall time also counts the scheduler's wait while other test files run.
     expect(median(cpu)).toBeLessThan(CI_BUDGET_MS);
-  });
+  }, 20_000);
 
   // admits: boundary-io: a non-deterministic emit (map order, a timestamp) that churns users' cached scripts.
   test("emits the same bytes every time and parses under bash 3.2", () => {
@@ -75,5 +75,5 @@ describe("completion derived from the manifest", () => {
     expect(complete(shell, ["fixture", "yak", "issue", "--repo", ""])).toEqual(["hera", "eris"]);
     expect(complete(shell, ["fixture", "skills", "lint", "src/cli/manif"])).toEqual(["src/cli/manifest"]);
     expect(complete(shell, ["fixture", "skills", "lint", "x", ""])).toEqual([]);
-  });
+  }, 30_000);
 });

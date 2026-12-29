@@ -97,6 +97,22 @@ describe("this.jobs named-job scheduler", () => {
     expect(jobsDo.jobs.nextAt("a")).toBeNull()
   })
 
+  // admits: a job failing late in a long pass is retried at once; backoff measured from the pass start
+  it("backs a failed job off from the live clock, not the pass start", async () => {
+    const { harness, jobsDo } = make()
+    jobsDo.outcome.b = "throw"
+    await run(jobsDo.jobs.schedule("a", T0))
+    await run(jobsDo.jobs.schedule("b", T0))
+    jobsDo.during = (self) => {
+      if (self.fires.at(-1)?.[0] === "a") {
+        harness.advanceClock(60_000)
+      }
+    }
+    await jobsDo.alarm()
+    expect(jobsDo.fires).toEqual([["a", T0], ["b", T0]])
+    expect(jobsDo.jobs.nextAt("b")).toBe(T0 + 60_000 + BACKOFF_MS)
+  })
+
   // admits: a cron job runs once and stops; runtime clock
   it("re-arms a cron job to its next tick", async () => {
     const { harness, jobsDo } = make()

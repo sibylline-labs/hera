@@ -3,6 +3,7 @@ import type { OrgId } from "../../core/schema/index.js";
 import {
   HeraDurableObjectBase,
   type HeraOutboxRecord,
+  type HeraStateOutboxRecord,
   type HeraTenantDurableObjectOptions,
   TenantDurableObject,
 } from "../../server/durable-object/index.js";
@@ -19,76 +20,8 @@ import {
   setLastActiveDoHarness,
   type TestDurableObjectHarness,
 } from "./do-state-harness.js";
-import {
-  coerceOutboxRow,
-  type NodeSqliteDatabase,
-  readOutboxFromSqliteDb,
-} from "./sqlite-storage.js";
-
-export type OutboxInspectionTarget =
-  | HeraDurableObjectBase<any, any>
-  | TestDurableObjectHarness
-  | TestTenantDoHarness<any>
-  | DurableObjectState
-  | undefined;
-
-/**
- * Inspects pending `_hera_outbox` records from a `TenantDurableObject`, `TestDurableObjectHarness`,
- * `TestTenantDoHarness`, or `DurableObjectState` (defaults to the most recently created test harness).
- */
-export function inspectOutbox(
-  target?: OutboxInspectionTarget,
-): ReadonlyArray<HeraOutboxRecord> {
-  const effective = (target ?? getLastActiveDoHarness()) as OutboxInspectionTarget;
-  if (effective === undefined) {
-    return [];
-  }
-  if (effective instanceof HeraDurableObjectBase) {
-    return effective.getPendingOutboxRecords() as ReadonlyArray<HeraOutboxRecord>;
-  }
-  if (
-    typeof effective === "object" &&
-    effective !== null &&
-    "instance" in effective &&
-    effective.instance instanceof HeraDurableObjectBase
-  ) {
-    return effective.instance.getPendingOutboxRecords() as ReadonlyArray<HeraOutboxRecord>;
-  }
-  if (
-    typeof effective === "object" &&
-    effective !== null &&
-    "sqliteDb" in effective &&
-    effective.sqliteDb !== undefined
-  ) {
-    return readOutboxFromSqliteDb(
-      (effective as TestDurableObjectHarness).sqliteDb,
-    );
-  }
-  const annotatedState = effective as InternalAnnotatedDoState;
-  if (annotatedState.__heraDoInstance !== undefined) {
-    return annotatedState.__heraDoInstance.getPendingOutboxRecords();
-  }
-  if (annotatedState.__heraSqliteDb !== undefined) {
-    return readOutboxFromSqliteDb(annotatedState.__heraSqliteDb);
-  }
-  if (
-    typeof (effective as DurableObjectState).storage?.sql?.exec === "function"
-  ) {
-    try {
-      const rows = (effective as DurableObjectState).storage.sql
-        .exec(
-          `SELECT id, org_id, event_type, payload_json, request_id, traceparent, attempts, next_attempt_at, last_error, created_at
-           FROM _hera_outbox
-           ORDER BY created_at ASC, id ASC`,
-        )
-        .toArray() as Array<Record<string, unknown>>;
-      return rows.map((row) => coerceOutboxRow(row));
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
+import type { OutboxInspectionTarget } from "./inspect-outbox.js";
+import type { NodeSqliteDatabase } from "./sqlite-storage.js";
 
 export interface TriggerAlarmResult {
   readonly outbox: ReadonlyArray<HeraOutboxRecord>;
@@ -191,7 +124,12 @@ export interface TestTenantDoHarness<
     Record<string, unknown>
   >,
 > {
+  /**
+   * The live object. After `state.abort()`, which `purgeStorage()` ends with, the next read builds a
+   * fresh one over the same storage; a reference taken before it is the old object.
+   */
   readonly instance: Do;
+  /** Same as `instance`. */
   readonly do: Do;
   readonly state: DurableObjectState;
   readonly sqliteDb: NodeSqliteDatabase;
@@ -201,6 +139,7 @@ export interface TestTenantDoHarness<
   readonly advanceClock: (duration: Duration.Input) => number;
   readonly setClock: (timestampMs: number) => number;
   readonly inspectOutbox: () => ReadonlyArray<HeraOutboxRecord>;
+  readonly inspectStateOutbox: () => ReadonlyArray<HeraStateOutboxRecord>;
   readonly triggerAlarm: (
     advanceOrTimestamp?: Duration.Input,
   ) => Promise<TriggerAlarmResult>;
@@ -230,27 +169,42 @@ export function makeTestTenantDoHarness<
     initialTimeMs: options?.initialTimeMs,
     sqliteDb: options?.sqliteDb,
     onSetAlarm: options?.onSetAlarm,
+    onAbort: () => {
+      live = undefined;
+    },
   });
 
   const env = (options?.env ?? {}) as Env;
-  const instance = new DoClass(stateHarness.state, env, options);
-  (stateHarness.state as InternalAnnotatedDoState).__heraDoInstance =
-    instance as unknown as TenantDurableObject<Record<string, unknown>>;
+  let live: Do | undefined;
+  const current = (): Do => {
+    if (live === undefined) {
+      live = new DoClass(stateHarness.state, env, options);
+      stateHarness.sockets.bind(live);
+    }
+    return live;
+  };
+  Object.defineProperty(stateHarness.state, "__heraDoInstance", { get: current });
+  const { orgId } = current();
 
   const result: TestTenantDoHarness<Do> = {
-    instance,
-    do: instance,
+    get instance() {
+      return current();
+    },
+    get do() {
+      return current();
+    },
     state: stateHarness.state,
     sqliteDb: stateHarness.sqliteDb,
     harness: stateHarness,
-    orgId: instance.orgId,
+    orgId,
     nowMs: () => stateHarness.nowMs(),
     advanceClock: (duration: Duration.Input) =>
       stateHarness.advanceClock(duration),
     setClock: (timestampMs: number) => stateHarness.setClock(timestampMs),
-    inspectOutbox: () => instance.getPendingOutboxRecords(),
+    inspectOutbox: () => current().getPendingOutboxRecords(),
+    inspectStateOutbox: () => current().getPendingStateOutboxRecords(),
     triggerAlarm: (advanceOrTimestamp?: Duration.Input) =>
-      triggerAlarm(instance, advanceOrTimestamp),
+      triggerAlarm(current(), advanceOrTimestamp),
   };
 
   setLastActiveDoHarness(result);

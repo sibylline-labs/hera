@@ -22,11 +22,13 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       "hera-tui-vendorable",
       "hera-tui-lazy",
       "hera-alarm-via-driver",
-      "hera-no-global-otel",
       "hera-agent-tool-via-hera",
       "hera-no-isolate-state",
       "hera-cli-manifest-pure",
       "hera-no-global-fetch-mutation",
+      "hera-is-pattern-needs-u-flag",
+      "hera-agent-sql-metered",
+      "hera-callback-answer-via-helper",
     ] as const;
 
     for (const ruleId of expectedRules) {
@@ -56,7 +58,7 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       cwd: repoRoot,
       encoding: "utf8",
     });
-    expect(testOut).toContain("12 passed; 0 failed");
+    expect(testOut).toContain("14 passed; 0 failed");
   });
 
   it("ships skills/hera-sdk/SKILL.md with YAML frontmatter, # WRONG / # RIGHT pairs for all 6 surfaces, and migration guide", () => {

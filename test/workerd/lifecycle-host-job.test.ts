@@ -100,6 +100,15 @@ describe("the composite pass as a Lifecycle host job on workerd", () => {
     expect(settled.compositeJobAt).toBeNull()
   }, 20_000)
 
+  // admits: boundary-io: keyed rows, their shared run or an immediate run break on workerd's SQLite; the node suite runs node:sqlite
+  test("gives one run the due keys that were not cancelled, and runs a job now", async () => {
+    const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FAY"
+    await call(name, "seedKeyed")
+    const settled = await observeUntil(name, (o) => o.seen.length >= 2 && o.compositeJobAt === null)
+    expect([...settled.seen].sort()).toEqual(["job", "job:a:c"])
+    expect(settled.compositeJobAt).toBeNull()
+  }, 20_000)
+
   // admits: a pass writes Hera state after storage was purged under it; runtime state across an await
   test("touches nothing after a deleteAll during the pass", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FAW"

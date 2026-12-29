@@ -3,7 +3,8 @@ import * as Redacted from "effect/Redacted"
 import { request } from "../http/client.js"
 import { RateLimitedError } from "../http/errors.js"
 import type { ResolvedTelemetryConfig } from "./config.js"
-import type { HeraTelemetryExportOutcome } from "./types.js"
+import { callReporter } from "./report.js"
+import type { HeraTelemetryExportOutcome, HeraTelemetryExportReport } from "./types.js"
 
 /**
  * POSTs one OTLP/JSON payload through `HeraHttp.request` (whole-exchange timeout, bounded body).
@@ -37,4 +38,23 @@ export function postOtlp(
       })
     )
   ).catch((): HeraTelemetryExportOutcome => "unreachable")
+}
+
+/**
+ * Encodes one signal, posts it and reports its outcome to `onExport` once. A payload that throws while
+ * it is encoded is `unserializable` and takes nothing else with it. Never rejects.
+ */
+export async function exportSignal(
+  config: ResolvedTelemetryConfig,
+  report: Omit<HeraTelemetryExportReport, "outcome">,
+  payload: () => unknown
+): Promise<void> {
+  let body: string | undefined
+  try {
+    body = JSON.stringify(payload())
+  } catch {
+    body = undefined
+  }
+  const outcome = body === undefined ? "unserializable" : await postOtlp(config, report.signal, body)
+  callReporter(config.onExport, { ...report, outcome })
 }

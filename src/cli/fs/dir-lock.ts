@@ -18,6 +18,12 @@ export interface DirLockOptions {
   readonly lockName?: string | undefined;
   readonly maxAgeMs?: number | undefined;
   readonly nowMs?: (() => number) | undefined;
+  /**
+   * Optional domain liveness check evaluated on a live POSIX holder PID (`isPidAlive(pid)`).
+   * Returning `false` treats the lock as stale (for example, when the OS recycled a crashed
+   * daemon's PID to an unrelated process).
+   */
+  readonly isHolderLive?: ((pid: number) => boolean) | undefined;
 }
 
 export interface DirLockHandle {
@@ -78,7 +84,9 @@ export function acquireDirLockSync(
   // One observation decides both staleness and which lock to break, so a lock swapped in between
   // (other pid, or the same pid on a new inode) is never broken on the old one's evidence.
   const observed = snapshotLock(lockDir);
-  if (observed !== null && isLockStale(observed, maxAgeMs, nowFn())) {
+  const stale =
+    observed !== null && isLockStale(observed, maxAgeMs, nowFn(), opts.isHolderLive);
+  if (stale) {
     if (tryBreakStaleLock(lockDir, observed)) {
       try {
         return makeHandle(createPopulatedLockDir(lockDir));
@@ -88,7 +96,9 @@ export function acquireDirLockSync(
     }
   }
 
-  const holder = observed?.pid ?? readHolderPid(pidFile);
+  const holder = stale
+    ? (readHolderPid(pidFile) ?? observed?.pid)
+    : (observed?.pid ?? readHolderPid(pidFile));
   throw ErisError.operational(ErrorSlug.make("lock-held"), {
     what: `Directory lock ${lockDir} is already held${holder ? ` by pid ${holder}` : ""}`,
     fix: `Wait for the active eris process${holder ? ` (pid ${holder})` : ""} to finish, or remove ${lockDir} if it is stale.`,

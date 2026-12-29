@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { Miniflare } from "miniflare"
+import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 
 /**
@@ -39,6 +39,15 @@ beforeAll(async () => {
     scriptPath: join(outDir, "sse-worker.js"),
     compatibilityDate: "2026-07-01",
     compatibilityFlags: ["enable_request_signal"],
+    serviceBindings: {
+      // One event, then silence.
+      UPSTREAM: () =>
+        new MiniflareResponse(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => controller.enqueue(new TextEncoder().encode("data: one\n\n")),
+          })
+        ),
+    },
   })
   await mf.ready
 }, 30_000)
@@ -78,5 +87,12 @@ describe("HeraHttp.sse on workerd", () => {
     await reader.cancel().catch(() => {})
     client.abort()
     await expect.poll(status, { timeout: 5_000, interval: 50 }).toEqual({ signalAborted: true, outcome: "cancelled" })
+  })
+
+  // admits: workerd rejects the read an abort cancels, where Node resolves it as done; read as a
+  // transport failure, a deadline would surface as `ReadFailed`.
+  test("sseRead throws the signal's reason when aborted while it waits on a fetched body", async () => {
+    const response = await mf!.dispatchFetch("http://smoke/read")
+    expect(await response.json()).toEqual({ events: ["one"], error: "TimeoutError" })
   })
 })

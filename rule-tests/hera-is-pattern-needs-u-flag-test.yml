@@ -1,0 +1,19 @@
+id: hera-is-pattern-needs-u-flag
+valid:
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/u);
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/gu);
+  - |
+    const a = Schema.isPattern(PATTERN);
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/gu, {});
+invalid:
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/, {});
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/);
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/i);
+  - |
+    const a = Schema.isPattern(/^[a-z]+$/iu);

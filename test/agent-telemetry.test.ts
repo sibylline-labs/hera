@@ -4,7 +4,7 @@ import * as Redacted from "effect/Redacted"
 import { describe, expect, it } from "vitest"
 import { HeraAgentTelemetry } from "../src/server/agent/telemetry/index.js"
 import { GITLEAKS_FIXTURES } from "./fixtures/gitleaks-secrets.js"
-import { attr, rig } from "./agent-telemetry-helpers.js"
+import { rig } from "./agent-telemetry-helpers.js"
 
 const SECRET = GITLEAKS_FIXTURES["github-pat"]!
 
@@ -68,13 +68,13 @@ describe("HeraAgentTelemetry", () => {
     const spans = r.spans()
     expect(spans.map((s) => s.name).sort()).toEqual(["chat gemma-4", "execute_tool lookup_canon", "invoke_agent canon-contradiction"])
     const chat = spans.find((s) => s.name.startsWith("chat"))!
-    expect(attr(chat, "gen_ai.conversation.id")).toBe("org-1/7")
-    expect(attr(chat, "gen_ai.usage.input_tokens")).toBe("120")
-    expect(attr(chat, "gen_ai.usage.output_tokens")).toBe("30")
+    expect(chat.attributes["gen_ai.conversation.id"]).toBe("org-1/7")
+    expect(chat.attributes["gen_ai.usage.input_tokens"]).toBe(120)
+    expect(chat.attributes["gen_ai.usage.output_tokens"]).toBe(30)
     const tool = spans.find((s) => s.name.startsWith("execute_tool"))!
-    expect(attr(tool, "gen_ai.tool.name")).toBe("lookup_canon")
-    expect(attr(tool, "gen_ai.operation.name")).toBe("execute_tool")
-    expect(spans.every((s) => attr(s, "hera.tenant") === "org-1")).toBe(true)
+    expect(tool.attributes["gen_ai.tool.name"]).toBe("lookup_canon")
+    expect(tool.attributes["gen_ai.operation.name"]).toBe("execute_tool")
+    expect(spans.every((s) => s.attributes["hera.tenant"] === "org-1")).toBe(true)
   })
 
   // admits: AC: no gen_ai.*.messages attribute leaves with export off, even when the host passes messages.
@@ -94,9 +94,9 @@ describe("HeraAgentTelemetry", () => {
     await r.telemetry.flush()
     await r.settle()
     const invoke = r.spans().find((s) => s.name.startsWith("invoke_agent"))!
-    expect(attr(invoke, "gen_ai.input.messages")).toContain("[REDACTED]")
-    expect(attr(invoke, "gen_ai.input.messages")).toContain("key ")
-    expect(attr(invoke, "gen_ai.output.messages")).toContain("done")
+    expect(invoke.attributes["gen_ai.input.messages"]).toContain("[REDACTED]")
+    expect(invoke.attributes["gen_ai.input.messages"]).toContain("key ")
+    expect(invoke.attributes["gen_ai.output.messages"]).toContain("done")
     expect(r.bodies.join("")).not.toContain(SECRET)
   })
 

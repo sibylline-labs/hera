@@ -5,12 +5,12 @@ import { summarizeRedactedReason } from "../sql/storage-adapter.js"
 import { HeraSqlError, type SyncEffect } from "../types.js"
 import { type HeraOutboxDrainResult, type HeraOutboxOrdering } from "./types.js"
 import { clampAlarmAt, computeCompositeAlarmAt } from "./alarm-slot.js"
-import { liftSinkOrHookResult } from "./sink-result.js"
+import { liftCallbackResult } from "../../../core/fn/callback-result.js"
 import { clearDomainAlarmMeta, readDomainAlarmAt } from "./store.js"
 
 /**
- * One composite alarm pass: drain the outbox, run the domain hook when its slot is due, run the
- * named jobs that are due, re-arm.
+ * One composite alarm pass: drain the outbox, then the state outbox, run the domain hook when its slot is due, run the
+ * named jobs and then the operations that are due, re-arm.
  *
  * Invariants:
  *  - A failing hook leaves the domain slot due at `now + alarmErrorBackoffMs`, so the next alarm
@@ -18,9 +18,10 @@ import { clearDomainAlarmMeta, readDomainAlarmAt } from "./store.js"
  *  - The hook's returned time never moves a slot armed while the hook awaited later: the slot is
  *    cleared before the hook, so any slot present after it was armed mid-pass, and the earlier wins.
  *  - Storage purged during the pass (`deleteAll`) is never touched again: no slot, no arm.
- *  - Every arm is clamped to `>= now + 1`, and goes through `arm` (the object's `AlarmDriver`, or the
+ *  - Every arm is clamped to `>= now + 1` by the clock at arm time (a pass can outlast its own start
+ *    time by minutes), and goes through `arm` (the object's `AlarmDriver`, or the
  *    recorder `runCompositePass` answers from).
- *  - A failing hook does not starve the jobs: they run, then the hook's cause reaches the recovery.
+ *  - A failing hook does not starve the jobs or the operations: they run, then the hook's cause reaches the recovery.
  */
 export function runCompositeAlarmEffect(options: {
   /** The storage the pass's SQL lives in; never its platform alarm. */
@@ -29,16 +30,20 @@ export function runCompositeAlarmEffect(options: {
   readonly arm: (atMs: number) => Promise<void>
   readonly logFields: Readonly<Record<string, unknown>>
   readonly service: string
+  /** The pass's start: what is due, and the time hooks and jobs are given. */
   readonly nowMs: number
+  /** The live clock, read when the pass arms. */
+  readonly now: () => number
   readonly alarmErrorBackoffMs: number
   readonly logger: HeraLogger
   readonly drainOutbox: (nowMs: number) => Effect.Effect<HeraOutboxDrainResult, never, never>
+  readonly drainStateOutbox: (nowMs: number) => Effect.Effect<HeraOutboxDrainResult, never, never>
   readonly onDomainAlarm: (
     nowMs: number
   ) => Effect.Effect<number | void, unknown, never> | Promise<number | void> | number | void
   readonly scheduleDomainAlarm: (atMs: number) => SyncEffect<void, HeraSqlError>
-  /** One pass over the named jobs due at `nowMs`; a storage failure is its only failure. */
-  readonly runDueJobs: (nowMs: number) => Effect.Effect<void, HeraSqlError, never>
+  /** One pass over the named jobs, then the operations, due at `nowMs`; a storage failure is its only failure. */
+  readonly runDueWork: (nowMs: number) => Effect.Effect<void, HeraSqlError, never>
   /** False once storage was purged (`deleteAll`): nothing is left to re-arm for. */
   readonly isInitialized: () => boolean
   readonly ordering: HeraOutboxOrdering
@@ -56,6 +61,10 @@ export function runCompositeAlarmEffect(options: {
     if (!options.isInitialized()) {
       return
     }
+    yield* options.drainStateOutbox(nowMs)
+    if (!options.isInitialized()) {
+      return
+    }
 
     let hookFailure: Cause.Cause<unknown> | undefined
     const domainDueAt = readDomainAlarmAt(storage.sql)
@@ -65,20 +74,20 @@ export function runCompositeAlarmEffect(options: {
         Effect.try({
           try: () => options.onDomainAlarm(nowMs),
           catch: (err) => err,
-        }).pipe(Effect.flatMap((res) => liftSinkOrHookResult(res)))
+        }).pipe(Effect.flatMap((res) => liftCallbackResult(res)))
       )
       if (!options.isInitialized()) {
         return
       }
       if (hookExit._tag === "Failure") {
-        yield* armDomainEarliest(nowMs + options.alarmErrorBackoffMs)
+        yield* armDomainEarliest(options.now() + options.alarmErrorBackoffMs)
         hookFailure = hookExit.cause
       } else if (typeof hookExit.value === "number" && Number.isFinite(hookExit.value)) {
         yield* armDomainEarliest(hookExit.value)
       }
     }
 
-    yield* options.runDueJobs(nowMs)
+    yield* options.runDueWork(nowMs)
     if (!options.isInitialized()) {
       return
     }
@@ -89,7 +98,7 @@ export function runCompositeAlarmEffect(options: {
     const nextCompositeAt = computeCompositeAlarmAt(storage.sql, options.ordering)
     if (nextCompositeAt !== null) {
       yield* Effect.tryPromise({
-        try: () => options.arm(clampAlarmAt(nextCompositeAt, nowMs)),
+        try: () => options.arm(clampAlarmAt(nextCompositeAt, options.now())),
         catch: (err) => err,
       })
     }
@@ -109,10 +118,11 @@ export function runCompositeAlarmEffect(options: {
           return
         }
 
-        const fallbackAt = nowMs + options.alarmErrorBackoffMs
+        const armedFromMs = options.now()
+        const fallbackAt = armedFromMs + options.alarmErrorBackoffMs
         const pendingAt = computeCompositeAlarmAt(storage.sql, options.ordering)
         const recoveryAt =
-          pendingAt !== null ? Math.min(clampAlarmAt(pendingAt, nowMs), fallbackAt) : fallbackAt
+          pendingAt !== null ? Math.min(clampAlarmAt(pendingAt, armedFromMs), fallbackAt) : fallbackAt
 
         yield* Effect.tryPromise({
           try: () => options.arm(recoveryAt),

@@ -1,11 +1,12 @@
 import type { TelemetryCarrier, TelemetryContext } from "@earendil-works/pi-telemetry"
 import { describe, expect, it } from "vitest"
-import { type OtlpSpan, rig } from "./agent-telemetry-helpers.js"
+import { type CapturedOtlpSpan } from "../src/testing/telemetry/index.js"
+import { rig } from "./agent-telemetry-helpers.js"
 
 const chat = (model: string) => ({ name: "pi.ai.request", attributes: { provider: "g", model, api: "a" } })
 
 /** Parent ids among `spans` that no span in `spans` carries, besides `allowed`. */
-function dangling(spans: ReadonlyArray<OtlpSpan>, allowed: ReadonlyArray<string> = []): ReadonlyArray<string> {
+function dangling(spans: ReadonlyArray<CapturedOtlpSpan>, allowed: ReadonlyArray<string> = []): ReadonlyArray<string> {
   const ids = new Set([...spans.map((s) => s.spanId), ...allowed])
   return spans.map((s) => s.parentSpanId).filter((id): id is string => id !== undefined && !ids.has(id))
 }

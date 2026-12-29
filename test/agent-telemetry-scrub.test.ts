@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { GITLEAKS_RULES } from "../src/core/logger/index.js"
 import { GITLEAKS_FIXTURES } from "./fixtures/gitleaks-secrets.js"
-import { attr, rig } from "./agent-telemetry-helpers.js"
+import { rig } from "./agent-telemetry-helpers.js"
 
 /** Puts `secret` in every place a span carries text, then exports through the real pipeline. */
 async function exportWithSecret(secret: string): Promise<string> {
@@ -63,9 +63,9 @@ describe("export scrubbing", () => {
     })
     await r.telemetry.flush()
     const span = r.spans()[0]!
-    expect(attr(span, "x.authorization")).toBe("[REDACTED]")
-    expect(attr(span, "gen_ai.usage.input_tokens")).toBe("10")
-    expect(attr(span, "gen_ai.usage.output_tokens")).toBe("5")
+    expect(span.attributes["x.authorization"]).toBe("[REDACTED]")
+    expect(span.attributes["gen_ai.usage.input_tokens"]).toBe(10)
+    expect(span.attributes["gen_ai.usage.output_tokens"]).toBe(5)
   })
 
   // admits: content arriving as span events, not attributes, must also be dropped when export is off.
@@ -97,7 +97,7 @@ describe("export scrubbing", () => {
       const r = rig({ contentExport })
       r.telemetry.invokeAgent({ agent: "a", conversationId: 1, attributes: content, startMs: 1, endMs: 2 })
       await r.telemetry.flush()
-      const keys = (r.spans()[0]!.attributes ?? []).map((a) => a.key)
+      const keys = Object.keys(r.spans()[0]!.attributes)
       expect(keys.includes("gen_ai.request.model")).toBe(true)
       for (const key of Object.keys(content).filter((k) => k !== "gen_ai.request.model")) {
         expect(keys.includes(key), `${key} with contentExport=${contentExport}`).toBe(contentExport)
@@ -110,7 +110,7 @@ describe("export scrubbing", () => {
     const r = rig()
     r.telemetry.invokeAgent({ agent: "a", conversationId: 1, attributes: { password: ["hunter2plain"] }, startMs: 1, endMs: 2 })
     await r.telemetry.flush()
-    expect(attr(r.spans()[0]!, "password")).toBe("[REDACTED]")
+    expect(r.spans()[0]!.attributes["password"]).toBe("[REDACTED]")
     expect(r.bodies.join("")).not.toContain("hunter2plain")
   })
 })

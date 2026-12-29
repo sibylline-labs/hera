@@ -1,5 +1,6 @@
 import { hasSqlTable } from "../sql/storage-adapter.js"
 import { type HeraLegacyMigrationLedger, type HeraMigration, HeraSqlError } from "../types.js"
+import { createInitializedCache } from "./init-cache.js"
 import { hasLegacyLedger, validateLegacyLedger } from "./legacy-ledger.js"
 import {
   applyStorageInitialization,
@@ -12,8 +13,9 @@ import {
  * Lazy storage initialisation for a tenant Durable Object.
  *
  * Invariants:
- *  - Initialised means `_hera_migrations` is a table. It is probed on every call and never cached,
- *    so a `ctx.storage.deleteAll()` is seen at once and the next write initialises again.
+ *  - Initialised means `_hera_migrations` is a table. A `true` probe is cached (`init-cache.ts`);
+ *    `ctx.storage.deleteAll()` clears it at once, so the next write initialises again, and a probe
+ *    that could see a not-yet-committed initialisation is never cached.
  *  - Construction and reads write nothing to an object that has no state. On wake, an object that
  *    already holds `_hera_migrations`, the legacy ledger or harness-deferred seed SQL is brought to
  *    the end of its migrations under `blockConcurrencyWhile`, so its reads see the current schema.
@@ -38,18 +40,17 @@ export function createStorageInitializer(options: {
   const sorted = validateMigrationDescriptors(options.migrations)
   const legacyLedger = validateLegacyLedger(options.legacyLedger)
 
-  const isInitialized = (): boolean => hasSqlTable(ctx.storage.sql, HERA_MIGRATIONS_TABLE)
+  const cache = createInitializedCache(ctx.storage, () => hasSqlTable(ctx.storage.sql, HERA_MIGRATIONS_TABLE))
+  const { isInitialized } = cache
+  const apply = (): void => {
+    cache.noteInitialization()
+    applyStorageInitialization(ctx, sorted, now, legacyLedger)
+  }
   const ensureInline = (): void => {
-    if (!isInitialized()) {
-      applyStorageInitialization(ctx, sorted, now, legacyLedger)
-    }
+    if (!isInitialized()) apply()
   }
   const ensure = (): void => {
-    if (!isInitialized()) {
-      ctx.storage.transactionSync(() => {
-        applyStorageInitialization(ctx, sorted, now, legacyLedger)
-      })
-    }
+    if (!isInitialized()) ctx.storage.transactionSync(apply)
   }
 
   const hasPendingSeed = (): boolean =>
@@ -57,9 +58,7 @@ export function createStorageInitializer(options: {
 
   runWithBlockConcurrency(ctx, () => {
     if (isInitialized() || hasLegacyLedger(ctx.storage.sql, legacyLedger) || hasPendingSeed()) {
-      ctx.storage.transactionSync(() => {
-        applyStorageInitialization(ctx, sorted, now, legacyLedger)
-      })
+      ctx.storage.transactionSync(apply)
     }
   })
 

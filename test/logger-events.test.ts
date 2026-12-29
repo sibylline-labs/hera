@@ -4,6 +4,7 @@ import {
   createHeraLogger,
   type HeraEventLogger,
   type HeraEventLoggerSync,
+  type LogEntry,
   type LogLevel,
 } from "../src/index"
 
@@ -144,5 +145,29 @@ describe("createHeraLogger({ events })", () => {
     failed(other.sync)
     const typed: HeraEventLogger<ProbeEvent> = logger
     expect(typed).toBe(logger)
+  })
+})
+
+describe("plain HeraLogger event key", () => {
+  // admits: integration: a Hera line written through a plain HeraLogger omits `event`, so alerts selecting on it miss it; every site funnels through this writer
+  it("writes event equal to msg on every level, and a caller's own event wins", async () => {
+    const entries: Array<LogEntry> = []
+    const logger = createHeraLogger({ service: "yak", sink: (_line, entry) => entries.push(entry) })
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      await Effect.runPromise(logger[level](`hera.probe.${level}`, { n: 1 }))
+      await Effect.runPromise(logger[level](`hera.probe.${level}`))
+    }
+    await Effect.runPromise(logger.info("hera.probe.msg", { event: "caller.event" }))
+    expect(entries.slice(0, 8).map((entry) => entry.event === entry.msg)).toEqual(Array(8).fill(true))
+    expect(entries[8]?.event).toBe("caller.event")
+  })
+
+  // admits: integration: unreadable call fields drop the whole field set, and `event` must still reach the alert selector; the guard is a runtime path
+  it("keeps event when the call's fields cannot be read", async () => {
+    const entries: Array<LogEntry> = []
+    const logger = createHeraLogger({ service: "yak", sink: (_line, entry) => entries.push(entry) })
+    const hostile = new Proxy({}, { ownKeys: () => { throw new Error("boom") }, get: () => { throw new Error("boom") } })
+    await Effect.runPromise(logger.error("hera.probe.unreadable", hostile as Record<string, unknown>))
+    expect(entries[0]).toMatchObject({ msg: "hera.probe.unreadable", event: "hera.probe.unreadable", log_error: "unserializable_metadata" })
   })
 })

@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { isEffectResult } from "../../core/fn/callback-result.js";
 import type * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import {
@@ -83,7 +84,7 @@ export function withTestCtx(
   first?: Effect.Effect<unknown, unknown, unknown> | Partial<HeraCtxShape>,
   second?: Partial<HeraCtxShape>,
 ): unknown {
-  if (Effect.isEffect(first)) {
+  if (isEffectResult(first)) {
     const layer = HeraCtx.layer(makeTestCtx(second));
     return Effect.provide(first, layer);
   }
@@ -111,7 +112,7 @@ export function withTestTenantCtx(
     | Partial<HeraTenantCtxShape>,
   second?: Partial<HeraTenantCtxShape>,
 ): unknown {
-  if (Effect.isEffect(first)) {
+  if (isEffectResult(first)) {
     const layer = HeraTenantCtx.layer(makeTestTenantCtx(second));
     return Effect.provide(first, layer);
   }
@@ -137,7 +138,7 @@ export function withTestEnv(
   first: Effect.Effect<unknown, unknown, unknown> | EnvSource,
   second?: EnvSource,
 ): unknown {
-  if (Effect.isEffect(first)) {
+  if (isEffectResult(first)) {
     return Effect.provide(first, HeraConfig.layer(second));
   }
   const envLayer = HeraConfig.layer(first);

@@ -171,7 +171,7 @@ describe("Hera.httpRpcMethod / Hera.httpRpcClient", () => {
     expect(calls).toBe(0)
   })
 
-  // admits: integration: isHeraRpcResult reads a raw 4xx Response as a failure envelope; the client must normalise it first
+  // admits: integration: httpRpcClient normalises both a legacy raw Response (applying maxBytes) and a bare HttpRpcReply into a Response
   it("reads a raw Response and a bare HttpRpcReply from a callee on the previous shape", async () => {
     const raw = Hera.httpRpcClient({ handle: async () => new Response("gone", { status: 404 }) })
     const fromRaw = await Effect.runPromise(raw.fetch(new Request("https://old.test/")))

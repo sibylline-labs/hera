@@ -26,3 +26,9 @@ export {
   type WriteFileAtomicOptions,
   writeFileAtomic,
 } from "./write-file-atomic.js";
+export {
+  type SwapDirInput,
+  type SwapDirResult,
+  type SwapDirStep,
+  swapDirAtomic,
+} from "./swap-dir-atomic.js";

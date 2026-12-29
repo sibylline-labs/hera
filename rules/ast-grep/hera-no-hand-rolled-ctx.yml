@@ -15,6 +15,8 @@ files:
 ignores:
   - "src/core/context/**"
   - "src/core/logger/**"
+  # Reads the request id off an upstream's response, not off the request being served.
+  - "src/core/http/refusal-read.ts"
   - "src/server/routes/**"
   - "src/testing/**"
 rule:

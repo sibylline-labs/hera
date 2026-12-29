@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect"
+import { isEffectResult } from "../../core/fn/callback-result.js"
 import * as Option from "effect/Option"
 import type * as Schema from "effect/Schema"
 import {
@@ -10,16 +11,22 @@ import type {
   AnyHeraDefinedError,
   HeraError,
 } from "../../core/errors/index.js"
+import { rpcCtxLayer } from "../rpc/ctx-layer.js"
 import { decodeRouteRequestParts } from "./body.js"
 import { assertRouteBodyOptions } from "./request-body.js"
 import { enforceMethod, resolveRequestId } from "./headers.js"
-import { runRouteInvocation } from "./route-telemetry.js"
+import {
+  reportRouteDefectInFiber,
+  runRouteInvocation,
+  wrapRouteWithLayerAndSpan,
+} from "./route-telemetry.js"
 import {
   attachRouteProperties,
   exitToBoundaryResponse,
   type RouteBoundary,
 } from "./response.js"
 import type {
+  HeraPublicRouteAllowedEnv,
   HeraPublicRouteContext,
   HeraPublicRouteEnv,
   HeraPublicRouteSpec,
@@ -65,6 +72,15 @@ function buildPublicRouteEffect<
     service: invokeOptions?.heraCtx?.service ?? serviceName,
   }
 
+  const reportDefect = reportRouteDefectInFiber(
+    boundary,
+    () => ({
+      orgId: Option.getOrUndefined(heraCtx.orgId),
+      service: heraCtx.service,
+    }),
+    operationName
+  )
+
   const program = Effect.gen(function* () {
     yield* enforceMethod(spec.method, request.method, requestId)
 
@@ -99,18 +115,21 @@ function buildPublicRouteEffect<
         : {}),
     })
 
-    return yield* spec.handler(routeCtx)
+    return yield* spec.handler(
+      routeCtx as unknown as Parameters<typeof spec.handler>[0]
+    )
   }).pipe(
-    Effect.withSpan(operationName),
-    Effect.provide(HeraCtx.layer(heraCtx))
+    Effect.onExit(reportDefect),
+    Effect.provide(rpcCtxLayer(heraCtx, undefined))
   )
 
-  const withUserLayer =
-    invokeOptions?.layer !== undefined
-      ? Effect.provide(program, invokeOptions.layer)
-      : program
-
-  return withUserLayer as Effect.Effect<
+  return wrapRouteWithLayerAndSpan(program, {
+    operationName,
+    userLayer: invokeOptions?.layer,
+    boundary,
+    fallbackCtx: () => ({ heraCtx, tenantCtx: undefined }),
+    reportDefect,
+  }) as Effect.Effect<
     A,
     HeraError | AnyHeraDefinedError,
     Exclude<R, HeraCtx | HeraTenantCtx>
@@ -149,7 +168,8 @@ export function publicRoute<
     A,
     E,
     R
-  >
+  > &
+    ([R] extends [HeraPublicRouteAllowedEnv<R>] ? unknown : never)
 ): HeraRoute<A, R>
 export function publicRoute<
   ParamsSchema extends Schema.Top | undefined = undefined,
@@ -175,7 +195,7 @@ export function publicRoute<
         ...args: ReadonlyArray<never>
       ) => Effect.Effect<unknown, unknown, HeraPublicRouteEnv>)
 ): unknown {
-  if (typeof specOrTarget === "function" || Effect.isEffect(specOrTarget)) {
+  if (typeof specOrTarget === "function" || isEffectResult(specOrTarget)) {
     return specOrTarget
   }
   const spec = specOrTarget
@@ -205,24 +225,29 @@ export function publicRoute<
       request,
       invokeOptions?.heraCtx?.requestId
     )
+    const boundary: RouteBoundary = {
+      requestId,
+      onDefect: invokeOptions?.onDefect ?? spec.onDefect,
+    }
     const effect = buildPublicRouteEffect(
       spec,
       serviceName,
       operationName,
       request,
       invokeOptions,
-      { requestId }
+      boundary
     ) as Effect.Effect<A, unknown, never>
     const callerOrgId = invokeOptions?.heraCtx?.orgId
     return runRouteInvocation(request, operationName, invokeOptions, effect, (exit) =>
       exitToBoundaryResponse(exit, {
         status: successStatus,
+        method: spec.method,
         requestId,
         orgId:
           callerOrgId !== undefined ? Option.getOrUndefined(callerOrgId) : undefined,
         service: invokeOptions?.heraCtx?.service ?? serviceName,
         operationName,
-        onDefect: invokeOptions?.onDefect ?? spec.onDefect,
+        onDefect: boundary.defectReported === true ? undefined : boundary.onDefect,
       })
     )
   }

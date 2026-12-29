@@ -105,15 +105,15 @@ Each scope (a channel, a repository, a project) has a posture:
 
 | Posture | Allows |
 |---|---|
-| `shadow` (the default) | nothing; decide, and record what you would have done |
+| `shadow` (the default) | nothing nobody asked for; decide, and record what you would have done |
 | `propose` | uninvited posts, and proposals that wait for a confirmation |
 | `autonomous_safe` | also `autonomous` work, which you limit to what is safe without one |
 
-A reply to someone who spoke to the agent directly is not uninvited and needs no permit.
+A post somebody asked for needs no posture: see [Posts somebody asked for](#posts-somebody-asked-for).
 
 ### The trust boundary
 
-Every decision takes `trust`: `internal`, `untrusted` or `external`. You classify it, because only the consumer knows what makes a scope external on its source, and Hera never stores it. Anything but `internal` reads `shadow`, whatever posture is stored: `policy` reports it, `reserve` refuses with `reason: "trust"`, and `claimProposal` answers `null`. When you cannot tell, pass `external`.
+Every decision takes `trust`: `internal`, `untrusted` or `external`. You classify it, because only the consumer knows what makes a scope external on its source, and Hera never stores it. Anything but `internal` reads `shadow`, whatever posture is stored: `policy` reports it, `reserve` refuses every kind with `reason: "trust"`, and `claimProposal` and `proposalStatus` answer `null`. When you cannot tell, pass `external`.
 
 ### Reserve, post, confirm, settle
 
@@ -169,11 +169,63 @@ export const confirm = Hera.fn("Ambient.confirm")(function* (
 });
 ```
 
-- **`reserve`** re-reads the posture and the day's spend in the transaction that records the post, so nothing is granted after a mute commits. Budgets count per scope and UTC day: `uninvited` posts against `dailyUninvitedBudget`, `proposal` and `autonomous` against `dailyProposalBudget`.
+- **`reserve`** re-reads the posture and the day's spend in the transaction that records the post, so nothing uninvited is granted after a mute commits. Budgets count per scope and UTC day: `uninvited` posts against `dailyUninvitedBudget`, `proposal` and `autonomous` against `dailyProposalBudget`. The invited kinds count against neither.
 - **`markPosted`** records the id a reaction will name (`ref`, unique in its scope) and opens a proposal. **`release`** forgets a post that never went up and gives its budget back.
 - **`claimProposal`** leases the proposal for `leaseMs`. Of any number of concurrent confirmations, one gets the claim and the rest get `null`. A lease that lapses may be claimed again, so a crashed run can be confirmed a second time: pass `claim.id` to the work as its idempotency key.
+- **`proposalStatus`** reads the message `ref` without claiming it: `"open"` when a confirmation now would get the claim, `"claimed"` while another confirmation holds the lease, and `null` when it is no proposal, is settled or has expired. It writes nothing, so use it to tell a reaction on a live proposal from any other reaction, and still act only on a claim.
 - **`settleProposal`** with a receipt deletes the payload; with `null` it re-opens the proposal. It answers `false` to a claimer whose lease was taken over.
 - **`expire`** deletes the payload of every proposal left unsettled for `proposalTtlMs` (default 7 days), sparing a live claim. `reserve` and `claimProposal` run it too, but a quiet scope calls neither, so arm the `expire` job of §1 when you reserve: `jobs.schedule("expire", at)`, with `at` from `nextExpiryAt` in the same transaction.
+
+### Posts somebody asked for
+
+Two kinds answer a request from a person in the scope. `reserve` grants them in any posture, `shadow` included, with no budget, as long as the scope is `internal`:
+
+| Kind | Use it for | After `markPosted` |
+|---|---|---|
+| `invited_proposal` | a proposal somebody asked the agent for; takes `workKind` and `payload` | waits for a confirmation, claimed and settled as any proposal |
+| `invited_reply` | an answer to somebody who spoke to the agent | done; feedback on it still moves the scope |
+
+```ts
+import { Hera, HeraAmbient, type HeraAmbientTrust, type HeraSqlClient } from "@sibylline-labs/hera";
+
+const WINDOW = HeraAmbient.burstWindow();
+const PERMIT = HeraAmbient.permit();
+
+/** A message as your source delivered it, its signature already checked. */
+interface Delivery {
+  readonly scope: string;
+  readonly messageId: string;
+  readonly authorIsPerson: boolean;
+  readonly mentionsAgent: boolean;
+}
+
+export const reserveReply = Hera.fn("Ambient.reserveReply")(function* (
+  db: HeraSqlClient,
+  asked: Delivery,
+  trust: HeraAmbientTrust,
+  now: number,
+) {
+  if (!asked.authorIsPerson || !asked.mentionsAgent) return null; // nobody asked: reserve it as `uninvited`
+  return yield* db.transactSync((tx) =>
+    tx.gen(function* () {
+      const claim = { scope: asked.scope, key: asked.messageId, kind: "invited" };
+      if (!(yield* WINDOW.claimOnce(tx, claim, now))) return null; // this request already has its post
+      return yield* PERMIT.reserve(tx, { scope: asked.scope, trust, kind: "invited_reply" }, now);
+    }),
+  );
+});
+```
+
+Hera cannot check that anybody asked. An invited kind skips the posture and both budgets, so on a post nobody asked for it is a way around them. Before you reserve one, prove all of this from the event your source delivered, never from a model's output or from the text of the message:
+
+- **A person asked.** The author is a member of the scope: not a bot, not the agent itself, not a schedule.
+- **They asked the agent.** They mentioned it, wrote to it directly or replied to its post. A message the agent only overheard is `uninvited`, however much it reads like a question.
+- **They asked here.** The request came from the scope you are posting to, and that scope is `internal` now.
+- **This post is the answer, once.** One request gets one post. `claimOnce` on the request's message id, in the transaction that reserves, holds a redelivered event to that. It remembers a request for `dedupTtlMs`.
+
+If any of these is missing, reserve `uninvited` or `proposal` and let the posture decide. A confirmation still guards the work: an invited proposal does nothing until somebody confirms it.
+
+An invited post is recorded like any other, so `markPosted`, `release`, `recordFeedback` and `expire` work on it. `mute` does not stop one, since a muted scope reads `shadow`. An agent that must stay silent there even when spoken to reads `policy` first and stops on `posture: "shadow"`.
 
 ### Posture, mute and social backoff
 
@@ -187,7 +239,7 @@ The permit holds two floors for your decider to compare its scores with, `replyF
 | `negative` | +0.07 | −1 |
 | `ignored` | +0.05 | −1 |
 
-Every post moves `replyFloor`; only a proposal or autonomous work also moves `workFloor`. Nothing leaves its bounds (by default `replyFloor` 0.75 to 0.98, `workFloor` 0.8 to 0.98, the budget 0 to 10). With the default steps a budget that has reached 0 stays there until `setPosture`. `steps` and `bounds` change all of this, and a step that would loosen on bad feedback is refused. `HeraAmbientPermit.calibrateFloors` is the same arithmetic as a pure function.
+Every post moves `replyFloor` and the uninvited budget, invited ones included; only a proposal of either kind or autonomous work also moves `workFloor`. Feedback keeps the posture and its `actor`. In a scope nobody has set, it starts from the permit's defaults and leaves the scope in `shadow`. Nothing leaves its bounds (by default `replyFloor` 0.75 to 0.98, `workFloor` 0.8 to 0.98, the budget 0 to 10). With the default steps a budget that has reached 0 stays there until `setPosture`. `steps` and `bounds` change all of this, and a step that would loosen on bad feedback is refused. `HeraAmbientPermit.calibrateFloors` is the same arithmetic as a pure function.
 
 A bad option throws `HeraAmbientConfigError` when the module loads.
 

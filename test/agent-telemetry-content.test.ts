@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest"
 import { recordChatContent, recordToolContent } from "../src/server/agent/telemetry/content-recorder.js"
 import { capJson, capText, inputMessagesOf, MAX_PART_CHARS, systemInstructionsOf } from "../src/server/agent/telemetry/genai-content.js"
 import { GITLEAKS_FIXTURES } from "./fixtures/gitleaks-secrets.js"
-import { attr, rig, type OtlpSpan } from "./agent-telemetry-helpers.js"
+import { type CapturedOtlpSpan } from "../src/testing/telemetry/index.js"
+import { rig } from "./agent-telemetry-helpers.js"
 
 const SECRET = GITLEAKS_FIXTURES["github-pat"]!
 const CONTENT_KEYS = [
@@ -37,7 +38,7 @@ const reply: AssistantMessage = {
 }
 
 /** One model turn and one tool call through the Pi adapter, content recorded at both seams. */
-async function run(contentExport: boolean): Promise<OtlpSpan[]> {
+async function run(contentExport: boolean): Promise<ReadonlyArray<CapturedOtlpSpan>> {
   const r = rig({ contentExport })
   const { context } = r.telemetry
   await context.startSpan({ name: "pi.durable.phase", attributes: { phase: "model", "conversation.id": 1 } }, async (phase) => {
@@ -54,7 +55,7 @@ async function run(contentExport: boolean): Promise<OtlpSpan[]> {
   return r.spans()
 }
 
-const keysOf = (span: OtlpSpan | undefined) => (span?.attributes ?? []).map((a) => a.key)
+const keysOf = (span: CapturedOtlpSpan | undefined) => Object.keys(span?.attributes ?? {})
 
 describe("GenAI content on chat and execute_tool spans", () => {
   // admits: content leaking for a metadata-only org, or missing for an opted-in one; the gate is a runtime switch per telemetry instance.
@@ -62,19 +63,19 @@ describe("GenAI content on chat and execute_tool spans", () => {
     const on = await run(true)
     const chat = on.find((s) => s.name === "chat m")
     const tool = on.find((s) => s.name === "execute_tool lookup")
-    expect(JSON.parse(attr(chat!, "gen_ai.system_instructions")!)).toEqual([
+    expect(JSON.parse(String(chat!.attributes["gen_ai.system_instructions"]))).toEqual([
       { type: "text", content: "You resolve Canon entries." },
       { type: "text", content: "<tools>apply</tools>" },
     ])
-    const input = JSON.parse(attr(chat!, "gen_ai.input.messages")!) as Array<{ role: string; parts: Array<Record<string, unknown>> }>
+    const input = JSON.parse(String(chat!.attributes["gen_ai.input.messages"])) as Array<{ role: string; parts: Array<Record<string, unknown>> }>
     expect(input.map((m) => m.role)).toEqual(["user", "assistant", "tool"])
     expect(input[1]!.parts[0]).toEqual({ type: "tool_call", id: "c1", name: "lookup", arguments: { key: "alpha" } })
     expect(input[2]!.parts[0]).toEqual({ type: "tool_call_response", id: "c1", response: "alpha=v" })
-    expect(JSON.parse(attr(chat!, "gen_ai.output.messages")!)).toEqual([
+    expect(JSON.parse(String(chat!.attributes["gen_ai.output.messages"]))).toEqual([
       { role: "assistant", parts: [{ type: "reasoning", content: "the value is alpha=v" }, { type: "text", content: "alpha=v" }], finish_reason: "stop" },
     ])
-    expect(attr(tool!, "gen_ai.tool.call.arguments")).toBe('{"key":"alpha"}')
-    expect(attr(tool!, "gen_ai.tool.call.result")).toContain("alpha=v")
+    expect(tool!.attributes["gen_ai.tool.call.arguments"]).toBe('{"key":"alpha"}')
+    expect(tool!.attributes["gen_ai.tool.call.result"]).toContain("alpha=v")
     const body = JSON.stringify(on)
     expect(body).not.toContain(SECRET)
     expect(body).toContain("[REDACTED]")
@@ -123,6 +124,6 @@ describe("GenAI content on chat and execute_tool spans", () => {
     await r.telemetry.flush()
     await r.settle()
     const tool = r.spans().find((s) => s.name === "execute_tool write")
-    expect(JSON.parse(attr(tool!, "gen_ai.tool.call.arguments")!).body).toHaveLength(MAX_PART_CHARS + "…[truncated 61 chars]".length)
+    expect(JSON.parse(String(tool!.attributes["gen_ai.tool.call.arguments"])).body).toHaveLength(MAX_PART_CHARS + "…[truncated 61 chars]".length)
   })
 })

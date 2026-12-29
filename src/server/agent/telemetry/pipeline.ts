@@ -1,5 +1,6 @@
 import type { ResolvedTelemetryConfig } from "../../../core/telemetry/config.js"
 import { postOtlp } from "../../../core/telemetry/export.js"
+import { callReporter } from "../../../core/telemetry/report.js"
 import { isGenAiSpan, isInvokeAgent, keepGenAi } from "./genai-filter.js"
 import { buildAgentTraceRequest } from "./otlp.js"
 import { redactSpan } from "./scrub-span.js"
@@ -41,13 +42,7 @@ export function makePipeline(options: PipelineOptions): Pipeline {
   }
 
   const report = (outcome: HeraExportOutcome, spans: number, dropped: number) => {
-    try {
-      const returned: unknown = options.onExport?.({ outcome, spans, dropped })
-      // An async reporter's rejection is contained too.
-      if (returned instanceof Promise) returned.catch(() => undefined)
-    } catch {
-      // A reporter's failure is not the agent's.
-    }
+    callReporter(options.onExport, { outcome, spans, dropped })
   }
 
   const flush = async (): Promise<void> => {

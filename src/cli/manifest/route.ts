@@ -79,11 +79,12 @@ export function route(program: HeraCliProgram, argv: readonly string[]): HeraCli
       if (asksForHelp(argv.slice(i))) return { _tag: "Help", node };
       const where = node.path === "" ? program.name : `${program.name} ${node.path}`;
       const prefix = node.path === "" ? program.name : (node.path.split(" ")[0] ?? program.name);
+      const shown = word.startsWith("-") && word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
       return {
         _tag: "Refuse",
         refusal: {
           slug: `${prefix}-unknown-command`,
-          what: `${where}: unknown command '${word}'`,
+          what: `${where}: unknown command '${shown}'`,
           fix: `${where} --help     lists the commands`,
         },
       };

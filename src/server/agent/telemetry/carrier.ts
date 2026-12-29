@@ -1,5 +1,5 @@
 import type { TelemetryCarrier } from "@earendil-works/pi-telemetry"
-import { parseTraceparent } from "../../../core/telemetry/traceparent.js"
+import { parseTraceparent, SPAN_ID } from "../../../core/telemetry/traceparent.js"
 
 export const CONVERSATION_KEY = "hera.conv"
 /**
@@ -41,6 +41,6 @@ export function extractCarrier(carrier: TelemetryCarrier | undefined): Scope | u
   const remote = parseTraceparent(carrier?.["traceparent"])
   if (remote === undefined) return undefined
   const exportParent = carrier?.[EXPORT_PARENT_KEY]
-  const spanId = exportParent === undefined ? remote.spanId : /^[0-9a-f]{16}$/.test(exportParent) ? exportParent : undefined
+  const spanId = exportParent === undefined ? remote.spanId : SPAN_ID.test(exportParent) ? exportParent : undefined
   return { parent: { traceId: remote.traceId, spanId }, exported: spanId, conv: carrier?.[CONVERSATION_KEY] }
 }

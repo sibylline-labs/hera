@@ -143,6 +143,48 @@ jobs:
           git archive HEAD | tar -x -C "${tree}"
           gitleaks dir "${tree}" --config .gitleaks.toml --redact --no-banner
 
+  # Builds the tarball the npm job publishes, in a job of its own so no test code runs beside the
+  # build. The digest leaves as a job output: any job in the run can write an artifact, but only
+  # this one can set its outputs.
+  pack:
+    name: pack (npm tarball)
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run build:package
+
+      - name: Pack
+        id: pack
+        run: |
+          mkdir -p "${RUNNER_TEMP}/npm"
+          tarball=$(npm pack ./dist/npm --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}/npm")
+          mv "${RUNNER_TEMP}/npm/${tarball}" "${RUNNER_TEMP}/npm/hera.tgz"
+          echo "sha256=$(sha256sum "${RUNNER_TEMP}/npm/hera.tgz" | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/npm/hera.tgz
+          if-no-files-found: error
+          retention-days: 7
+
   # The only job that writes the repository: holds `contents: write` and runs no repo code.
   publish:
     name: publish (GitHub release)
@@ -168,10 +210,11 @@ jobs:
   # Publishes @sibylline-labs/hera via npm trusted publishing (OIDC), which attaches SLSA
   # provenance automatically. Requires a GitHub-hosted runner, Node 24, and npm >= 11.5.1.
   # `id-token: write` reaches every step in this job, so no step runs repository code:
-  # no bun, no node, no npx, and every npm command carries `--ignore-scripts`.
+  # no bun, no node, no npx, no checkout, and every npm command carries `--ignore-scripts`. What
+  # it publishes is the tarball `pack` built, checked against that job's digest.
   npm:
     name: npm (@sibylline-labs/hera)
-    needs: [plan, verify, publish]
+    needs: [plan, verify, pack, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -179,11 +222,8 @@ jobs:
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      SHA256: ${{ needs.pack.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       # No registry-url: that writes an .npmrc reading a token, and this job holds none.
       # Node 24 bundles npm 11; Node 22 bundles npm 10 (below the 11.5.1 OIDC floor).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -214,8 +254,21 @@ jobs:
             echo "already=false" >>"$GITHUB_OUTPUT"
           fi
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.published.outputs.already != 'true'
+        with:
+          name: npm-tarball
+          path: tarball
+
+      - name: Check the tarball against the pack job's digest and unpack it
+        if: steps.published.outputs.already != 'true'
+        run: |
+          echo "${SHA256}  tarball/hera.tgz" | sha256sum -c -
+          tar -xzf tarball/hera.tgz
+
       - name: Stamp the version and dry-run publish
         if: steps.published.outputs.already != 'true'
+        working-directory: package
         run: |
           npm version "${TAG#v}" --no-git-tag-version --ignore-scripts --allow-same-version
           if [[ "$PRERELEASE" == true ]]; then dist=next; else dist=latest; fi
@@ -223,6 +276,7 @@ jobs:
 
       - name: Publish
         if: steps.published.outputs.already != 'true'
+        working-directory: package
         run: |
           if [[ "$PRERELEASE" == true ]]; then dist=next; else dist=latest; fi
           npm publish --access public --ignore-scripts --tag "$dist"

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Duration, Effect, Fiber, Redacted, Schema } from "effect";
+import { Context, Duration, Effect, Fiber, Layer, Redacted, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   DirLock,
@@ -161,6 +161,35 @@ describe("scrubFreeText & ErisError", () => {
     ).toBe(124);
   });
 
+  // admits: algorithmic: standalone `\r` or C0/DEL control bytes surviving in rendered failure-block
+  // fields overwrite the `ERROR ` prefix on TTYs or break machine line-prefix parsers; runtime string
+  // filtering and scrub-before-strip ordering have no static type.
+  test("failureLines scrubs credentials first, flattens bare CR, and strips C0/DEL control bytes", () => {
+    const lines = failureLines(
+      {
+        slug: "arg-invalid\x1b[31m" as ErrorSlug,
+        what: `unexpected argument 'foo\rslug: spoofed\x1b[2J\x00\x7f' with ${GITHUB_TOKEN}`,
+        fix: "first hint\rsecond hint\x1b[0m\x07",
+        docs: "docs/ERRORS.md#arg-invalid\x1b[0m",
+      },
+      {
+        erisHome: "/Users/test/.eris",
+        docsBase: "https://github.com/sibylline-labs/eris/blob/main",
+      },
+    );
+    expect(lines).toEqual([
+      "ERROR unexpected argument 'foo slug: spoofed[2J' with <redacted:github-token>",
+      "slug: arg-invalid[31m",
+      "fix: first hint",
+      "fix: second hint[0m",
+      "docs: /Users/test/.eris/docs/ERRORS.md#arg-invalid[0m",
+      "docs: https://github.com/sibylline-labs/eris/blob/main/docs/ERRORS.md#arg-invalid[0m",
+    ]);
+    for (const line of lines) {
+      expect(line).not.toMatch(/[\x00-\x08\x0a-\x1f\x7f]/);
+    }
+  });
+
   test("ErisError.fromHttpError maps timeout to 124 and rate-limit to operational 1", () => {
     const timeoutHttp = new HeraHttpError({
       reason: "Timeout",
@@ -185,6 +214,22 @@ describe("scrubFreeText & ErisError", () => {
     expect(mappedRl.exitCode).toBe(1);
     expect(mappedRl.slug).toBe("http-rate-limited");
     expect(mappedRl.fix).toContain("12s");
+  });
+
+  // admits: algorithmic: verifies RedirectRefused maps to operational exitCode 1 with slug http-redirect-refused and a non-empty fix line in CLI error conversion.
+  test("ErisError.fromHttpError maps RedirectRefused to operational 1 with slug and fix hint", () => {
+    const redirectErr = new HeraHttpError({
+      reason: "RedirectRefused",
+      slug: ErrorSlug.make("http-redirect-refused"),
+      method: "POST",
+      url: "https://polaris.example.com/v1/keys",
+      status: 307,
+    });
+    const mapped = ErisError.fromHttpError(redirectErr);
+    expect(mapped.exitCode).toBe(1);
+    expect(mapped.slug).toBe("http-redirect-refused");
+    expect(mapped.what).toBe("HTTP 307 redirect refused from POST https://polaris.example.com/v1/keys");
+    expect(mapped.fix).toContain("redirects are refused");
   });
 });
 
@@ -235,26 +280,39 @@ describe("Runner subprocess management & tree kill", () => {
     }
   });
 
+  // admits: boundary-io: real parent and SIGTERM-ignoring grandchild processes must both be terminated
+  // and reaped from the OS process table before Runner.run resolves exitCode 124; POSIX process-group
+  // signaling and kernel reap completion have no static type or lint check.
   test("Runner kills entire process subtree (parent + grandchild) on timeout and returns exitCode 124", async () => {
     fs.mkdirSync(SCRATCH_ROOT, { recursive: true });
     const pidFile = path.join(SCRATCH_ROOT, `timeout-pids-${Date.now()}.txt`);
 
-    // Parent spawns a grandchild that ignores SIGTERM and holds stdout open
+    // Grandchild writes pidFile after installing its SIGTERM handler so cold-start jitter under
+    // parallel full-suite load never races SIGTERM trap installation or pidFile creation.
+    const grandCode = `
+      const fs = require("node:fs");
+      process.on("SIGTERM", () => {});
+      fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({
+        parent: Number(process.env.TEST_PARENT_PID),
+        grand: process.pid,
+      }));
+      setInterval(() => {}, 1000);
+    `;
     const childCode = `
       const { spawn } = require("node:child_process");
-      const fs = require("node:fs");
-      const grand = spawn("bun", ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], {
-        stdio: ["ignore", "inherit", "inherit"]
+      spawn(process.execPath, ["-e", ${JSON.stringify(grandCode)}], {
+        env: { ...process.env, TEST_PARENT_PID: String(process.pid) },
+        stdio: ["ignore", "inherit", "inherit"],
       });
-      fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ parent: process.pid, grand: grand.pid }));
       setInterval(() => {}, 1000);
     `;
 
+    let recorded: { parent: number; grand: number } | undefined;
     try {
       const program = Runner.run({
-        cmd: "bun",
+        cmd: process.execPath,
         args: ["-e", childCode],
-        timeoutMs: 250,
+        timeoutMs: 800,
         killGraceMs: 150,
       }).pipe(Effect.provide(Runner.live));
 
@@ -263,7 +321,7 @@ describe("Runner subprocess management & tree kill", () => {
       expect(res.timedOut).toBe(true);
       expect(res.escalated).toBe(true);
 
-      const recorded = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
+      recorded = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
         parent: number;
         grand: number;
       };
@@ -272,10 +330,89 @@ describe("Runner subprocess management & tree kill", () => {
       expect(isPidAlive(recorded.parent)).toBe(false);
       expect(isPidAlive(recorded.grand)).toBe(false);
     } finally {
+      if (recorded !== undefined) {
+        try {
+          process.kill(recorded.grand, "SIGKILL");
+        } catch {
+          // Already dead
+        }
+      }
       fs.rmSync(pidFile, { force: true });
     }
   });
 
+  // admits: boundary-io: a parent spawning a SIGTERM-ignoring grandchild inside its SIGTERM handler
+  // before exiting reparents the grandchild to PID 1 while holding stdio open, which escaped
+  // psSnapshot-only tracking; requires real POSIX fork, setsid PGID inheritance, and kill(-pgid, SIGKILL).
+  test("Runner kills grandchild spawned during SIGTERM and reparented to PID 1 on timeout", async () => {
+    fs.mkdirSync(SCRATCH_ROOT, { recursive: true });
+    const pidFile = path.join(SCRATCH_ROOT, `reparent-pids-${Date.now()}.txt`);
+    const readyFile = path.join(SCRATCH_ROOT, `reparent-ready-${Date.now()}.txt`);
+
+    const grandCode = `
+      process.on("SIGTERM", () => {});
+      setInterval(() => {}, 1000);
+    `;
+    const childCode = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      process.on("SIGTERM", () => {
+        const grand = spawn(process.execPath, ["-e", ${JSON.stringify(grandCode)}], {
+          stdio: ["ignore", "inherit", "inherit"],
+        });
+        fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({
+          parent: process.pid,
+          grand: grand.pid,
+        }));
+        process.exit(0);
+      });
+      fs.writeFileSync(${JSON.stringify(readyFile)}, "ready");
+      setInterval(() => {}, 1000);
+    `;
+
+    let recorded: { parent: number; grand: number } | undefined;
+    try {
+      const program = Runner.run({
+        cmd: process.execPath,
+        args: ["-e", childCode],
+        timeoutMs: 400,
+        killGraceMs: 150,
+      }).pipe(Effect.provide(Runner.live));
+
+      const res = await Effect.runPromise(program);
+      expect(res.exitCode).toBe(124);
+      expect(res.timedOut).toBe(true);
+      expect(res.escalated).toBe(true);
+
+      recorded = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
+        parent: number;
+        grand: number;
+      };
+      expect(recorded.parent).toBeGreaterThan(0);
+      expect(recorded.grand).toBeGreaterThan(0);
+      expect(isPidAlive(recorded.parent)).toBe(false);
+      expect(isPidAlive(recorded.grand)).toBe(false);
+    } finally {
+      if (recorded === undefined && fs.existsSync(pidFile)) {
+        recorded = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
+          parent: number;
+          grand: number;
+        };
+      }
+      if (recorded !== undefined) {
+        try {
+          process.kill(recorded.grand, "SIGKILL");
+        } catch {
+          // Already dead
+        }
+      }
+      fs.rmSync(pidFile, { force: true });
+      fs.rmSync(readyFile, { force: true });
+    }
+  });
+
+  // admits: boundary-io: interrupting an in-flight Runner fiber must terminate and reap both parent
+  // and grandchild OS processes inside the Effect finalizer before Fiber.interrupt completes.
   test("Runner kills entire process subtree on Fiber.interrupt", async () => {
     fs.mkdirSync(SCRATCH_ROOT, { recursive: true });
     const pidFile = path.join(SCRATCH_ROOT, `interrupt-pids-${Date.now()}.txt`);
@@ -283,7 +420,7 @@ describe("Runner subprocess management & tree kill", () => {
     const childCode = `
       const { spawn } = require("node:child_process");
       const fs = require("node:fs");
-      const grand = spawn("bun", ["-e", "setInterval(() => {}, 1000);"], {
+      const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
         stdio: ["ignore", "inherit", "inherit"]
       });
       fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ parent: process.pid, grand: grand.pid }));
@@ -294,7 +431,7 @@ describe("Runner subprocess management & tree kill", () => {
       const program = Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
           Runner.run({
-            cmd: "bun",
+            cmd: process.execPath,
             args: ["-e", childCode],
             timeoutMs: 30_000,
             killGraceMs: 150,
@@ -311,9 +448,6 @@ describe("Runner subprocess management & tree kill", () => {
       }).pipe(Effect.provide(Runner.live));
 
       await Effect.runPromise(program);
-
-      // Give brief window for OS process table cleanup after finalizer
-      await new Promise((r) => setTimeout(r, 100));
 
       const recorded = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
         parent: number;
@@ -460,6 +594,43 @@ describe("HeraCli.verb & HeraCli.forEachBounded", () => {
     const errText = stderr.join("");
     expect(errText).toContain("slug: cli-internal-error");
     expect(errText).not.toContain("ghp_1234567890");
+  });
+
+  // admits: integration: verifies HeraCli.verb wires config.layer into Effect.provide at runtime
+  // and maps a failing Layer<Service, ErisError> to the error's exit code and stderr failure block;
+  // tsc checks call-site types only, not runtime Effect layer execution.
+  test("HeraCli.verb provides layer services to handler and renders layer ErisError failures", async () => {
+    class Vault extends Context.Service<Vault, { readonly label: string }>()("test/Vault") {}
+
+    const okOut: string[] = [];
+    const okVerb = HeraCli.verb({
+      name: "vault-read",
+      layer: Layer.succeed(Vault, { label: "ready" }),
+      handler: (_args, ctx) =>
+        Effect.map(Effect.service(Vault), (v) => {
+          ctx.stdout(`${v.label}\n`);
+        }),
+    });
+    expect(await okVerb.run(undefined, { stdout: (s) => okOut.push(s) })).toBe(0);
+    expect(okOut.join("")).toBe("ready\n");
+
+    const failErr: string[] = [];
+    const failingLayer = Layer.effect(
+      Vault,
+      Effect.fail(
+        ErisError.precondition("vault-unconfigured", {
+          what: "vault-read: missing session credentials",
+          fix: "tool auth login",
+        }),
+      ),
+    );
+    const failVerb = HeraCli.verb({
+      name: "vault-read",
+      layer: failingLayer,
+      handler: () => Effect.asVoid(Effect.service(Vault)),
+    });
+    expect(await failVerb.run(undefined, { erisHome: "/h", stderr: (s) => failErr.push(s) })).toBe(3);
+    expect(failErr.join("")).toContain("slug: vault-unconfigured");
   });
 
   // admits: a pool that exceeds its concurrency, ignores its deadline, or reads a seconds env var as ms; runtime scheduling has no type.

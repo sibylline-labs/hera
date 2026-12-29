@@ -1,6 +1,7 @@
 /**
  * Value-stripping `Schema` decode and encode operations.
- * The `*Strict` decoders refuse unknown object keys instead of stripping them.
+ * The `*Strict` decoders refuse unknown object keys instead of stripping them, and enforce
+ * that an empty `Schema.Struct({})` accepts only `{}` (rejecting arrays, primitives, and excess keys).
  */
 
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import { HeraSchemaError } from "./error.js";
 import { formatIssues } from "./issue-formatter.js";
+import { strictSchema } from "./strict-ast.js";
 
 const PARSE_OPTIONS_STRIPPED: SchemaAST.ParseOptions = Object.freeze({
   errors: "all",
@@ -58,7 +60,8 @@ export function decodeUnknownEffect<S extends Schema.Top>(
 
 /**
  * `decodeUnknownEffect` that fails with an `UnexpectedKey` issue (path segment `$key`) on any
- * object key the schema does not declare, for operator-authored config.
+ * object key the schema does not declare, for operator-authored config. An empty `Schema.Struct({})`
+ * accepts only `{}` and fails on non-objects, arrays, primitives, and any excess keys.
  */
 export function decodeUnknownEffectStrict<S extends Schema.Top>(
   schema: S,
@@ -73,7 +76,7 @@ export function decodeUnknownEffectStrict<S extends Schema.Top>(
 ):
   | ((input: unknown) => Effect.Effect<S["Type"], HeraSchemaError, S["DecodingServices"]>)
   | Effect.Effect<S["Type"], HeraSchemaError, S["DecodingServices"]> {
-  const run = effectRunner(schema, PARSE_OPTIONS_STRICT);
+  const run = effectRunner(strictSchema(schema), PARSE_OPTIONS_STRICT);
   return args.length === 0 ? run : run(args[0]);
 }
 
@@ -140,7 +143,8 @@ export function decodeResult<S extends Schema.Top>(
 
 /**
  * `decodeResult` that fails with an `UnexpectedKey` issue (path segment `$key`) on any object
- * key the schema does not declare, for operator-authored config.
+ * key the schema does not declare, for operator-authored config. An empty `Schema.Struct({})`
+ * accepts only `{}` and fails on non-objects, arrays, primitives, and any excess keys.
  */
 export function decodeResultStrict<S extends Schema.Top>(
   schema: S,
@@ -155,7 +159,7 @@ export function decodeResultStrict<S extends Schema.Top>(
 ):
   | ((input: unknown) => Result.Result<S["Type"], HeraSchemaError>)
   | Result.Result<S["Type"], HeraSchemaError> {
-  const run = resultRunner(schema, PARSE_OPTIONS_STRICT);
+  const run = resultRunner(strictSchema(schema), PARSE_OPTIONS_STRICT);
   return args.length === 0 ? run : run(args[0]);
 }
 
@@ -179,7 +183,8 @@ export function decodeSync<S extends Schema.Top>(
 }
 
 /**
- * `decodeSync` that throws on any object key the schema does not declare.
+ * `decodeSync` that throws on any object key the schema does not declare. An empty
+ * `Schema.Struct({})` accepts only `{}` and throws on non-objects, arrays, primitives, and excess keys.
  */
 export function decodeSyncStrict<S extends Schema.Top>(
   schema: S,
@@ -192,7 +197,7 @@ export function decodeSyncStrict<S extends Schema.Top>(
   schema: S,
   ...args: [] | [input: unknown]
 ): ((input: unknown) => S["Type"]) | S["Type"] {
-  const run = syncRunner(schema, PARSE_OPTIONS_STRICT);
+  const run = syncRunner(strictSchema(schema), PARSE_OPTIONS_STRICT);
   return args.length === 0 ? run : run(args[0]);
 }
 

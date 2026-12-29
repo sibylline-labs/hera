@@ -1,7 +1,7 @@
 import { numberBetween, tablePrefix, wholeNumber } from "../options.js"
 import { AMBIENT_BACKOFF_DEFAULTS } from "./calibrate.js"
 import { expirePosts, markPosted, readNextExpiryAt, releasePost, reservePost } from "./posts.js"
-import { claimProposal, settleProposal } from "./proposals.js"
+import { claimProposal, readProposalStatus, settleProposal } from "./proposals.js"
 import { type PermitContext, permitMigration, permitTables } from "./schema.js"
 import { muteScope, readPolicy, recordFeedback, setPosture } from "./scopes.js"
 import type { HeraAmbientBackoff, HeraAmbientPermitDefinition, HeraAmbientPermitOptions } from "./types.js"
@@ -48,7 +48,8 @@ function resolveDefaults(
  *  - A scope with no stored posture, or one this version does not know, is `shadow`.
  *  - A scope that is not `internal` is `shadow` whatever it stores: nothing is reserved or confirmed there.
  *  - `reserve` reads the posture and the day's spend in the transaction that records the post, so a
- *    mute or a spent budget committed before it always refuses it.
+ *    mute or a spent budget committed before it always refuses a post nobody asked for.
+ *  - An invited post passes any posture and is in neither daily count.
  *  - A proposal has at most one live claim. A lapsed claim may be taken over, and its first holder
  *    can then neither settle nor re-open it.
  *  - Floors and the uninvited budget never leave their bounds, and one post moves them once.
@@ -73,6 +74,7 @@ export function defineAmbientPermit(options: HeraAmbientPermitOptions = {}): Her
     markPosted: (tx, id, ref) => markPosted(permit, tx, id, ref),
     release: (tx, id) => releasePost(permit, tx, id),
     claimProposal: (tx, post, now) => claimProposal(permit, tx, post, now),
+    proposalStatus: (db, post, now) => readProposalStatus(permit, db, post, now),
     settleProposal: (tx, claimed, outcome) => settleProposal(permit, tx, claimed, outcome),
     recordFeedback: (tx, post, feedback, now) => recordFeedback(permit, tx, post, feedback, now),
     expire: (tx, now) => expirePosts(permit, tx, now),

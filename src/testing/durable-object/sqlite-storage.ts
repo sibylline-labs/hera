@@ -1,6 +1,10 @@
 import { createRequire } from "node:module";
-import type { OrgId } from "../../core/schema/index.js";
-import type { HeraOutboxRecord } from "../../server/durable-object/index.js";
+import type { HeraOutboxRecord, HeraStateOutboxRecord } from "../../server/durable-object/index.js";
+import { coerceOutboxRow as serverCoerceOutboxRow, type RawOutboxSqlRow } from "../../server/durable-object/outbox/schema.js";
+import { OUTBOX_COLUMNS } from "../../server/durable-object/outbox/store.js";
+import { readPendingStateRecords } from "../../server/durable-object/outbox/state-store.js";
+import { hasSqlTable } from "../../server/durable-object/sql/storage-adapter.js";
+import { splitSqlStatements } from "./sql-statements.js";
 
 export interface NodeSqliteStatement {
   all(
@@ -47,43 +51,59 @@ export function normalizeSeedSqlStatements(
   return statements;
 }
 
+/** The server's row coercer, so a column added to `_hera_outbox` reaches the harness with it. */
 export function coerceOutboxRow(row: Record<string, unknown>): HeraOutboxRecord {
-  return {
-    id: String(row.id),
-    orgId: row.org_id as OrgId,
-    type: String(row.event_type),
-    eventType: String(row.event_type),
-    payload: JSON.parse(String(row.payload_json)),
-    payloadJson: String(row.payload_json),
-    requestId: row.request_id === null ? null : String(row.request_id),
-    ...(typeof row.traceparent === "string" ? { traceparent: row.traceparent } : {}),
-    attempts: Number(row.attempts),
-    nextAttemptAt: Number(row.next_attempt_at),
-    lastError: row.last_error === null ? null : String(row.last_error),
-    createdAt: Number(row.created_at),
-  };
+  return serverCoerceOutboxRow(row as unknown as RawOutboxSqlRow) as HeraOutboxRecord;
+}
+
+/** Pending outbox records read straight from storage; none when the table was never created. */
+export function readOutboxFromSql(sql: SqlStorage): ReadonlyArray<HeraOutboxRecord> {
+  if (!hasSqlTable(sql, "_hera_outbox")) {
+    return [];
+  }
+  return sql
+    .exec(
+      `SELECT ${OUTBOX_COLUMNS} FROM _hera_outbox ORDER BY created_at ASC, id ASC`,
+    )
+    .toArray()
+    .map((row) => coerceOutboxRow(row as Record<string, unknown>));
 }
 
 export function readOutboxFromSqliteDb(
   sqliteDb: NodeSqliteDatabase,
 ): ReadonlyArray<HeraOutboxRecord> {
-  const tableCheck = sqliteDb
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_hera_outbox'",
-    )
-    .get();
-  if (!tableCheck) {
-    return [];
-  }
-  const rows = sqliteDb
-    .prepare(
-      `SELECT id, org_id, event_type, payload_json, request_id, traceparent, attempts, next_attempt_at, last_error, created_at
-       FROM _hera_outbox
-       ORDER BY created_at ASC, id ASC`,
-    )
-    .all();
+  return readOutboxFromSql(createSqlStorageAdapter(sqliteDb));
+}
 
-  return rows.map((row) => coerceOutboxRow(row));
+/** Pending states read straight from storage; none when the table was never created. */
+export function readStateOutboxFromSql(sql: SqlStorage): ReadonlyArray<HeraStateOutboxRecord> {
+  return hasSqlTable(sql, "_hera_state_outbox") ? readPendingStateRecords(sql) : [];
+}
+
+type Row = Record<string, unknown>;
+
+function makeCursor(rows: ReadonlyArray<Row>, rowsWritten: number) {
+  const columnNames = rows.length > 0 ? Object.keys(rows[0]!) : [];
+  let position = 0;
+  const cursor = {
+    columnNames,
+    rowsRead: rows.length,
+    rowsWritten,
+    next: (): IteratorResult<Row> =>
+      position < rows.length
+        ? { done: false, value: rows[position++]! }
+        : { done: true, value: undefined },
+    toArray: () => rows,
+    one: () => {
+      if (rows.length !== 1) {
+        throw new Error(`Expected exactly 1 row, got ${rows.length}`);
+      }
+      return rows[0]!;
+    },
+    raw: () => rows.map((r) => columnNames.map((col) => r[col])),
+    [Symbol.iterator]: () => cursor,
+  };
+  return cursor;
 }
 
 export function createSqlStorageAdapter(db: NodeSqliteDatabase): SqlStorage {
@@ -92,27 +112,18 @@ export function createSqlStorageAdapter(db: NodeSqliteDatabase): SqlStorage {
       // `total_changes()` before and after, not `changes()`: a read leaves `changes()` at the last write's count.
       const totalChanges = () => Number(db.prepare("SELECT total_changes() AS c").get()?.c ?? 0);
       const before = totalChanges();
-      const stmt = db.prepare(query);
-      const rawRows = stmt.all(...bindings);
-      const rows = rawRows.map((row) => ({ ...row }));
-      const rowsWritten = totalChanges() - before;
-      const columnNames = rows.length > 0 ? Object.keys(rows[0]!) : [];
-      return {
-        columnNames,
-        rowsRead: rows.length,
-        rowsWritten,
-        toArray: () => rows,
-        one: () => {
-          if (rows.length !== 1) {
-            throw new Error(`Expected exactly 1 row, got ${rows.length}`);
-          }
-          return rows[0]!;
-        },
-        raw: () => rows.map((r) => columnNames.map((col) => r[col])),
-        [Symbol.iterator]: function* () {
-          yield* rows;
-        },
-      };
+      // `prepare` runs only the first statement of a string, so each one is prepared on its own.
+      let rows: ReadonlyArray<Row> = [];
+      let bound = 0;
+      for (const statement of splitSqlStatements(query)) {
+        const own = bindings.slice(bound, bound + statement.placeholders);
+        bound += statement.placeholders;
+        rows = db
+          .prepare(statement.text)
+          .all(...own)
+          .map((row) => ({ ...row }));
+      }
+      return makeCursor(rows, totalChanges() - before);
     },
   } as unknown as SqlStorage;
 }

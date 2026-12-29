@@ -31,6 +31,8 @@ export type HttpMethod =
 
 export type HttpHeaderValue = string | Redacted.Redacted<string>
 
+export type HeraHttpRedirect = "follow" | "manual" | "refuse" | "error"
+
 export interface HeraHttpRequestOptions<
   S extends Schema.Top | undefined = undefined,
 > {
@@ -52,10 +54,21 @@ export interface HeraHttpRequestOptions<
   readonly fetch?: typeof globalThis.fetch | undefined
   readonly nowMs?: (() => number) | undefined
   /**
-   * Passed to `fetch`. Under `"manual"` a 3xx resolves as a response (body cancelled
-   * unread, empty `text`/`bytes`) so the caller can read `location` and re-check it.
+   * Redirect policy. Under `"refuse"`, `"error"` (its portable alias), or `"manual"`,
+   * `HeraHttp` passes `"manual"` to `fetch` (so runtimes such as `workerd` that reject
+   * `"error"` never throw), cancels any 3xx (or `opaqueredirect`) body unread, and fails
+   * closed with a typed `HeraHttpError` (`reason: "RedirectRefused"`,
+   * `slug: "http-redirect-refused"`, `status`) unless `"manual"` is paired with
+   * `allowRedirect: true` on a schemaless request.
    */
-  readonly redirect?: "follow" | "manual" | "error" | undefined
+  readonly redirect?: HeraHttpRedirect | undefined
+  /**
+   * Explicit opt-in for `redirect: "manual"` on schemaless requests (`schema: undefined`):
+   * when `true`, an HTTP 3xx (or `opaqueredirect`) cancels its body unread and resolves as
+   * an empty-body response so the caller can inspect and validate `headers.get("location")`
+   * before following it manually. Disallowed whenever `schema` is provided.
+   */
+  readonly allowRedirect?: ([S] extends [undefined] ? boolean : false) | undefined
 }
 
 export interface HeraHttpResponse<T = string> {
@@ -92,6 +105,7 @@ export type HeraHttpMethodShorthandOptions<
  *
  * When the stream exceeds `maxBytes`, cancels the underlying stream immediately
  * so an unbounded upstream body cannot exhaust memory or hold the socket open.
+ * The cancel is not awaited: a source whose own `cancel` never settles cannot hold the read.
  */
 export async function readBytesBounded(
   body: ReadableStream<Uint8Array> | null | undefined,
@@ -140,7 +154,7 @@ export async function readBytesBounded(
           totalBytes += remaining
         }
         truncated = true
-        await reader.cancel().catch(() => {})
+        void reader.cancel().catch(() => {})
         break
       }
       chunks.push(value)
@@ -223,4 +237,12 @@ export function serializeRequestBody(
     return { serialized: body as unknown as BodyInit, isJson: false }
   }
   return { serialized: JSON.stringify(body), isJson: true }
+}
+
+/** Whether `res` is an HTTP 3xx response or an `opaqueredirect` filtered response. */
+export function isRedirectResponse(res: Response): boolean {
+  return (
+    (res.status >= 300 && res.status < 400) ||
+    (res as { readonly type?: string }).type === "opaqueredirect"
+  )
 }

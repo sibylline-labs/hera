@@ -21,6 +21,14 @@ import type { HeraSqlClient, HeraTenantDurableObjectOptions } from "./types.js"
 
 export type { TenantCtxOptions }
 
+/** What `TenantDurableObject.configure` answers: the base class with its options bound, open to `extends`. */
+export type HeraConfiguredTenantDurableObject<Env> = (abstract new (
+  ctx: DurableObjectState,
+  env: Env,
+  overrides?: HeraTenantDurableObjectOptions
+) => TenantDurableObject<Env>) &
+  Omit<typeof TenantDurableObject, "prototype">
+
 /**
  * Base class for tenant-scoped Durable Objects: the
  * shared Hera DO spine (`HeraDurableObjectBase`) keyed by an `OrgId`, with tenant context.
@@ -58,7 +66,9 @@ export abstract class TenantDurableObject<
     this.runKey = run?.runKey
   }
 
-  static configure<Env = Record<string, unknown>>(defaultOptions: HeraTenantDurableObjectOptions) {
+  static configure<Env = Record<string, unknown>>(
+    defaultOptions: HeraTenantDurableObjectOptions
+  ): HeraConfiguredTenantDurableObject<Env> {
     abstract class ConfiguredTenantDurableObject extends TenantDurableObject<Env> {
       constructor(ctx: DurableObjectState, env: Env, overrides?: HeraTenantDurableObjectOptions) {
         super(ctx, env, {

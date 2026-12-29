@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
 import { constants as osConstants } from "node:os";
+import { onProcessSignal } from "../process/process-events.js";
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -44,7 +45,7 @@ export function guardStage(path: string): StageGuard {
       else if (removedStage) setImmediate(() => process.exit(128 + (osConstants.signals[sig] ?? 0)));
     };
     handlers.set(sig, h);
-    process.on(sig, h);
+    onProcessSignal(sig, h);
   }
   return {
     isLive: () => live,

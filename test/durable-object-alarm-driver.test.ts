@@ -72,6 +72,11 @@ class DriverDO extends Base {
     return this.isPurged()
   }
 
+  /** The protected purging mark, for the assertions. */
+  purging(): boolean {
+    return this.isPurging()
+  }
+
   protected override beforePurge(): BeforePurgeResult {
     this.log.push("beforePurge")
     return this.purgeHook?.()
@@ -299,5 +304,49 @@ describe("purgeStorage", () => {
 
     await tenantDo.purgeStorage()
     expect(harness.getScheduledAlarm()).toBeNull()
+  })
+
+  // admits: algorithmic: per-instance single-flight promise sharing and post-purge idempotence across async hooks and failed-hook retries
+  it("joins concurrent purgeStorage calls, no-ops on a second call after purge, and retries after a failed beforePurge", async () => {
+    const { harness, tenantDo } = make()
+    const deleteAll = harness.state.storage.deleteAll.bind(harness.state.storage)
+    ;(harness.state.storage as { deleteAll: () => Promise<void> }).deleteAll = async () => {
+      tenantDo.log.push("deleteAll")
+      await deleteAll()
+    }
+
+    tenantDo.purgeHook = () => Effect.fail(new Error("transient teardown failure"))
+    await expect(tenantDo.purgeStorage()).rejects.toThrow("transient teardown failure")
+    expect(tenantDo.purging()).toBe(false)
+    expect(tenantDo.sealed()).toBe(false)
+    expect(tenantDo.log).toEqual(["beforePurge"])
+
+    tenantDo.log.length = 0
+    tenantDo.driver.calls.length = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    tenantDo.purgeHook = () => gate
+
+    const first = tenantDo.purgeStorage()
+    const second = tenantDo.purgeStorage()
+    expect(tenantDo.purging()).toBe(true)
+    await flush()
+    release()
+    await Promise.all([first, second])
+    expect(tenantDo.purging()).toBe(false)
+    expect(tenantDo.sealed()).toBe(true)
+    await flush()
+
+    expect(tenantDo.driver.calls).toEqual(["clear"])
+    expect(tenantDo.log).toEqual(["beforePurge", "deleteAll"])
+    expect(harness.abortCalls).toEqual(["hera.purge"])
+
+    await tenantDo.purgeStorage()
+    await flush()
+    expect(tenantDo.driver.calls).toEqual(["clear"])
+    expect(tenantDo.log).toEqual(["beforePurge", "deleteAll"])
+    expect(harness.abortCalls).toEqual(["hera.purge"])
   })
 })

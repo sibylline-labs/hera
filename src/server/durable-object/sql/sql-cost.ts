@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type { HeraLogger } from "../../../core/logger/index.js"
 import { normalizeSqlShape } from "./sql-shape.js"
+import { readSqlCursor } from "./storage-adapter.js"
 
 /** The `this.db` call a sample measures: a statement (`exec`, `query`) or a transaction frame. */
 export type HeraSqlCostOp = "exec" | "query" | "transactSync" | "transactWithOutbox"
@@ -131,6 +132,26 @@ export function createSqlCostMeter(logger: HeraLogger, options?: HeraSqlCostOpti
         }
         return Effect.suspend(() => sample("frame", op, frame, frame.heaviestSql))
       }
+    },
+  }
+}
+
+/** The slice of `SqlStorage` a plane that writes its own SQL uses. */
+export interface MeteredSql {
+  exec(query: string, ...bindings: unknown[]): { toArray(): Array<Record<string, unknown>> }
+}
+
+/**
+ * Raw `storage.sql`, with each statement drained and sampled on the object's SQL cost meter as an `exec`.
+ * Unlike `this.db` it never initialises Hera's storage, so a table Hera does not own (Pi's) can be read,
+ * or an agent table written, on an object with no migrations. `storage.sql` is read per statement, never here.
+ */
+export function meteredSql(storage: Pick<DurableObjectStorage, "sql">, meter: HeraSqlCostMeter): MeteredSql {
+  return {
+    exec(query, ...bindings) {
+      const result = readSqlCursor(storage.sql, query, bindings)
+      Effect.runSync(meter.statement("exec", query, result))
+      return { toArray: () => [...result.rows] }
     },
   }
 }

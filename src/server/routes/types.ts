@@ -64,10 +64,29 @@ export interface HeraRouteBodyOptions {
   readonly bodyFormat?: HeraRouteBodyFormat | undefined
 }
 
+/**
+ * The query options a route spec carries, read by the boundary before the `query` schema runs.
+ */
+export interface HeraRouteQueryOptions {
+  /**
+   * Refuse a query parameter the `query` schema does not declare with `400 invalid_query`, where
+   * the default strips it. With no `query` schema, any parameter is refused. The refusal names
+   * neither the parameter nor its value. Unset or `false`: undeclared parameters are stripped.
+   */
+  readonly strictQuery?: boolean | undefined
+}
+
 export type SchemaDecoded<
   S extends Schema.Top | undefined,
   Fallback = undefined,
-> = S extends Schema.Top ? S["Type"] : Fallback
+> = [S] extends [never]
+  ? Fallback
+  : S extends Schema.Top
+    ? S["Type"]
+    : Fallback
+
+export type NormalizedRouteSchema<S extends Schema.Top | undefined> =
+  [S] extends [never] ? undefined : S
 
 /**
  * Decoded request context passed to a `Hera.publicRoute` handler.
@@ -130,6 +149,18 @@ export interface HeraRouteInvokeOptions<R = never> {
 }
 
 /**
+ * Compile-time capability filter for `Hera.publicRoute` spec handlers: allows any Effect
+ * requirement `R` (`never`, `HeraPublicCtx`, `HeraCtx`, or custom `invokeOptions.layer` services)
+ * except `HeraAuthedCtx`, `HeraTenantCtx`, and unconstrained `unknown`.
+ */
+export type HeraPublicRouteAllowedEnv<R> =
+  0 extends 1 & R
+    ? R
+    : [unknown] extends [R]
+      ? never
+      : Exclude<R, HeraAuthedCtx | HeraTenantCtx>
+
+/**
  * Declarative specification for `Hera.publicRoute`.
  */
 export interface HeraPublicRouteSpec<
@@ -140,7 +171,7 @@ export interface HeraPublicRouteSpec<
   A = unknown,
   E = HeraError | AnyHeraDefinedError,
   R = HeraCtx,
-> extends HeraRouteBodyOptions {
+> extends HeraRouteBodyOptions, HeraRouteQueryOptions {
   readonly name?: string | undefined
   readonly method?: string | undefined
   readonly path?: string | undefined
@@ -153,15 +184,15 @@ export interface HeraPublicRouteSpec<
   readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
   readonly handler: (
     ctx: HeraPublicRouteContext<
-      ParamsSchema,
-      QuerySchema,
-      HeadersSchema,
-      BodySchema
+      NormalizedRouteSchema<NoInfer<ParamsSchema>>,
+      NormalizedRouteSchema<NoInfer<QuerySchema>>,
+      NormalizedRouteSchema<NoInfer<HeadersSchema>>,
+      NormalizedRouteSchema<NoInfer<BodySchema>>
     >
   ) => Effect.Effect<
     A,
     E,
-    R
+    R & HeraPublicRouteAllowedEnv<R>
   >
 }
 
@@ -193,7 +224,7 @@ export interface HeraAuthedRouteSpec<
   A = unknown,
   E = HeraError | AnyHeraDefinedError,
   R = HeraTenantCtx | HeraCtx,
-> extends HeraRouteBodyOptions {
+> extends HeraRouteBodyOptions, HeraRouteQueryOptions {
   readonly name?: string | undefined
   readonly method?: string | undefined
   readonly path?: string | undefined
@@ -212,10 +243,10 @@ export interface HeraAuthedRouteSpec<
   readonly authority?: undefined
   readonly handler: (
     ctx: HeraAuthedRouteContext<
-      ParamsSchema,
-      QuerySchema,
-      HeadersSchema,
-      BodySchema
+      NormalizedRouteSchema<NoInfer<ParamsSchema>>,
+      NormalizedRouteSchema<NoInfer<QuerySchema>>,
+      NormalizedRouteSchema<NoInfer<HeadersSchema>>,
+      NormalizedRouteSchema<NoInfer<BodySchema>>
     >
   ) => Effect.Effect<
     A,

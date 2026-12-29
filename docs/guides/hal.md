@@ -60,7 +60,42 @@ const decoded = HeraHal.decodeLinks(JSON.parse('{"next":{"verb":"widget show"},"
 if (Result.isSuccess(decoded)) console.log(decoded.success) // { next: { verb: "widget show" } }
 ```
 
-## 3. CLI `--json` steering: `HeraCli.hal`
+## 3. Choosing `next` at run time: `HeraHal.resolveNext`
+
+When the best next step depends on context, a model or a rule can pick it. `resolveNext` keeps that choice closed: you build every link it may answer, and `choose` answers the key of one.
+
+```ts
+import * as Effect from "effect/Effect"
+import { HeraHal } from "@sibylline-labs/hera/hal"
+
+const steer = (approved: boolean) =>
+  HeraHal.resolveNext({
+    candidates: {
+      publish: { verb: "widget publish", args: { id: "w1" }, why: "The draft is approved." },
+      show: { verb: "widget show", args: { id: "w1" }, why: "Read the draft again." },
+    },
+    fallback: "show",
+    choose: () => Effect.succeed(approved ? ("publish" as const) : undefined),
+  }).pipe(Effect.map((next) => HeraHal.shapeResponse({ id: "w1" }, { next: next.link })))
+```
+
+- `choose` receives `criteria`: each candidate's key with its `why` (or the key when it has none), never the link.
+- Returning a link, a URL, arguments or another key does not compile (write a literal key `as const`, or `Effect.succeed` widens it to `string`). A key that gets past the types is checked with `Object.hasOwn`, so `constructor` is refused too.
+- Put only links this caller may follow in `candidates`: authorise first, then choose.
+
+The effect never fails. `source` is `"chosen"`, or `"fallback"` with a `reason`:
+
+| `reason` | When |
+|---|---|
+| `timeout` | `choose` took longer than `timeoutMs` (default 1200) |
+| `failed` / `defect` | `choose` failed, or threw |
+| `declined` | `choose` answered `undefined` |
+| `unknown_key` | the answer is not a key of `candidates` |
+| `no_candidates` | `candidates` is empty; `choose` is not called |
+
+Without a `fallback`, or with one that is not a candidate, `link` is `undefined` and the shaped response has no `next`. To let a model choose, see [Decisions](decision.md#2-choosing-a-hal-link).
+
+## 4. CLI `--json` steering: `HeraCli.hal`
 
 `HeraCli.hal.respond(ctx, payload, links, options)` shapes links only when the verb runs with `--json` (`ctx.isJson`); human output gets the bare payload.
 

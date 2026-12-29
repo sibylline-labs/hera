@@ -37,5 +37,8 @@ Never report a vulnerability in public. Follow [SECURITY.md](SECURITY.md).
   (the CI `secrets` job runs the default gitleaks rules with no allowlist).
   Build a test credential at run time from parts, as
   [test/fixtures/provider-tokens.ts](test/fixtures/provider-tokens.ts) does.
+- `package.json` exports `src/*.ts` for installs pinned to a git SHA; the npm
+  package is compiled by `bun run build:package`. Never add a `prepare` script
+  ([docs/dev/RELEASING.md](docs/dev/RELEASING.md#the-npm-package)).
 - Record each user-visible change in [CHANGELOG.md](CHANGELOG.md).
 - Cut public npm releases by tagging `sibylline-labs/hera` as [docs/dev/RELEASING.md](docs/dev/RELEASING.md) describes.

@@ -1,3 +1,4 @@
+import { Service } from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import { TestClock } from "effect/testing"
@@ -6,7 +7,10 @@ import {
   ActorId,
   Hera,
   HeraAuthedCtx,
+  HeraCtx,
   HeraPublicCtx,
+  type HeraPublicRouteSpec,
+  type HeraRoute,
   HeraTenantCtx,
   type LogEntry,
   OrgId,
@@ -302,3 +306,106 @@ describe("HeraAmbientCtx & Capability Gates", () => {
     expect(entries[1]?.timestamp).toBe(new Date(baseEpochMs + 45_000).toISOString())
   })
 })
+
+class SpecCustomLayerService extends Service<
+  SpecCustomLayerService,
+  { readonly tag: string }
+>()("SpecCustomLayerService") {}
+
+/**
+ * Compile-time capability gate assertions for spec-form `Hera.publicRoute({ ..., handler })`.
+ * Checked by `tsc --noEmit` (`bun run typecheck` and `bun run lint`); never executed at runtime.
+ */
+export function assertPublicRouteSpecCapabilityGates(): void {
+  const publicEffect = Effect.gen(function* () {
+    const ctx = yield* HeraPublicCtx
+    return new Response(ctx.requestId)
+  })
+  const legacyCtxEffect = Effect.gen(function* () {
+    const ctx = yield* HeraCtx
+    return new Response(ctx.requestId)
+  })
+  const authedEffect = Effect.gen(function* () {
+    const ctx = yield* HeraAuthedCtx
+    return new Response(`${ctx.orgId}:${ctx.actorId}`)
+  })
+  const tenantEffect = Effect.gen(function* () {
+    const ctx = yield* HeraTenantCtx
+    return new Response(ctx.orgId)
+  })
+  const customEffect = Effect.gen(function* () {
+    const svc = yield* SpecCustomLayerService
+    return new Response(svc.tag)
+  })
+
+  // Valid spec-form public routes (never, HeraPublicCtx, HeraCtx, and custom invoke-layer service):
+  const validNever: HeraRoute<Response> = Hera.publicRoute({
+    name: "Spec.never",
+    method: "GET",
+    path: "/never",
+    handler: () => Effect.succeed(new Response("ok")),
+  })
+  const validPublic = Hera.publicRoute({
+    name: "Spec.public",
+    method: "GET",
+    path: "/public",
+    handler: () => publicEffect,
+  })
+  const validLegacy = Hera.publicRoute({
+    name: "Spec.ctx",
+    method: "GET",
+    path: "/ctx",
+    handler: () => legacyCtxEffect,
+  })
+  const validCustom = Hera.publicRoute({
+    name: "Spec.custom",
+    method: "GET",
+    path: "/custom",
+    handler: () => customEffect,
+  })
+  void [validNever, validPublic, validLegacy, validCustom]
+
+  // Invalid spec-form public routes rejected at compile time:
+  // @ts-expect-error spec-form Hera.publicRoute refuses a handler requiring HeraTenantCtx
+  Hera.publicRoute({ name: "Spec.tenant", method: "GET", path: "/tenant", handler: () => tenantEffect })
+
+  // @ts-expect-error spec-form Hera.publicRoute refuses a handler requiring HeraAuthedCtx
+  Hera.publicRoute({ name: "Spec.authed", method: "GET", path: "/authed", handler: () => authedEffect })
+
+  // @ts-expect-error spec-form Hera.publicRoute inside Hera.router refuses HeraTenantCtx
+  Hera.router([Hera.publicRoute({ name: "Spec.routerTenant", method: "GET", path: "/x", handler: () => tenantEffect })])
+
+  // @ts-expect-error spec-form Hera.publicRoute inside Hera.router refuses HeraAuthedCtx
+  Hera.router([Hera.publicRoute({ name: "Spec.routerAuthed", method: "GET", path: "/x", handler: () => authedEffect })])
+
+  // @ts-expect-error spec-form Hera.publicRoute refuses a union containing HeraTenantCtx
+  Hera.publicRoute({ method: "GET", path: "/union-tenant", handler: () => Effect.all([publicEffect, tenantEffect]) })
+
+  // @ts-expect-error spec-form Hera.publicRoute refuses a union containing HeraAuthedCtx
+  Hera.publicRoute({ method: "GET", path: "/union-authed", handler: () => Effect.all([customEffect, authedEffect]) })
+
+  const indirectTenantSpec = {
+    name: "Spec.indirectTenant",
+    method: "GET",
+    path: "/indirect",
+    handler: () => tenantEffect,
+  }
+  // @ts-expect-error spec-form Hera.publicRoute refuses an indirect spec requiring HeraTenantCtx
+  Hera.publicRoute(indirectTenantSpec)
+
+  const preCastTenantSpec = null as unknown as HeraPublicRouteSpec<
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    Response,
+    never,
+    HeraTenantCtx
+  >
+  // @ts-expect-error spec-form Hera.publicRoute refuses a pre-typed HeraPublicRouteSpec<..., HeraTenantCtx>
+  Hera.publicRoute(preCastTenantSpec)
+
+  const unknownReqEffect = null as unknown as Effect.Effect<Response, never, unknown>
+  // @ts-expect-error spec-form Hera.publicRoute refuses unconstrained unknown in R
+  Hera.publicRoute({ method: "GET", path: "/unknown", handler: () => unknownReqEffect })
+}

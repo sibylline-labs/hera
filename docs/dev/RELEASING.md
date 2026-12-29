@@ -46,31 +46,51 @@ tag's commit (`--ref <tag>`), so one tag can never publish two different trees.
    `ast-grep` + `gitleaks` binaries (verified by SHA-256), then runs
    `bun install --frozen-lockfile`, `bun run typecheck`, `bun run lint`, `bun run test`,
    and `gitleaks dir` over `git archive HEAD`. Any failure blocks release and publish.
-3. **`publish`** is the only job with `contents: write`. It runs no repository code and
+3. **`pack`** installs with `--ignore-scripts`, runs `bun run build:package`, packs `dist/npm`,
+   uploads the tarball as a run artifact and outputs its SHA-256. It runs no tests, so nothing
+   but the build touches what ships.
+4. **`publish`** is the only job with `contents: write`. It runs no repository code and
    creates or updates the GitHub release for `$TAG`.
-4. **`npm`** waits on `plan`, `verify`, and `publish`. It is the only job with
+5. **`npm`** waits on `plan`, `verify`, `pack`, and `publish`. It is the only job with
    `id-token: write`, runs on `ubuntu-latest` with Node `24` (npm `>= 11.5.1`), checks
    whether `@sibylline-labs/hera@<version>` is already on npm (making re-runs idempotent),
-   stamps `${TAG#v}` into `package.json` with `--no-git-tag-version --ignore-scripts --allow-same-version`,
+   downloads the tarball, refuses it unless it matches `pack`'s digest, unpacks it,
+   stamps `${TAG#v}` into its `package.json` with `--no-git-tag-version --ignore-scripts --allow-same-version`,
    runs `npm publish --dry-run --ignore-scripts --tag <dist>`, and publishes with
    `npm publish --access public --ignore-scripts --tag <dist>`.
 
 Every action in `.github/workflows/*.yml` is pinned to a 40-hex commit SHA, no job reads
-any secret, and no step in `npm` runs `bun`, `node`, `npx`, or npm lifecycle scripts
+any secret, and no step in `npm` checks out the repository or runs `bun`, `node`, `npx`, or npm lifecycle scripts
 (`test/hygiene/workflows.test.ts`).
 
 ## The npm package
 
-`@sibylline-labs/hera` ships TypeScript source directly under `exports` (`./src/...`).
-`package.json` `"files"` is the explicit allow-list (`src`, `docs`, `rules`, `skills`,
-`LICENSE`, `README.md`, `CHANGELOG.md`):
+Hera has two kinds of install, and each gets its own manifest:
 
-- `test/hygiene/package.test.ts` runs `npm pack --dry-run --json --ignore-scripts --offline`
+- **From npm:** compiled JavaScript and declarations. Node refuses to strip types under
+  `node_modules`, so a package that exports `.ts` loads only in bun or a bundler.
+- **From a git SHA:** the tracked tree, whose `package.json` exports `./src/**/*.ts`. No build
+  runs, so there is no `prepare` script and none may be added.
+
+`bun run build:package` (`scripts/build-package.ts`) stages the npm package in `dist/npm`: it
+copies the `"files"` allow-list (`src`, `docs`, `rules`, `skills`, `LICENSE`, `README.md`,
+`CHANGELOG.md`), compiles the copied `src` into `dist/` with `tsconfig.build.json`, and writes a
+manifest whose `exports` name the compiled files. `src` ships too, for the source maps. A
+subpath added to the root `exports` needs nothing else. The build stops if an exported type
+cannot be written to a declaration (TS4023, TS4094): name and export the type.
+
+The root manifest is `"private": true`, which only the build removes, so `npm publish` from the
+repository root is refused (`EPRIVATE`; `--dry-run` does not check it). To publish by hand,
+build first and publish `./dist/npm`.
+
+- `test/hygiene/package.test.ts` builds the package, runs `npm pack --dry-run --json --ignore-scripts --offline`
   and fails if any `exports` target or required doc/rule/skill is missing, or if tests,
   workflows, lockfiles, or maintainer configs leak into the tarball.
-- `.github/workflows/ci.yml`'s `npm-pack` job packs the tarball on every pull request,
-  dry-run publishes it under a synthetic `0.0.0-ci-dry-run` version, installs the tarball
-  into an isolated consumer directory, and verifies subpath resolution.
+- `.github/workflows/ci.yml`'s `npm-pack` job builds and packs the tarball on every pull
+  request, dry-run publishes it under a synthetic `0.0.0-ci-dry-run` version, and runs
+  `scripts/check-consumers.sh`: plain Node imports every subpath of the installed tarball
+  ([where each one loads](../README.md#where-each-subpath-loads)), the consumer type fixtures
+  compile against its declarations, and an install of the same commit by git SHA loads in bun.
 - `package.json` keeps `repository.url` in npm's normalized form
   (`git+https://github.com/sibylline-labs/hera.git`), because npm rejects OIDC trusted
   publishing when `repository.url` disagrees with the publishing repository.

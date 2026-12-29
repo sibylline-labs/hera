@@ -1,5 +1,6 @@
 import type { TelemetryLogCapture } from "../telemetry/capture.js"
 import type { AmbientCorrelation } from "./ambient.js"
+import { SPAN_ID, TRACE_ID } from "../telemetry/traceparent.js"
 import { isSecretKey, scrubInternal, scrubLogString } from "./redaction.js"
 import {
   type InternalLoggerState,
@@ -57,8 +58,6 @@ function takeCallCorrelation(
   return rest
 }
 
-const W3C_TRACE_ID = /^[0-9a-f]{32}$/
-const W3C_SPAN_ID = /^[0-9a-f]{16}$/
 
 /**
  * Fills each `null` slot from the fiber's correlation, and answers the reserved ids only the fiber
@@ -82,8 +81,8 @@ function fillFromAmbient(
   const { actorKind, traceId, spanId } = correlation
   return {
     ...(actorKind !== null ? { actor_kind: scrubLogString(actorKind, state.rules) } : {}),
-    ...(traceId !== null && W3C_TRACE_ID.test(traceId) ? { trace_id: traceId } : {}),
-    ...(spanId !== null && W3C_SPAN_ID.test(spanId) ? { span_id: spanId } : {}),
+    ...(traceId !== null && TRACE_ID.test(traceId) ? { trace_id: traceId } : {}),
+    ...(spanId !== null && SPAN_ID.test(spanId) ? { span_id: spanId } : {}),
   }
 }
 

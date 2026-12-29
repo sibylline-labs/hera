@@ -28,7 +28,7 @@ export function clampTo(range: HeraAmbientRange, value: number): number {
 
 /**
  * The scope's numbers after one feedback. Pure. Any post moves the reply floor and the uninvited
- * budget; a proposal or autonomous work also moves the work floor.
+ * budget; a proposal of either kind, or autonomous work, also moves the work floor.
  */
 export function calibrateFloors(
   floors: HeraAmbientFloors,
@@ -41,7 +41,9 @@ export function calibrateFloors(
   return {
     replyFloor: clampTo(bounds.replyFloor, floors.replyFloor + step.floor),
     workFloor:
-      kind === "uninvited" ? floors.workFloor : clampTo(bounds.workFloor, floors.workFloor + step.floor),
+      kind === "uninvited" || kind === "invited_reply"
+        ? floors.workFloor
+        : clampTo(bounds.workFloor, floors.workFloor + step.floor),
     dailyUninvitedBudget: clampTo(bounds.dailyUninvitedBudget, floors.dailyUninvitedBudget + step.budget),
   }
 }

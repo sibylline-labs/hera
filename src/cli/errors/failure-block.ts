@@ -32,14 +32,23 @@ export function resolveErisHome(opts?: FailureRenderOptions): string {
   return join(home, ".eris");
 }
 
+const CONTROL_CHARS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
 function nonBlank(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value : undefined;
 }
 
+function sanitizeSingleLine(raw: string): string {
+  return scrubFreeText(raw)
+    .text.replace(/\r\n?|\n/g, " ")
+    .replace(CONTROL_CHARS, "")
+    .trim();
+}
+
 function splitFixLines(raw: string): string[] {
   return raw
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\s+$/, ""))
+    .split(/\r\n?|\n/)
+    .map((line) => line.replace(CONTROL_CHARS, "").replace(/\s+$/, ""))
     .filter((line) => line.length > 0);
 }
 
@@ -56,21 +65,22 @@ function splitFixLines(raw: string): string[] {
  * ```
  *
  * Every non-blank line of `fix` gets its own `fix: ` row; an absent or blank `fix` gets none.
- * All free-text fields (`what`, `fix`, `docs`) are scrubbed via `scrubFreeText`.
+ * All free-text fields (`what`, `fix`, `docs`) are scrubbed via `scrubFreeText` first, then
+ * flattened across `\r\n`, `\r`, and `\n` and stripped of C0 (except tab) and DEL control bytes.
  */
 export function failureLines(
   error: Pick<ErisError, "slug" | "what" | "fix" | "docs">,
   opts?: FailureRenderOptions,
 ): string[] {
-  const safeWhat = scrubFreeText(error.what).text.replace(/\r?\n/g, " ").trim();
-  const safeSlug = scrubFreeText(error.slug).text.trim();
+  const safeWhat = sanitizeSingleLine(error.what);
+  const safeSlug = sanitizeSingleLine(error.slug);
   const rawFix = nonBlank(error.fix);
   const safeFixLines =
     rawFix === undefined ? [] : splitFixLines(scrubFreeText(rawFix).text);
 
   const docPath =
     error.docs !== undefined && error.docs.trim().length > 0
-      ? scrubFreeText(error.docs).text.trim()
+      ? sanitizeSingleLine(error.docs)
       : `${(nonBlank(opts?.docsPath) ?? DEFAULT_ERROR_DOCS_PATH).replace(/^\/+/, "")}#${safeSlug}`;
 
   const home = resolveErisHome(opts);

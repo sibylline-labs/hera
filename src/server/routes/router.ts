@@ -1,6 +1,6 @@
 import type { HeraDoor } from "./door.js"
 import { extractPathParams } from "./headers.js"
-import { joinRoutePath, matchRoutePath } from "./path-match.js"
+import { joinRoutePath, matchRoutePath, routeSegments } from "./path-match.js"
 import { methodNotAllowedResponse, routeNotFoundResponse } from "./refusal.js"
 import type { HeraRoute, HeraRouteInvokeOptions } from "./types.js"
 
@@ -47,9 +47,17 @@ function compile<R>(
         `Hera.router: route "${route.operationName}" has no path; every routed route declares one`
       )
     }
+    const pattern = joinRoutePath(prefix, route.path)
+    if (routeSegments(pattern) === undefined) {
+      throw new TypeError(
+        `Hera.router: route "${route.operationName}" has a malformed path ${JSON.stringify(route.path)}` +
+          (prefix === undefined ? "" : ` under prefix ${JSON.stringify(prefix)}`) +
+          `; a path is "" or starts with "/" and holds no "//"`
+      )
+    }
     return {
       route,
-      pattern: joinRoutePath(prefix, route.path),
+      pattern,
       method: route.method?.toUpperCase(),
     }
   })
@@ -60,7 +68,8 @@ function compile<R>(
  * whose path and method match wins, so list a literal path before a `:param` path it overlaps.
  * A route with no `method` takes any method. An unmatched path is `404 route_not_found`; a
  * matched path with no route for the method is `405 method_not_allowed` with `Allow`. Both are
- * `application/problem+json`. A route without a `path` throws at construction.
+ * `application/problem+json`. A route without a `path`, or with a malformed one (not `""` or `/`-rooted, or holding `//`), throws
+ * at construction; `""` has zero segments, so under a prefix it matches the prefix itself.
  */
 export function router<R = never>(
   routes: ReadonlyArray<HeraRoute<unknown, R>>,

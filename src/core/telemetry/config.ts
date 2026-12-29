@@ -40,6 +40,11 @@ function rate(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : DEFAULT_HEAD_RATE
 }
 
+/** `value` without surrounding whitespace and trailing slashes; `""` when nothing is left. */
+export function normalizeBaseUrl(value: string | undefined): string {
+  return value?.trim().replace(/\/+$/, "") ?? ""
+}
+
 /**
  * Applies the defaults and refuses a token without its `baseUrl`: Hera never
  * sends a credential to a host it was not configured for. No token is not an error: the
@@ -50,7 +55,7 @@ export function resolveTelemetryConfig(config: HeraTelemetryConfig): ResolvedTel
   if (service === "") {
     throw new HeraConfigError({ status: "invalid", envKey: "service", reason: "HeraTelemetry needs a non-empty service name" })
   }
-  const baseUrl = config.sink.baseUrl?.trim() ?? ""
+  const baseUrl = normalizeBaseUrl(config.sink.baseUrl)
   const token = config.sink.token
   if (token !== undefined && baseUrl === "") {
     throw new HeraConfigError({
@@ -69,7 +74,7 @@ export function resolveTelemetryConfig(config: HeraTelemetryConfig): ResolvedTel
       "telemetry.sdk.name": "@sibylline-labs/hera",
       "telemetry.sdk.language": "javascript",
     },
-    target: token !== undefined ? { baseUrl: baseUrl.replace(/\/+$/, ""), token } : undefined,
+    target: token !== undefined ? { baseUrl, token } : undefined,
     headRate: rate(config.sampling?.headRate),
     slowThresholdMs: positiveInt(config.sampling?.slowThresholdMs, DEFAULT_SLOW_THRESHOLD_MS),
     maxBufferedSpans: positiveInt(config.sampling?.maxBufferedSpans, DEFAULT_MAX_BUFFERED_SPANS),

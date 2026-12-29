@@ -1,0 +1,18 @@
+id: hera-is-pattern-needs-u-flag
+language: TypeScript
+severity: error
+message: >-
+  Schema.isPattern exports a JSON Schema pattern only when the regex flags match /^[dg]*uy?$/.
+  A regex literal without the u flag (or with i, m or s) is silently omitted from the OpenAPI
+  document. Add the u flag.
+files:
+  - "src/**/*.ts"
+rule:
+  any:
+    - pattern: Schema.isPattern($RE)
+    - pattern: Schema.isPattern($RE, $A)
+constraints:
+  RE:
+    kind: regex
+    not:
+      regex: "/[dg]*uy?$"

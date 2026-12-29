@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer"
 import type * as Scope from "effect/Scope"
 import { createHeraLogger } from "../logger/logger.js"
 import { resolveTelemetryConfig } from "./config.js"
+import { type HeraTelemetryEnv, type HeraTelemetryEnvOptions, makeFromEnv } from "./from-env.js"
 import { beginInvocation, NOOP_INVOCATION } from "./invocation.js"
 import type {
   HeraTelemetry as HeraTelemetryShape,
@@ -69,4 +70,13 @@ function layer(telemetry: HeraTelemetryShape, options: HeraTelemetryBeginOptions
   return Layer.effectDiscard(scoped(telemetry, options))
 }
 
-export const HeraTelemetry = { make, scoped, run, layer } as const
+/**
+ * A reader of the isolate's telemetry from a Worker's env: call it once at module scope, then pass
+ * `env` per invocation. See {@link HeraTelemetryEnv} for what it reads. It never throws for a
+ * missing or half-set sink: the telemetry is unconfigured instead, and no token is sent.
+ */
+function fromEnv(options: HeraTelemetryEnvOptions): (env: HeraTelemetryEnv) => HeraTelemetryShape {
+  return makeFromEnv(options, make)
+}
+
+export const HeraTelemetry = { make, fromEnv, scoped, run, layer } as const

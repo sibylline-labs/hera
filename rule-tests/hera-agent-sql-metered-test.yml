@@ -1,0 +1,19 @@
+id: hera-agent-sql-metered
+valid:
+  - |
+    const meter = HeraAgentMeter.sqlite(this.meteredSql)
+  - |
+    const driver = new LifecycleAlarmDriver(this.ctx.storage.sql, () => this.lifecycle())
+  - |
+    await this.ctx.storage.getAlarm()
+invalid:
+  - |
+    const meter = HeraAgentMeter.sqlite(this.ctx.storage.sql)
+  - |
+    this.ctx.storage.sql.exec("SELECT 1")
+  - |
+    ctx.storage?.sql.exec("SELECT 1")
+  - |
+    const sql = ctx.storage["sql"]
+  - |
+    const { sql } = this.ctx.storage

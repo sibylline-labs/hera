@@ -40,6 +40,7 @@ export type {
   HeraAmbientTrust,
   HeraClaimedProposal,
   HeraProposalOutcome,
+  HeraProposalStatus,
 } from "./permit/types.js"
 export type {
   HeraAmbientParamDeclaration,

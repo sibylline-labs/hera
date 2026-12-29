@@ -104,7 +104,7 @@ export function client(config: HeraOAuth2ClientConfig): HeraOAuth2Client {
   })
 
   // Redirects are never followed: a 3xx would re-send the form (client secret, code, token) to
-  // whatever origin `location` names, so it fails `upstream` instead.
+  // whatever origin `location` names, so `exchange` refuses it and `fromHttpError` maps it to `upstream`.
   const post = (op: HeraOAuth2Op, url: string, form: () => Record<string, string>) =>
     Effect.suspend(() =>
       request({
@@ -115,19 +115,7 @@ export function client(config: HeraOAuth2ClientConfig): HeraOAuth2Client {
         body: new URLSearchParams(form()).toString(),
         redirect: "manual",
       })
-    ).pipe(
-      Effect.mapError((err) => fromHttpError(op, url, err)),
-      Effect.flatMap((res) =>
-        res.status >= 300 && res.status < 400
-          ? Effect.fail(
-              makeOAuth2Error("upstream", op, url, {
-                status: res.status,
-                upstream: "HttpStatusError",
-              })
-            )
-          : Effect.succeed(res)
-      )
-    )
+    ).pipe(Effect.mapError((err) => fromHttpError(op, url, err)))
 
   const tokenGrant = (op: HeraOAuth2Op, form: () => Record<string, string>) =>
     post(op, config.tokenUrl, () => ({ ...form(), ...clientFields() })).pipe(

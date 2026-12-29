@@ -204,9 +204,11 @@ export const getUserRoute = Hera.authedRoute({
 });
 ```
 
+`Hera.publicRoute` and `Hera.authedRoute` accept `onDefect` on the route spec or invoke options (`route.handle(request, { layer, onDefect, telemetry, trace })` and `Hera.router(routes)(request, { ... })`); `onDefect` runs inside the calling fiber before the route span and context layers exit, so `.sync` log lines carry `request_id`, `org_id`, `actor_id`, `trace_id` and `span_id` (and export through `HeraTelemetry` when `telemetry` is set).
+
 ### Doors (`Hera.defineEntrypoint`, `door` on `Hera.router` / `Hera.prefixRouter`)
 
-Every external door states its auth in code. `Hera.defineEntrypoint({ door, exposure?, auth: [{ kind, gate?, verified_by?, because? }], principals, impact_floor?, calls? })` returns a frozen descriptor; pass it as `door` to `Hera.router(routes, { door })` or `Hera.prefixRouter(rows, { door })` (read back as `.door`), or, for a route built per request, export it as a module-level `const`. Values must be literals: `@sibylline-labs/pragma` reads `defineEntrypoint` calls statically into `srn:entrypoint:<service>/<door>` nodes and fails its auth gates on a door with no `auth` / `principals`, an unjustified `none`, or a `delegated` door with no `verified_by`. Omit `exposure` when wrangler derives it. A Durable Object's door is declared on its host Worker, not the class. Guide: `docs/guides/workers-and-routes.md#declaring-a-door-heradefineentrypoint`.
+Every external door states its auth in code. `Hera.defineEntrypoint({ door, exposure?, auth: [{ kind, gate?, verified_by?, because? }], principals, impact_floor?, calls? })` returns a frozen descriptor; pass it as `door` to `Hera.router(routes, { door })` or `Hera.prefixRouter(rows, { door })` (read back as `.door`), or, for a route built per request, export it as a module-level `const`. Values must be literals: `@sibylline-labs/pragma` reads `defineEntrypoint` calls statically into `srn:entrypoint:<service>/<door>` nodes and fails its auth gates on a door with no `auth` / `principals`, an unjustified `none`, or a `delegated` door with no `verified_by`. Omit `exposure` when the Worker's `cloudflare.config.ts` derives it. A Durable Object's door is declared on its host Worker, not the class. Guide: `docs/guides/workers-and-routes.md#declaring-a-door-heradefineentrypoint`.
 
 ```typescript
 import { Hera } from "@sibylline-labs/hera";
@@ -219,9 +221,13 @@ export const webhookGithub = Hera.defineEntrypoint({
 });
 ```
 
+### Typed Boundary Primitives (`@sibylline-labs/hera/v1`, `@sibylline-labs/hera/v1/descriptors`)
+
+For Pragma 1.0 boundaries, prefer `@sibylline-labs/hera/v1` (or pure zero-`effect` `@sibylline-labs/hera/v1/descriptors` in browser/shared packages): `defineObject` (`entry` vs `minted` states with `terminal?`/`independent?`, entry-only `.wrap`), `defineEnvelope` (`srn:wire:<owner>/<name>[@<ver>]` + optional `refusals`), `(d) => d` identity descriptors (`defineTransition`, `defineDoor`, `defineClient`), and Effectful server boundaries (`verifier`, `doorRouter`, `queueDoor`, `rpcBoundary`, `queueClient`, and cast-free `bffClient`). Guide: `docs/guides/v1-boundaries.md`.
+
 ### Cloudflare Worker RPC (`Hera.rpcMethod`, `Hera.rpcClient`)
 
-`Hera.rpcMethod` spec: `{ name?, service?, input?, layer?, onDefect?, handler: (input, ctx) => Effect }` (no `output` schema; `ctx` is `{ method, service, requestId, heraCtx, tenant? }`). The wire result is `{ ok: true, value }` or `{ ok: false, status, code, error, message, requestId?, retryAfter?, issues?, fields? }`.
+`Hera.rpcMethod` spec: `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler: (input, ctx) => Effect }` (no `output` schema; `ctx` is `{ method, service, requestId, heraCtx, tenant? }`). A `createHeraLogger({ ... }).layer` in `layer` becomes the call's logger, with the call's ids bound over it, and `onDefect` runs inside the calling fiber before the RPC span exits so `.sync` log lines carry `request_id`, `org_id`, `trace_id` and `span_id`. The wire result is `{ ok: true, value }` (Structured-Clone types `Date`, `Map`, `Set`, `RegExp`, `bigint`, `ArrayBuffer` / typed views, `undefined`, and cyclic references preserved; custom class instances normalized to plain objects; `Redacted` masked) or `{ ok: false, status, code, error, message, requestId?, retryAfter?, issues?, fields? }`.
 
 `Hera.rpcClient(binding | () => binding, { service?, codes?, onTransportError?, retry? })` turns each method of a service binding or DO stub into an `Effect`. A wire failure is rehydrated into `HeraError`; a rejected call becomes `503 <service>_unavailable` with `fields.retryable`. Retry is opt-in: `retry: { attempts, backoff?, timeoutMs?, isRetryable?, onRetry? }` re-runs a rejected or timed-out call with full-jitter backoff on the Effect `Clock`, a fresh stub per attempt, and never retries an `{ ok: false }` refusal or an `overloaded`/`remote` error (`timeoutMs` only for calls safe to apply twice). It does **not** forward `HeraCtx`: the callee takes its tenant from `input.orgId` or the invoke `meta`.
 
@@ -233,10 +239,9 @@ export const VerifyTokenRpc = Hera.rpcMethod({
   name: "verifyToken",
   service: "accounts",
   input: Schema.Struct({ token: Schema.String, orgId: OrgId }),
-  handler: (input) =>
-    Hera.fn("AccountsRpc.verifyToken")(function* () {
-      return { valid: input.token.length > 0, orgId: input.orgId };
-    })(),
+  handler: Hera.fn("AccountsRpc.verifyToken")(function* (input) {
+    return { valid: input.token.length > 0, orgId: input.orgId };
+  }),
 });
 
 // Caller side: wrap the binding, rehydrate HeraError, and retry only transient transport failures
@@ -255,9 +260,13 @@ export const verifyWithRetry = (token: string, orgId: OrgId) =>
 
 `Hera.TenantDurableObject` enforces single-threaded actor safety:
 - `this.db.transactSync(function* (tx) { ... })` and `this.db.transactWithOutbox(function* (tx) { ... })` execute a synchronous SQLite transaction over `SyncTx` effects (`tx.exec`, `tx.query`, `tx.enqueueOutbox`). Yielding a Promise or async Effect inside is a compile error, and if forced it fails with `SyncTxAsyncViolationError` and rolls back the SQLite transaction.
-- `tx.enqueueOutbox({ type, payload, id?, requestId?, availableAt? })` stages an outbox record inside the **same SQLite transaction** as your state write. `transactWithOutbox` arms the composite DO alarm on commit.
-- `alarm()` drains due outbox batches through `deliverOutboxBatch(records)` with bounded exponential backoff.
-- The platform alarm has one owner, the object's `AlarmDriver` (`StorageAlarmDriver` by default). Never call `ctx.storage.setAlarm`/`getAlarm`/`deleteAlarm` yourself (`hera-alarm-via-driver`): schedule named jobs (`this.jobs`) or the domain slot. A host that hands the alarm to an `agents` `Lifecycle` overrides `createAlarmDriver()` and `alarm()`, and runs `runCompositePass()` from a host job. `purgeStorage()` empties the object (alarm, `beforePurge`, purged mark, `deleteAll`, deferred `ctx.abort`); after the mark `this.db` refuses every statement and nothing re-initialises, and `isPurged()` lets a host answer its own 404/409 first. Guide: `docs/guides/durable-objects.md`.
+- `transactSync` creates every table on an object that has none, even when its body only reads. On a door that must not (a public route, a read, anything callable after a purge), pass `this.runDoor(name, callArgs, body, { uninitialized: () => value })` instead of opening the body with `if (!this.isInitialized()) return value`. Set `storageCreation: "creating-doors"` on the class and mark the doors that may create storage `{ creates: true }`; any other first write is then refused with `HeraSqlError`.
+- A `KeyedDurableObject` `key` codec refuses a name by answering `Option.none()` or a failed `Result`; it does not have to throw.
+- `tx.enqueueOutbox({ type, payload, id?, requestId?, availableAt? })` stages an outbox record inside the **same SQLite transaction** as your state write. `transactWithOutbox` arms the composite DO alarm on a commit that enqueued.
+- `tx.stageState({ channel?, key, payload, availableAt? })` is for a receiver that only needs the current value (a run status, a usage total), not every event: one pending row per `(channel, key)`, retried through `deliverStateOutboxBatch(records)` until delivered, never dead-lettered. The receiver stores `version` and ignores any that is not greater. Alert on `hera.state_outbox.stalled`.
+- `tx.enqueueOperation({ channel?, id, op, payload })` is for a chain of external calls that must finish (deprovisioning, multi-step setup). Declare the handler with `static operations = { name: HeraOperation.define({ payload, result, run }) }`, wrap each external call in `ctx.memoize(stepKey, schema, effect)` with an upstream idempotency key, and pass `ctx.signal` to `fetch`. The same id with another payload fails with `HeraOperationConflictError`. Read with `this.operations.getOperationResult(op, id)`, purge from a cron job with `purgeOperationsBefore(cutoffMs)`, and alert on `hera.operations.failed`. Do not hand-roll a step-progress table.
+- `alarm()` drains due outbox batches through `deliverOutboxBatch(records)` with bounded exponential backoff. A pass still running at `alarmHandoffMs` (14 minutes) is kept and joined by the next wake (`hera.alarm.handoff`), so do not cap batches by hand to beat the 15-minute limit. For slow HTTP jobs set `alarmJobConcurrency`; for write bursts set `alarmMinDelayMs`.
+- The platform alarm has one owner, the object's `AlarmDriver` (`StorageAlarmDriver` by default). Never call `ctx.storage.setAlarm`/`getAlarm`/`deleteAlarm` yourself (`hera-alarm-via-driver`): schedule named jobs (`this.jobs`) or the domain slot. A host that hands the alarm to an `agents` `Lifecycle` overrides `createAlarmDriver()` and `alarm()`, and runs `runCompositePass()` from a host job. `purgeStorage()` is single-flight and idempotent per instance and empties the object (alarm, `beforePurge`, purged mark, `deleteAll`, `afterPurge`, deferred `ctx.abort`); tell another object the storage is gone in `afterPurge`, never in `beforePurge`; after the mark `this.db` refuses every statement and nothing re-initialises, and `isPurging()` / `isPurged()` let a host answer its own 404/409 first. Guide: `docs/guides/durable-objects.md`.
 
 ```typescript
 // # WRONG — awaiting async I/O inside a DO storage mutation and publishing to a queue outside the transaction
@@ -316,7 +325,7 @@ export class OrderTenantDO extends TenantDurableObject.configure({
 
 ### Cloudflare Queues consumer (`Hera.queueConsumer`)
 
-`Hera.queueConsumer({ name, service?, schema?, retryDelaySeconds?, logger?, handler: (batch, env) => Effect })` returns the Worker `queue` handler. Each body is decoded with `schema`; one that fails goes to `batch.invalid` (raw body + `{ path, code }` issues) beside `batch.messages`, so it never fails the batch. The handler's exit settles the batch once: success `ackAll()`; a `HeraError` with `fields.retryable === true` `retryAll({ delaySeconds: retryAfter ?? retryDelaySeconds ?? 30 })`; any other failure, a defect or an interrupt `retryAll()` plus an error log. Never call `ackAll`/`retryAll` or `Effect.runPromise` yourself in a queue handler. Guide: `docs/guides/workers-and-routes.md#3-queue-consumers-heraqueueconsumer`.
+`Hera.queueConsumer({ name, service?, schema?, retryDelaySeconds?, logger?, handler: (batch, env) => Effect })` returns the Worker `queue` handler. Each body is decoded with `schema`; one that fails goes to `batch.invalid` (raw body + `{ path, code }` issues) beside `batch.messages`, so it never fails the batch. The handler's exit settles the batch once: success `ackAll()`; a `HeraError` with `fields.retryable === true` `retryAll({ delaySeconds: retryAfter ?? retryDelaySeconds ?? 30 })`; any other failure, a defect or an interrupt `retryAll()` plus an error log. When one message's failure must not retry the others, set `settle: "message"` (handler gets one message) or `settle: "group"` with `groupBy: (message) => string` (handler gets `{ queue, key, messages }`): each exit then settles only its own messages, `retryDelaySeconds` may be a function of `attempts`, and `onInvalid: (message, env) => Effect` settles an undecodable message (omitted: it is retried to the dead-letter queue). Never call `ack`/`retry`, `ackAll`/`retryAll` or `Effect.runPromise` yourself in a queue handler. Guide: `docs/guides/workers-and-routes.md#3-queue-consumers-heraqueueconsumer`.
 
 ### Queue event flows (`Hera.defineEventProducer`, `Hera.defineEventConsumer`, `Hera.queueProducer`)
 
@@ -328,7 +337,7 @@ Declare what flows through a queue as literal descriptors pragma reads staticall
 
 ### `HeraCli` (`HeraCli.verb`, `ErisError`, `Runner`, `AtomicPairWriter`, `writeFileAtomic`, `DirLock`)
 
-Standalone CLIs (`eris`, for one) import from `@sibylline-labs/hera/cli` for value-stripping `Schema` arg validation, `ErisError` failure blocks (`ERROR <what>`, `slug:`, `fix:`, `docs:`), and deterministic exit codes (`0` ok, `1` operational, `2` usage, `3` precondition, `124` timeout). `ErisError.operational | usage | precondition | timeout(slug, { what, fix?, docs? })` build the error; `HeraCli.Runner` runs subprocesses with `runner.run({ cmd, args })`. The CLI entrypoint exports `fn` (the same function as `Hera.fn`), not the `Hera` namespace. Replace a file with `HeraCli.writeFileAtomic(file, data, { mode?, mkdir? })`, never a hand-rolled `.tmp` + `renameSync`; write an env-file set with `HeraCli.writePair` / `HeraCli.stagePair`.
+Standalone CLIs (`eris`, for one) import from `@sibylline-labs/hera/cli` for value-stripping `Schema` arg validation, `ErisError` failure blocks (`ERROR <what>`, `slug:`, `fix:`, `docs:`), and deterministic exit codes (`0` ok, `1` operational, `2` usage, `3` precondition, `124` timeout). `ErisError.operational | usage | precondition | timeout(slug, { what, fix?, docs? })` build the error, with credentials scrubbed and `NAME=<value>` placeholders kept. When a `HeraCli.verb` or `HeraCli.handler` requires an Effect service beyond `HeraCliCtx | Runner | HeraLoggerService`, pass `layer` (`Layer<Service, ErisError, never>`) — omitting it fails `tsc` at compile time. A CLI that mints its own tokens calls `HeraCli.registerTokenPrefixes([{ prefix: "acme_", length: 70 }])` once at start-up so they redact too. `HeraCli.Runner` runs subprocesses with `runner.run({ cmd, args })`. The CLI entrypoint exports `fn` (the same function as `Hera.fn`), not the `Hera` namespace. Replace a file with `HeraCli.writeFileAtomic(file, data, { mode?, mkdir? })`, never a hand-rolled `.tmp` + `renameSync`; write an env-file set with `HeraCli.writePair` / `HeraCli.stagePair`; guard a singleton or critical section with `HeraCli.withDirLock` / `HeraCli.acquireDirLockSync(dir, { lockName?, maxAgeMs?, isHolderLive? })` (passing `isHolderLive: (pid) => boolean` when a recycled OS PID must not keep a daemon lock wedged).
 
 ```typescript
 // # WRONG — raw process.argv parsing and unstructured console.error + process.exit
@@ -348,10 +357,9 @@ export const verifyVerb = HeraCli.verb({
   args: Schema.Struct({
     env: EnvName,
   }),
-  handler: (args, ctx) =>
-    fn("VerifyCli.verify")(function* () {
-      ctx.stdout(JSON.stringify({ env: args.env, verified: true }) + "\n");
-    })(),
+  handler: fn("VerifyCli.verify")(function* (args, ctx) {
+    ctx.stdout(JSON.stringify({ env: args.env, verified: true }) + "\n");
+  }),
 });
 ```
 
@@ -361,7 +369,7 @@ Guided `prompt` / `select` / `confirm` steps for a CLI verb that asks a human. L
 
 ### `HeraHttp` (`HeraHttp.request`, `HeraHttp.get`, `HeraHttp.post`)
 
-Use `HeraHttp` for outbound HTTP calls inside `Hera.fn`. It enforces a single whole-exchange timeout (`AbortController` spanning connect, headers, bounded streaming body read via `maxBytes`, and `HeraSchema` decode) and parses RFC 9110 `Retry-After` headers on `429` into `RateLimitedError`.
+Use `HeraHttp` for outbound HTTP calls inside `Hera.fn`. It enforces a single whole-exchange timeout (`AbortController` spanning connect, headers, bounded streaming body read via `maxBytes`, and `HeraSchema` decode), parses RFC 9110 `Retry-After` headers on `429` into `RateLimitedError`, cancels any `1xx` (`101 Switching Protocols` included) stream or `webSocket` handle unread at once as `HeraHttpError` `HttpStatusError` / `http-status-error` (`body: ""`), and fails any 3xx (or `opaqueredirect`) closed as `HeraHttpError` `RedirectRefused` / `http-redirect-refused` under `redirect: "refuse"`, `"error"`, and `"manual"` (all translated to `fetch` `"manual"` so `workerd` never throws on `"error"`), unless `redirect: "manual"` is paired with `allowRedirect: true` (schemaless requests only) for manual `Location` inspection.
 
 ---
 
@@ -371,7 +379,10 @@ Never construct `Layer.succeed(HeraCtx, ...)` by hand in tests (`hera-no-hand-ro
 - **`HeraTest.layer(options?)`**: Provides `HeraPublicCtx`, `HeraAuthedCtx`, `HeraTenantCtx`, `HeraCtx`, `HeraEnv`, and `HeraLoggerService` with a controllable clock. From `/testing/durable-object` it also backs `HeraTenantCtx.db` with in-memory SQLite (`migrations`, `seedSql`).
 - **`HeraTest.runTest(effect, layer?)`**: Runs an `Effect` to a `Promise`, providing `layer` (usually `HeraTest.layer(options)`) when given. An effect that yields `HeraTenantCtx` needs the layer.
 - **`HeraTest.makeTestRpcDouble(serviceName, impl)`**: Wraps an object of service methods. It returns those methods plus `client` (a pre-bound `Hera.rpcClient`), `calls`, `clearCalls()`, `unreachable` / `setUnreachable(unreachable?, { mode })`, `rateLimited(retryAfterSeconds?)` / `clearRateLimit()`, `defectOnNextCall(error?, opts?)`, and `resetFaults()`.
-- **`HeraTest.makeTestTenantDoHarness(DoClass, options?)`** (import `HeraTest` from `@sibylline-labs/hera/testing/durable-object`; `/testing` needs no ambient types and omits the DO members): Instantiates a `TenantDurableObject` subclass over in-memory SQLite with an outbox and alarm harness: `harness.instance`, `harness.inspectOutbox()`, and `harness.triggerAlarm()`.
+- **`HeraTest.makeTestTenantDoHarness(DoClass, options?)`** (import `HeraTest` from `@sibylline-labs/hera/testing/durable-object`; `/testing` needs no ambient types and omits the DO members): Instantiates a `TenantDurableObject` subclass over in-memory SQLite with an outbox and alarm harness: `harness.instance`, `harness.inspectOutbox()`, `harness.inspectStateOutbox()`, and `harness.triggerAlarm()`.
+- **`runPrivateFieldDst` / `runCustodyDst` / `runValueConservationDst`** (`@sibylline-labs/hera/testing/dst/obligations`): obligations that answer `dst-attestation@1`; vulnerable fixtures fail shrunk, hardened ones pass 1000 seeds ([guide](../../docs/guides/testing.md#71-security-obligations-sibylline-labsheratestingdstobligations)).
+- **`makeCardIssuerTwin` / `makeMoneyRailTwin` / `makeMerchantCheckoutTwin`** (`@sibylline-labs/hera/testing/dst/twins`): third parties for a `runDst` suite, with seeded timeouts, returns, duplicate clearings, price jumps and hostile content. Give each its own node's storage, `onClock` time and a seed from `generate` ([guide](../../docs/guides/testing.md#72-rail-twins-sibylline-labsheratestingdsttwins)).
+- **`runDst(suite)`** (`@sibylline-labs/hera/testing/dst`): Races, retries and crashes under seeded schedules. Handlers are generators; put a `yield` wherever the real code awaits. `assertDstPassed(report)` prints the shrunk steps and the `DST_SEED=<n>` command that replays them ([guide](../../docs/guides/testing.md#7-deterministic-simulation-sibylline-labsheratestingdst)).
 
 ```typescript no-check
 // # WRONG — raw Layer.succeed(HeraTenantCtx, ...) mock and manual Effect.runPromise
@@ -411,10 +422,11 @@ const result = await HeraTest.runTest(
 ## Surface 7: `Hera.agent` & `Hera.agentTool` (`@sibylline-labs/hera/agent`)
 
 A Pi Durable agent runs on a `TenantDurableObject` through `Hera.agent(def)`, never through a hand-wired `PiHarness` and `Lifecycle` (see the [agent guide](../../docs/guides/agent.md)):
-- **`Hera.agent<Env>({ service, agent, instructions, tools, egress, variables?, modelVariable?, model?, fallback?, telemetry? })`**: an abstract class with `submit({ operationId, prompt })`, `cancel({ operationId })` and `dispose()`. Lifecycle is installed on first use and owns the alarm, and Hera's composite pass is its `hera:composite` host job. `purgeStorage()` runs dispose → deleteAll → abort.
+- **`Hera.agent<Env>({ service, agent, instructions, tools, egress, variables?, modelVariable?, model?, fallback?, telemetry? })`**: an abstract class with `submit({ operationId, prompt })`, `cancel({ operationId })` and `dispose()`. Lifecycle is installed on first use and owns the alarm, and Hera's composite pass is its `hera:composite` host job. `purgeStorage()` runs dispose → deleteAll → abort (idempotent per instance), and seals `pi()`, `lifecycle`, `alarm()` and the disposed harness against reopening `pi_*` or `cf_agents_jobs` tables.
 - **`Hera.agentTool({ name, description, input, execute })`**: the model's raw arguments are decoded strictly against `input` before Pi coerces them. `replay` defaults to `"safe"`, so key side effects on `callId`. The lint `hera-agent-tool-via-hera` bans raw Pi registrations elsewhere.
-- **Egress**: Gemini API via the AI Gateway `google-ai-studio` route only (an allowlist), one `_hera_agent_meter` row per request, and `cf-aig-authorization` only when `gatewayToken` is set. The code defaults are `HeraAgentModels.default` (Gemma) and `.fallback` (Argon at `low`). Any allowed `gemini-*` / `gemma-*` id is selectable; `gemini-2.5-flash` is refused.
-- **Dialled model**: pass `variables: (env) => readers.reader({ token, base })` and each new run reads `agents_<agent>_model` (`"gemini-helium"` or `{ id, thinking?, fallback? }`), falls back to `model`, and is pinned to the answer (`receipt.model`). Never parse a model variable or call `session.setModel` by hand. A Worker with no agent uses `HeraAgentModelDial.make({ name, model }).read(variables)` from `@sibylline-labs/hera/agent/models`.
+- **Egress**: Gemini API via the AI Gateway `google-ai-studio` route only (an allowlist), one `_hera_agent_meter` row per request, and `cf-aig-authorization` only when `gatewayToken` is set. `gemini-2.5-flash` and `gemini-4-argon` are refused wherever they come from.
+- **Model tiers**: `model` and `fallback` are `{ tier: "flash" | "general" | "frontier", effort: "low" | "medium" | "high" }`, never a model id. The managed variable `agents_model_tiers` maps each tier to its model. The fallback is another tier (default `general`, or `flash` for a `general` primary) or `null`.
+- **Dialled model**: pass `variables: (env) => readers.reader({ token, base })` and each new run reads `agents_<agent>_model` (`{ tier, effort?, fallback? }`, or one specific model as an id or `{ id, thinking?, fallback? }`), falls back to `model`, and is pinned to the answer (`receipt.model`). Never parse a model variable or call `session.setModel` by hand. A Worker with no agent uses `HeraAgentModelDial.make({ name, model }).read(variables)` from `@sibylline-labs/hera/agent/models`.
 - **Tests**: override `createEgressUpstream()` with `HeraAgentTest.script([...])` from `@sibylline-labs/hera/testing/agent`.
 
 ```typescript no-check
@@ -443,6 +455,16 @@ const lookup = Hera.agentTool({
 
 ---
 
+## Surface 8: `Hera.workflow` & `Hera.nonRetryable` (`@sibylline-labs/hera/workflow`)
+
+A Cloudflare Workflow is `export class X extends Hera.workflow<Env>()({ name, payload, run }) {}`, never a hand-written `WorkflowEntrypoint` (see the [workflows guide](../../docs/guides/workflows.md)):
+- **Steps** are Effects: `step.do(name, (ctx) => effect, { config, rollback })`, `step.waitForEvent(name, { type, timeout, schema })`, `step.sleep`, `step.sleepUntil`. `run` replays from the top, so side effects, clocks and random values go inside `step.do`.
+- **Retries** follow the error: a 4xx Hera error other than 429 ends the step at once, a 429, a 5xx or a defect retries. `Hera.nonRetryable(error)` ends it whatever the status. Never throw `NonRetryableError`.
+- **A failed step** fails in `run` as `HeraWorkflowStepError`; branch on its `reason`.
+- **Results** are plain data of at most 1 MiB. Store more elsewhere and return a reference. An event `type` has no `.` or `:`.
+
+---
+
 ## Why Raw `Effect` Combinators and Effect v3 APIs Are Banned
 
 Hera enforces a zero-drift AST-grep ruleset (`ast-grep scan` & `ast-grep test` in `rules/ast-grep/`):
@@ -460,7 +482,8 @@ Hera enforces a zero-drift AST-grep ruleset (`ast-grep scan` & `ast-grep test` i
 | `hera-agent-tool-via-hera` | A Pi `ToolRegistration` type, `defineTool` / `defineExtension` / `wrapTool` / `toolExtension`, a `createRegistry` or `create*Tool` import from `@earendil-works/pi-durable`, or a `parameters` + `execute` literal, outside `src/server/agent/` | `Hera.agentTool({ name, description, input: <Effect Schema>, execute })` |
 | `hera-cli-manifest-pure` | Any import in `src/cli/manifest/` other than a same-directory sibling (`effect`, `node:*`, another plane, a handler module) | Runtime work in `src/cli/runtime/`, reached through a verb's lazy `load` thunk |
 | `hera-no-global-fetch-mutation` | Assigning `globalThis.fetch` / `global.fetch` / `window.fetch` / `self.fetch` (plain, computed, `||=`, `Object.assign`, `Object.defineProperty`) in production code | A hook point the owning verb declares: `HeraCli.hookPoint` + `HeraCli.hook`, registered with `HeraCli.on` |
-| `hera-no-global-otel` | `setGlobalTracerProvider`, `setGlobalContextManager`, `setGlobalPropagator`, `trace.getTracer` in `src/` | A provider built per instance: `HeraAgentTelemetry.make(...)` and its own `provider.getTracer(...)` |
+| `hera-agent-sql-metered` | `storage.sql` in `src/server/agent/`, except as the `LifecycleAlarmDriver` argument | `this.meteredSql`, so the SQL cost meter samples the statement |
+| `hera-callback-answer-via-helper` | `Effect.isEffect` (any spelling: member, subscript, named or aliased import) or `x instanceof Promise` in `src/` outside `src/core/fn/callback-result.ts`; an un-awaited Workers RPC call answers true to `isEffect` and false to `instanceof Promise` on workerd only | `isThenable`, `isEffectResult` or `liftCallbackResult` from `src/core/fn/callback-result.ts` |
 
 ---
 
@@ -475,15 +498,23 @@ Hera enforces a zero-drift AST-grep ruleset (`ast-grep scan` & `ast-grep test` i
 | `process.env.SECRET_KEY!` / `env.SECRET_KEY` | `HeraConfig.unwrap(yield* HeraConfig.secret("SECRET_KEY", Schema.String))` |
 | `await state.storage.put(...)` + `await queue.send(...)` | `TenantDurableObject.configure` + `this.db.transactWithOutbox(function* (tx) { yield* tx.exec(...); yield* tx.enqueueOutbox(...); })` |
 | `process.argv` + `console.error` + `process.exit(1)` | `HeraCli.verb({ name, slug, args, handler })` + `ErisError.operational(slug, { what, fix })` from `@sibylline-labs/hera/cli` |
+| `spawn(cmd, args, { detached: true, stdio: "ignore" }).unref()` to leave a child running, or `spawnSync(cmd, args, { stdio: "inherit" })` for a login, an editor or a TUI | `yield* runner.spawnDetached({ cmd, args })` or `const { exitCode } = yield* runner.runInteractive({ cmd, args })` on `HeraCli.Runner`; in a test, `Runner.layer(HeraTest.runner().runner)` |
 | `fetch(url)` with manual `AbortController` | `HeraHttp.request({ method, url, timeoutMs, maxBytes, schema })` |
+| A `getReader()` / `TextDecoder` loop that splits `data:` lines out of an upstream event stream | `for await (const data of HeraHttp.sseRead(response, { maxFrameBytes, maxBytes, sentinel: "[DONE]", signal }))` |
+| `await response.json()` in a `try`, then a hand-written read of `body.code` or `body.error.code` | `await HeraHttp.readReply(response, { schema, maxBytes })`, or `HeraHttp.readRefusal(response)` for a non-2xx: `{ ok: false, status, code, reason?, requestId?, retryAfterSeconds? }`, with the upstream's `detail` and `issues` `Redacted` ([guide](../../docs/guides/cli-and-http.md#reading-a-refusal-back-herahttpreadrefusal-herahttpreadreply)) |
 | A module-level `Map` of `{ at, value }` read against `Date.now()` as a TTL cache | `HeraCache.make({ ttlMs, negativeTtlMs?, maxEntries?, lookup })` then `yield* cache.get(key)`: Clock-timed, settled answers only (no shared flight), failures held for `negativeTtlMs`, LRU-bounded; the tenant goes in the key ([guide](../../docs/guides/caching.md)) |
+| A hand-written "last good value" kept for when an upstream is down, or a SQLite table for it in a Durable Object | `staleIfErrorMs` (and `staleMs` with `scheduleRefresh`) on `HeraCache.make`; in a Durable Object `HeraDurableCache.tiered({ db: this.db, namespace, schema, ttlMs, staleIfErrorMs, lookup })`, which survives evictions. Never on a lookup that grants access ([guide](../../docs/guides/caching.md#serving-stale-answers)) |
+| `jose` `CompactSign`, or a hand-rolled `importKey` / `exportKey("jwk")` pair, to sign ES256 under a keyring and publish its key set | `const signer = yield* HeraJws.signer(Hera.keyring(env, KEY))`, then `yield* signer.sign({ payload, typ })` and `signer.jwks`. Claims stay yours to set and check ([guide](../../docs/guides/jws.md)) |
+| A `crypto.subtle.digest("SHA-256", …)` plus a `toString(16).padStart(2, "0")` loop to hash a token, or `===` (or a hand-written XOR loop) to compare a bearer token or a stored hash | `await sha256Hex(token)` and `constantTimeEqual(presentedHash, storedHash)` from `@sibylline-labs/hera/core`, after refusing an unset secret ([guide](../../docs/guides/workers-and-routes.md#hashing-and-comparing-a-stored-token-sha256hex-constanttimeequal)) |
+| `ctx.acceptWebSocket` with hand-written `serializeAttachment` casts, a `JSON.parse` in `webSocketMessage`, or a `getWebSockets(tag)` count in `webSocketClose` | `HeraDurableSocket.make({ ctx: this.ctx, attachment, inbound, autoResponse?, replay? })`, one per object, after your own auth check: `accept`, `broadcast`, `closeTagged`, and `onMessage` / `onClose` / `onError` as the bodies of the three handlers; release state only for `orphanedTags` ([guide](../../docs/guides/durable-objects.md#14-hibernating-websockets-heradurablesocket)) |
 | A CLI whose verbs restate their surface (a flag table + a `USAGE` string + a `Schema.Struct` + glue), hand-written completion, or help patched by string replace | One spec per verb: `HeraCli.verb({ summary, ...HeraCli.args({ flags, operands }), json, load: () => import("./x.js").then((m) => m.handler) })`, composed with `HeraCli.plugin` / `HeraCli.compose` and run by `HeraCli.program`; routing, strict argv, `--help`, `eris-help/1`, docs and completion derive from it; an extension adds flags and `HeraCli.on(hookPoint, fn)` ([guide](../../docs/guides/cli-and-http.md#declaring-a-cli-once-heracliprogram)) |
 | A CLI verb that checks a grant or token by hand before doing a privileged act, or a handler that can run without the check | `HeraCli.verb({ name, args, authority: { verb: "domain:action", credential, params, verifier }, handler: (args, ctx, authority) => ... })`: the `HeraAuthorityVerifier` port runs first, the handler gets `HeraAuthorityCtx<"domain:action">` only on a grant, a refusal exits 3 with the verifier's code; `HeraTest.authority(spec)` in tests ([guide](../../docs/guides/cli-and-http.md#authority-guarded-verbs-authority)) |
 | A Worker route that checks a grant or token by hand before a privileged act, or a handler that can run without the check | `Hera.authedRoute({ method, path, authority: { verb: "domain:action", credential: (ctx) => ..., params, verifier }, handler: (ctx, authority) => ... })`: the verifier runs after tenant auth and decode, the handler gets `HeraAuthorityCtx<"domain:action">` only on a grant, a refusal is `403` problem+json with the verifier's code; `HeraTest.authority(spec).layer` in tests ([guide](../../docs/guides/workers-and-routes.md#authority-guarded-routes-authority)) |
 | An org allowlist in code, or a flag read with no targeting context, to gate a feature per org | `HeraFlags.ofrep({ token, base })` held per DO or request, then `yield* flags.bool(name, { targetingKey: orgId }, false)`: Logfire OFREP, per-org overrides on `org_id`, code fallback plus one warn on failure; `HeraTest.flags(spec)` in tests ([guide](../../docs/guides/flags.md)) |
 | A module-scope OTel tracer or `trace.setGlobalTracerProvider` to export agent spans from a Durable Object | `HeraAgentTelemetry.make({ service, environment, tenant, sink, waitUntil, contentExport })` from `@sibylline-labs/hera/agent/telemetry`: per-instance lazy pipeline on `HeraTelemetry`'s exporter, scrubbing, GenAI filter and fingerprinted exceptions built in, content off by default; capture it in tests with `HeraTest.telemetry()` ([guide](../../docs/guides/agent-telemetry.md)) |
 | A raw Pi `ToolRegistration` / `PiHarness` / `Lifecycle.install` wired by hand on a Durable Object, or a Gemini call straight to `generativelanguage.googleapis.com` | `class X extends Hera.agent<Env>({ service, agent, instructions, tools, egress })` with `Hera.agentTool({ name, description, input, execute })` from `@sibylline-labs/hera/agent`: Pi Durable on a `TenantDurableObject` (Lifecycle owns the alarm, Hera's composite pass is its host job, `purgeStorage()` disposes first), strict decode of raw tool args, `replay: "safe"` by default, AI Gateway egress with an allowlist and per-request meter; tests use `HeraAgentTest.script([...])` from `/testing/agent` ([guide](../../docs/guides/agent.md)) |
-| Hand-written burst buffers, event-id dedup tables, per-channel "may the bot speak" flags or one-shot proposal confirmations in a Durable Object | `HeraAmbient.burstWindow({...})` and `HeraAmbient.permit({...})` from `@sibylline-labs/hera/ambient`: add each `migration(version)`, call the operations inside `db.transactSync`, and run `claimDue` from a job re-armed at `nextFlushAt` |
+| `class X extends WorkflowEntrypoint` with `Effect.runPromise` inside `step.do`, or `throw new NonRetryableError(...)` | `class X extends Hera.workflow<Env>()({ name, payload, run }) {}` from `@sibylline-labs/hera/workflow`, with `Hera.nonRetryable(error)` for a failure no retry can cure |
+| Hand-written burst buffers, event-id dedup tables, per-channel "may the bot speak" flags or one-shot proposal confirmations in a Durable Object | `HeraAmbient.burstWindow({...})` and `HeraAmbient.permit({...})` from `@sibylline-labs/hera/ambient`: add each `migration(version)`, call the operations inside `db.transactSync`, and run `claimDue` from a job re-armed at `nextFlushAt`. Reserve `invited_reply` or `invited_proposal` only for a post a person asked the agent for |
 | A free-text persona or tone field a user can edit and that is pasted into the system prompt | `HeraAmbient.params({ key: { default, min?, max?, untrusted?, description } })`: closed 0 to 100 settings, `getAll` → `formatPromptBlock` for the prompt, `paramsToolContracts` for the chat tools |
 | `Layer.succeed(HeraCtx, ...)` + `Effect.runPromise(...)` | `HeraTest.runTest(effect, HeraTest.layer(options))` from `@sibylline-labs/hera/testing` |
 

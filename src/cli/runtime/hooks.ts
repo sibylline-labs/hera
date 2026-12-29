@@ -17,6 +17,18 @@ export interface HeraCliHookFn<T, A> {
 }
 
 /** Registers `run` on `point` for an extension whose decoded flags are `A`. */
+export function on<T, A = unknown>(
+  point: HeraCliHookPoint<T>,
+  run: (
+    value: NoInfer<T>,
+    args: [NoInfer<A>] extends [never] ? unknown : NoInfer<A>,
+    ctx: HeraCliCtxShape,
+  ) => Effect.Effect<NoInfer<T>, ErisError, HeraCliHookEnv>,
+): HeraCliHookFn<T, [A] extends [never] ? unknown : A>;
+export function on<T, A>(
+  point: HeraCliHookPoint<T>,
+  run: (value: NoInfer<T>, args: A, ctx: HeraCliCtxShape) => Effect.Effect<NoInfer<T>, ErisError, HeraCliHookEnv>,
+): HeraCliHookFn<T, A>;
 export function on<T, A>(
   point: HeraCliHookPoint<T>,
   run: (value: T, args: A, ctx: HeraCliCtxShape) => Effect.Effect<T, ErisError, HeraCliHookEnv>,

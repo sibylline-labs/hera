@@ -15,7 +15,8 @@ export type HeraDoorWithin = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect
 /** The `traceparent` of a call's trailing marked invoke meta; `undefined` when its last argument is not one. */
 function doorTraceparent(callArgs: ReadonlyArray<unknown>): string | undefined {
   const last = callArgs[callArgs.length - 1]
-  return isHeraRpcInvokeMeta(last) && typeof last.traceparent === "string" ? last.traceparent : undefined
+  const traceparent: unknown = isHeraRpcInvokeMeta(last) ? last.traceparent : undefined
+  return typeof traceparent === "string" ? traceparent : undefined
 }
 
 function graft(door: Context.Context<never>): HeraDoorWithin {

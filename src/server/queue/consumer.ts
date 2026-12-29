@@ -1,67 +1,38 @@
 import * as Effect from "effect/Effect"
-import { beginHooked, exitIsDefect } from "../../core/telemetry/hook.js"
-import type { HeraTelemetryInvocation } from "../../core/telemetry/types.js"
-import * as Option from "effect/Option"
-import type * as Tracer from "effect/Tracer"
 import type * as Schema from "effect/Schema"
-import { HeraCtx, type HeraCtxShape } from "../../core/context/index.js"
+import { HeraCtx } from "../../core/context/index.js"
 import { mintRequestId } from "../../core/context/request-id.js"
-import { createHeraLogger, type HeraLogger } from "../../core/logger/index.js"
-import { RequestId } from "../../core/schema/index.js"
-import { parseTraceparent } from "../rpc/trace-context.js"
+import { createHeraLogger } from "../../core/logger/index.js"
+import { exitIsDefect } from "../../core/telemetry/hook.js"
 import { decodeQueueBatch } from "./decode.js"
+import {
+  beginQueueInvocation,
+  producerLinks,
+  type QueueExecutionContext,
+  queueCtx,
+  sharedRequestId,
+  writeLog,
+} from "./invocation.js"
 import {
   DEFAULT_QUEUE_RETRY_DELAY_SECONDS,
   type HeraQueueSettlement,
   settleQueueExit,
 } from "./settle.js"
 import type {
+  HeraQueueBatch,
   HeraQueueBatchInput,
   HeraQueueConsumer,
   HeraQueueConsumerSpec,
+  HeraQueueDecoded,
   HeraQueueError,
 } from "./types.js"
-
-type LogLevel = "warn" | "error"
-
-/** Writes one line; a throwing sink is swallowed so it can never skip settlement or reject. */
-async function writeLog(
-  invocation: HeraTelemetryInvocation,
-  logger: HeraLogger,
-  level: LogLevel,
-  msg: string,
-  fields: Readonly<Record<string, unknown>>
-): Promise<void> {
-  try {
-    // hera-allow: raw-effect-run
-    await Effect.runPromise(invocation.provide(logger[level](msg, fields)))
-  } catch {
-    // A log sink failure must not change how the batch settles.
-  }
-}
-
-/** One link per traced message, to the producer span that enqueued it. */
-function producerLinks(
-  messages: ReadonlyArray<{ readonly id: string; readonly traceparent?: string | undefined }>
-): ReadonlyArray<Tracer.SpanLink> {
-  const links: Array<Tracer.SpanLink> = []
-  for (const message of messages) {
-    const span = parseTraceparent(message.traceparent)
-    if (span !== undefined) {
-      links.push({ span, attributes: { "messaging.message.id": message.id } })
-    }
-  }
-  return links
-}
-
-/** The producers' request id when every traced message carries the same one. */
-function sharedRequestId(
-  messages: ReadonlyArray<{ readonly requestId?: string | undefined }>
-): RequestId | undefined {
-  const ids = new Set(messages.flatMap((m) => (m.requestId !== undefined ? [m.requestId] : [])))
-  const [only] = ids
-  return ids.size === 1 && RequestId.is(only) ? only : undefined
-}
+import type {
+  HeraQueueContextualUnitSpec,
+  HeraQueueGroupSpec,
+  HeraQueueMessageSpec,
+  HeraQueueUnitConsumer,
+} from "./unit-types.js"
+import { unitConsumer } from "./units.js"
 
 function applySettlement(batch: HeraQueueBatchInput, settlement: HeraQueueSettlement): unknown {
   try {
@@ -84,12 +55,50 @@ function applySettlement(batch: HeraQueueBatchInput, settlement: HeraQueueSettle
  * the handler in `batch.invalid`, so it settles with its batch instead of failing it. The
  * handler's exit settles the whole batch exactly once (see `settleQueueExit`), and the returned
  * promise never rejects.
+ *
+ * With `settle: "message"` or `settle: "group"` the handler runs once per message, or once per
+ * `groupBy` key, and its exit settles only those messages (see `unitConsumer`). That consumer
+ * rejects in one case: a message's `retry()` and then `retryAll()` both threw.
  */
 export function queueConsumer<
   Env = unknown,
   S extends Schema.Top | undefined = undefined,
   E extends HeraQueueError = never,
->(spec: HeraQueueConsumerSpec<S, Env, E>): HeraQueueConsumer<Env> {
+>(
+  spec: HeraQueueContextualUnitSpec<S, Env, E>
+): HeraQueueUnitConsumer<[Env] extends [never] ? unknown : Env>
+export function queueConsumer<
+  Env,
+  S extends Schema.Top | undefined = undefined,
+  E extends HeraQueueError = never,
+>(spec: HeraQueueMessageSpec<S, Env, E> | HeraQueueGroupSpec<S, Env, E>): HeraQueueUnitConsumer<Env>
+export function queueConsumer<
+  Env = unknown,
+  S extends Schema.Top | undefined = undefined,
+  E extends HeraQueueError = never,
+>(
+  spec: Omit<HeraQueueConsumerSpec<S, Env, E>, "handler"> & {
+    readonly handler: (
+      batch: HeraQueueBatch<NoInfer<HeraQueueDecoded<S>>>,
+      env: [NoInfer<Env>] extends [never] ? unknown : NoInfer<Env>
+    ) => Effect.Effect<void, E, HeraCtx>
+  }
+): HeraQueueConsumer<[Env] extends [never] ? unknown : Env>
+export function queueConsumer<
+  Env,
+  S extends Schema.Top | undefined = undefined,
+  E extends HeraQueueError = never,
+>(spec: HeraQueueConsumerSpec<S, Env, E>): HeraQueueConsumer<Env>
+export function queueConsumer<
+  Env = unknown,
+  S extends Schema.Top | undefined = undefined,
+  E extends HeraQueueError = never,
+>(
+  spec: HeraQueueConsumerSpec<S, Env, E> | HeraQueueMessageSpec<S, Env, E> | HeraQueueGroupSpec<S, Env, E>
+): HeraQueueConsumer<Env> | HeraQueueUnitConsumer<Env> {
+  if (spec.settle === "message" || spec.settle === "group") {
+    return unitConsumer(spec)
+  }
   const service = spec.service ?? spec.name
   const logger = spec.logger ?? createHeraLogger({ service })
   const defaultDelay = spec.retryDelaySeconds ?? DEFAULT_QUEUE_RETRY_DELAY_SECONDS
@@ -97,13 +106,9 @@ export function queueConsumer<
   const consume = async (
     input: HeraQueueBatchInput,
     env: Env,
-    ctx?: { readonly waitUntil: (promise: Promise<unknown>) => void }
+    ctx?: QueueExecutionContext
   ): Promise<void> => {
-    const telemetry = typeof spec.telemetry === "function" ? spec.telemetry(env) : spec.telemetry
-    const invocation = beginHooked(
-      telemetry === undefined || ctx === undefined ? undefined : { telemetry, waitUntil: (p) => ctx.waitUntil(p) },
-      { name: spec.name, source: "internal" }
-    )
+    const invocation = beginQueueInvocation(spec, env, ctx)
     // Decoded before the span opens, so the span can link to the producers. A decode that throws
     // is retried inside the program, where it becomes the batch's defect, never a rejection.
     let decoded: ReturnType<typeof decodeQueueBatch<never>> | undefined
@@ -114,12 +119,6 @@ export function queueConsumer<
     }
     const traced = decoded === undefined ? [] : [...decoded.messages, ...decoded.invalid]
     const requestId = sharedRequestId(traced) ?? mintRequestId()
-    const heraCtx: HeraCtxShape = {
-      requestId,
-      actorId: Option.none(),
-      orgId: Option.none(),
-      service,
-    }
     const base = { queue: input.queue, requestId, size: input.messages.length }
 
     const program = Effect.suspend(() => {
@@ -140,7 +139,7 @@ export function queueConsumer<
       )
     }).pipe(
       Effect.withSpan(spec.name, { kind: "consumer", links: producerLinks(traced) }),
-      Effect.provide(HeraCtx.layer(heraCtx))
+      Effect.provide(HeraCtx.layer(queueCtx(service, requestId)))
     )
 
     // hera-allow: raw-effect-run

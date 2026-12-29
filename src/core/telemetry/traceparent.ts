@@ -1,4 +1,5 @@
 import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
 import type * as Fiber from "effect/Fiber"
 import * as Option from "effect/Option"
 import * as Tracer from "effect/Tracer"
@@ -7,8 +8,8 @@ import { CurrentTelemetryCapture } from "./capture.js"
 /** W3C trace-context version 00: `00-<32 hex trace id>-<16 hex span id>-<2 hex flags>`. */
 const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
 const ALL_ZERO = /^0+$/
-const TRACE_ID = /^[0-9a-f]{32}$/
-const SPAN_ID = /^[0-9a-f]{16}$/
+export const TRACE_ID = /^[0-9a-f]{32}$/
+export const SPAN_ID = /^[0-9a-f]{16}$/
 
 /** The `traceparent` of `span`, or `undefined` when its ids are not W3C-shaped. */
 export function formatTraceparent(span: Tracer.AnySpan, sampled: boolean = span.sampled): string | undefined {
@@ -36,6 +37,14 @@ export function ambientTraceparent(fiber: Fiber.Fiber<unknown, unknown>): string
       : fiber.getRef(CurrentTelemetryCapture) !== undefined && span.value.sampled
   return formatTraceparent(span.value, exported)
 }
+
+/**
+ * The fiber's current span as a W3C `traceparent` a child invocation can parent under, or
+ * `undefined` outside any span. Its flag says sampled only when something exports that span.
+ */
+export const currentTraceparent: Effect.Effect<string | undefined> = Effect.withFiber((fiber) =>
+  Effect.succeed(ambientTraceparent(fiber))
+)
 
 /**
  * The remote span a `traceparent` names, or `undefined` for anything else: a non-string, the

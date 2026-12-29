@@ -2,10 +2,11 @@ import * as Effect from "effect/Effect"
 import { Redacted } from "effect"
 import * as Schema from "effect/Schema"
 import { describe, expect, it } from "vitest"
-import { HeraConfig } from "../src/index"
+import { HeraConfig, type HeraManagedVariablesOptions } from "../src/index"
 import { HeraTest } from "../src/testing/index"
 
 const TOKEN = "pylf_v1_us_TESTTOKENSECRET"
+const BASE = "https://lf.test"
 const Limit = Schema.Struct({ capacity: Schema.Number, refillPerSecond: Schema.Number })
 const FALLBACK = { capacity: 10, refillPerSecond: 1 }
 
@@ -34,6 +35,7 @@ const reader = (answers: Record<string, Answer>, token: string | null = TOKEN) =
     ...fake,
     vars: HeraConfig.managedVariables({
       token: token === null ? undefined : Redacted.make(token),
+      base: BASE,
       fetch: fake.fetch,
       ttlMs: 60_000,
     }),
@@ -42,15 +44,51 @@ const reader = (answers: Record<string, Answer>, token: string | null = TOKEN) =
 
 const run = <A>(effect: Effect.Effect<A>) => HeraTest.runTest(effect, HeraTest.layer())
 
+// Type rung: omitting `base` is refused at compile time. Never called; `bun run typecheck` holds it.
+export function managedVariablesRequiresBase(): void {
+  // @ts-expect-error base is required so a bearer never falls back to a default host
+  HeraConfig.managedVariables({ token: Redacted.make(TOKEN) })
+}
+
 describe("HeraConfig.managedVariables", () => {
-  // admits: the reader decoding a variable but returning the fallback, or skipping the schema; runtime
+  // admits: boundary-io: the reader decoding a wire variable response through the caller's schema instead of returning the fallback; HTTP response JSON is untyped at compile time
   it("answers the variable's latest value decoded through the schema", async () => {
     const { vars, calls } = reader({ "/v1/variables/limits/": latest({ capacity: 5, refillPerSecond: 2 }) })
     const got = await run(vars.get("limits", Limit, FALLBACK))
     expect(got).toEqual({ value: { capacity: 5, refillPerSecond: 2 }, source: "variable" })
     expect(calls).toEqual([
-      { url: "https://logfire-us.pydantic.dev/v1/variables/limits/", authorization: `Bearer ${TOKEN}` },
+      { url: `${BASE}/v1/variables/limits/`, authorization: `Bearer ${TOKEN}` },
     ])
+  })
+
+  // admits: boundary-io: a bearer token sent to a default or relative host when base is omitted at runtime, undefined, blank, or slash-only; tsc only sees an omitted key on typed callers
+  it.each<[string, (fetch: typeof globalThis.fetch) => ReturnType<typeof HeraConfig.managedVariables>]>([
+    [
+      "an omitted base",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), fetch } as unknown as HeraManagedVariablesOptions),
+    ],
+    [
+      "an undefined base",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: undefined, fetch }),
+    ],
+    [
+      "an empty base",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "", fetch }),
+    ],
+    [
+      "a blank base",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "   ", fetch }),
+    ],
+    [
+      "a slash-only base",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "///", fetch }),
+    ],
+  ])("%s with a token answers unconfigured and never calls fetch", async (_label, build) => {
+    const fake = fakeFetch({ "/v1/variables/limits/": latest({ capacity: 5, refillPerSecond: 2 }) })
+    const vars = build(fake.fetch)
+    const got = await run(vars.get("limits", Limit, FALLBACK))
+    expect(got).toEqual({ value: FALLBACK, source: "fallback", reason: "unconfigured" })
+    expect(fake.calls).toEqual([])
   })
 
   // admits: a reason outside the closed set, or a failure that escapes as an error; runtime branches

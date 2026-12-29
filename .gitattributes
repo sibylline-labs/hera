@@ -8,3 +8,5 @@
 /scripts/public-cut.sh export-ignore
 /scripts/public-sync.sh export-ignore
 /test/hygiene/surfaces.test.ts export-ignore
+/src/testing/dst/private/** export-ignore
+/test/private/** export-ignore

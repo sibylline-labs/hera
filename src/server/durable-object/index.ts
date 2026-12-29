@@ -22,6 +22,16 @@ export {
   type HeraOutboxRejection,
 } from "./outbox/queue-sink.js"
 export { type HeraOutboxQueueLimits, type QueueSendPlan } from "./outbox/send-chunks.js"
+export type {
+  HeraStageState,
+  HeraStateOutboxDeliveryReport,
+  HeraStateOutboxFailure,
+  HeraStateOutboxInput,
+  HeraStateOutboxOptions,
+  HeraStateOutboxRecord,
+  HeraStateOutboxSinkResult,
+  StateOutboxDeliverySink,
+} from "./outbox/state-types.js"
 export { SyncTx } from "./sql/sync-tx.js"
 export { hasSqlTable } from "./sql/storage-adapter.js"
 export { hasSqlTableTx } from "./sql/table-probe.js"
@@ -35,24 +45,25 @@ export {
 } from "./sql/sql-cost.js"
 export { normalizeSqlShape, SQL_SHAPE_MAX } from "./sql/sql-shape.js"
 export { type HeraDoorWithin, runDoor, runDoorSync } from "./door.js"
+export { type HeraDoorStorage, type HeraStorageCreationOptions } from "./door-storage.js"
+export * from "./operations/index.js"
 export * from "./state-machine/index.js"
+export * from "./cache/index.js"
+export * from "./socket/index.js"
 export { HeraDurableObjectBase, type HeraDurableObjectIdentity } from "./base-do.js"
 export { type AlarmDriver, StorageAlarmDriver } from "./alarm-driver.js"
 export { type BeforePurgeResult } from "./purge.js"
 export {
   HeraJobError,
   type HeraJobHandler,
+  type HeraJobKeyRow,
   type HeraJobNames,
   type HeraJobRegistry,
   type HeraJobScheduler,
   type HeraJobWhen,
 } from "./jobs/types.js"
-export {
-  DurableObjectKeyError,
-  type HeraKeyedDurableObjectOptions,
-  KeyedDurableObject,
-  requireDurableObjectName,
-} from "./keyed-do.js"
+export { DurableObjectKeyError, type HeraKeyCodec, requireDurableObjectName } from "./key-codec.js"
+export { type HeraKeyedDurableObjectOptions, KeyedDurableObject } from "./keyed-do.js"
 export { TenantDurableObject } from "./tenant-do.js"
 export {
   type HeraAppliedMigration,

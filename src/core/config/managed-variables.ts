@@ -12,27 +12,30 @@
  * Invariants:
  *  - `get` never fails: every way the read can go wrong answers the fallback with one closed
  *    `reason`, and a value reaches the caller only after it decodes through the caller's schema.
+ *  - The token goes only to `base`: a missing or blank `base` answers `unconfigured` and never
+ *    fetches; there is no default host.
  *  - No token and no response body appears in a reason; a reason is one of six literals.
  *  - A settled read is held per name for `ttlMs` by a `HeraCache`, timed by the Effect `Clock`; a
  *    failed read is an answer like any other and is held for the same TTL, so an outage costs one
  *    call a minute, not one a request. `get`s that miss together each fetch: none waits on another's.
+ *  - `staleIfErrorMs` is off by default. Set, a fetch that is `unreachable` or `rejected` answers the
+ *    name's last good value until that age, marked `stale`; every other reason is an answer and
+ *    replaces it.
  */
 
 import { Redacted, Result } from "effect"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { makeHeraCache } from "../cache/index.js"
 import { fn } from "../fn/index.js"
 import { request } from "../http/client.js"
 import { decodeResult } from "../schema/index.js"
+import { lastGoodCache, outageOf, type HeraSourceOutage, type HeraStaleRead } from "./last-good.js"
 
-/** Logfire's US API, where the estate's projects live. */
-export const LOGFIRE_DEFAULT_BASE = "https://logfire-us.pydantic.dev"
 export const MANAGED_VARIABLE_DEFAULT_TTL_MS = 60_000
 export const MANAGED_VARIABLE_DEFAULT_TIMEOUT_MS = 5_000
 
-/** Why a read answered the fallback: no token, no answer, a refusal, no such variable, a body or
- *  value that is not JSON (or not an entry), or JSON the caller's schema refused. */
+/** Why a read answered the fallback: no token or base, no answer, a refusal, no such variable, a
+ *  body or value that is not JSON (or not an entry), or JSON the caller's schema refused. */
 export type HeraManagedValueReason =
   | "unconfigured"
   | "unreachable"
@@ -42,14 +45,25 @@ export type HeraManagedValueReason =
   | "invalid"
 
 export type HeraManagedValue<T> =
-  | { readonly value: T; readonly source: "variable" }
+  | {
+      readonly value: T
+      readonly source: "variable"
+      /** Set when the fetch failed and `staleIfErrorMs` let the last good value stand in. */
+      readonly stale?: HeraStaleRead
+    }
   | { readonly value: T; readonly source: "fallback"; readonly reason: HeraManagedValueReason }
 
 export interface HeraManagedVariablesOptions {
   /** The Logfire project's read key; `undefined` reads every variable as `unconfigured`. */
   readonly token: Redacted.Redacted<string> | undefined
-  readonly base?: string | undefined
+  /** The Logfire API host the key was minted for (`https://logfire-us.pydantic.dev`); missing or
+   *  blank reads every variable as `unconfigured` and never fetches. */
+  readonly base: string | undefined
   readonly ttlMs?: number | undefined
+  /** Until this age (`>= ttlMs`, else a `RangeError` here) a name's last good value is answered when
+   *  its fetch is `unreachable` or `rejected`; the reading carries `stale`. Off by default. Never set
+   *  it on a reader of a value that grants access. */
+  readonly staleIfErrorMs?: number | undefined
   readonly timeoutMs?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
 }
@@ -114,13 +128,14 @@ const parseJson = (text: string): Raw => {
 }
 
 export function managedVariables(options: HeraManagedVariablesOptions): HeraManagedVariables {
-  const base = (options.base ?? LOGFIRE_DEFAULT_BASE).replace(/\/+$/, "")
+  const trimmedBase = options.base?.trim().replace(/\/+$/, "")
+  const base = trimmedBase ? trimmedBase : undefined
   const ttlMs = options.ttlMs ?? MANAGED_VARIABLE_DEFAULT_TTL_MS
   const timeoutMs = options.timeoutMs ?? MANAGED_VARIABLE_DEFAULT_TIMEOUT_MS
 
-  const fetchRaw = (name: string, token: Redacted.Redacted<string>): Effect.Effect<Raw> =>
+  const fetchRaw = (name: string, host: string, token: Redacted.Redacted<string>): Effect.Effect<Raw, HeraSourceOutage> =>
     request({
-      url: `${base}/v1/variables/${encodeURIComponent(name)}/`,
+      url: `${host}/v1/variables/${encodeURIComponent(name)}/`,
       method: "GET",
       headers: { authorization: `Bearer ${Redacted.value(token)}`, accept: "application/json" },
       timeoutMs,
@@ -138,17 +153,24 @@ export function managedVariables(options: HeraManagedVariablesOptions): HeraMana
       Effect.catch((error) => {
         const status = "status" in error && typeof error.status === "number" ? error.status : undefined
         if (status === 404) return Effect.succeed<Raw>({ ok: false, reason: "absent" })
-        return Effect.succeed<Raw>({ ok: false, reason: status === undefined ? "unreachable" : "rejected" })
+        return Effect.fail(outageOf(status))
       })
     )
 
   const token = options.token
-  const cache =
-    token === undefined ? undefined : makeHeraCache({ ttlMs, lookup: (name: string) => fetchRaw(name, token) })
+  const lookUp =
+    token === undefined || base === undefined
+      ? undefined
+      : lastGoodCache<Raw>({
+          ttlMs,
+          staleIfErrorMs: options.staleIfErrorMs,
+          lookup: (name) => fetchRaw(name, base, token),
+          onOutage: (reason) => ({ ok: false, reason }),
+        })
 
   const read = fn("HeraConfig.managedVariables.read")(function* (name: string) {
-    if (cache === undefined) return { ok: false, reason: "unconfigured" } as Raw
-    return yield* cache.get(name)
+    if (lookUp === undefined) return { answer: { ok: false, reason: "unconfigured" } as Raw }
+    return yield* lookUp(name)
   })
 
   return {
@@ -157,13 +179,13 @@ export function managedVariables(options: HeraManagedVariablesOptions): HeraMana
       schema: S,
       fallback: S["Type"]
     ) {
-      const raw = yield* read(name)
+      const { answer: raw, stale } = yield* read(name)
       if (!raw.ok) return { value: fallback, source: "fallback", reason: raw.reason } as HeraManagedValue<S["Type"]>
       const decoded = decodeResult(schema as S & { readonly DecodingServices: never }, raw.json)
       if (Result.isFailure(decoded)) {
         return { value: fallback, source: "fallback", reason: "invalid" } as HeraManagedValue<S["Type"]>
       }
-      return { value: decoded.success, source: "variable" } as HeraManagedValue<S["Type"]>
+      return { value: decoded.success, source: "variable", ...(stale && { stale }) } as HeraManagedValue<S["Type"]>
     }),
   }
 }

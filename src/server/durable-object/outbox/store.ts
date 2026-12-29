@@ -22,6 +22,14 @@ import {
   type RawOutboxSqlRow,
 } from "./schema.js"
 
+/** The calling fiber's span and request id; synchronous reads, so an outbox write stays in its transaction. */
+export const readFiberOrigin = Effect.withFiber((fiber) =>
+  Effect.succeed({
+    traceparent: ambientTraceparent(fiber),
+    requestId: readAmbientCorrelation(fiber.context, {}).requestId,
+  })
+)
+
 export function enqueueOutboxRecord<Payload = unknown>(options: {
   readonly storage: DurableObjectStorage
   readonly orgId: string
@@ -29,14 +37,7 @@ export function enqueueOutboxRecord<Payload = unknown>(options: {
   readonly getActiveRequestId: () => RequestId | undefined
   readonly event: AnyOutboxEventInput<Payload>
 }): SyncEffect<HeraOutboxRecord<string> | HeraOrderedOutboxRecord<string>, HeraSqlError> {
-  // The enqueuing fiber's span and request id; synchronous reads, so the write stays in its tx.
-  const ambient = Effect.withFiber((fiber) => {
-    return Effect.succeed({
-      traceparent: ambientTraceparent(fiber),
-      requestId: readAmbientCorrelation(fiber.context, {}).requestId,
-    })
-  })
-  return brandSyncEffect(Effect.flatMap(ambient, (fromFiber) => SyncTx.try({
+  return brandSyncEffect(Effect.flatMap(readFiberOrigin, (fromFiber) => SyncTx.try({
     try: () => {
       const { event } = options
       if (typeof event.type !== "string" || event.type.trim().length === 0) {

@@ -7,6 +7,7 @@ import {
   type HeraHttpMethodShorthandOptions,
   type HeraHttpRequestOptions,
   type HeraHttpResponse,
+  isRedirectResponse,
   readBytesBounded,
   readTextBounded,
 } from "./body-reader.js"
@@ -15,6 +16,7 @@ import {
   DEFAULT_MAX_RESPONSE_BYTES,
   HeraHttpError,
   makeDecodeHttpError,
+  makeRedirectRefusedHttpError,
   RateLimitedError,
 } from "./errors.js"
 import { exchange } from "./exchange.js"
@@ -24,8 +26,10 @@ import { graphql } from "./graphql.js"
 import { gunzipBase64Bounded, gunzipBounded } from "./gunzip.js"
 import { toProblemResponse } from "./problem-response.js"
 import { raw } from "./raw.js"
+import { readRefusal, readReply } from "./refusal-read.js"
 import { HeraBodyReadError, readBody } from "./request-body.js"
 import { sse } from "./sse.js"
+import { HeraSseReadError, sseRead } from "./sse-read.js"
 import { parseRetryAfter } from "./retry-after.js"
 
 /**
@@ -53,6 +57,12 @@ export function request<S extends Schema.Top | undefined = undefined>(
       byteLength: body.byteLength,
     }
     if (options.schema === undefined) {
+      if (
+        isRedirectResponse(res) &&
+        (options.redirect !== "manual" || options.allowRedirect !== true)
+      ) {
+        return Effect.fail(makeRedirectRefusedHttpError(url, method, res.status))
+      }
       return Effect.succeed({ ...base, data: text as Data })
     }
     let parsedJson: unknown
@@ -85,15 +95,21 @@ export function request<S extends Schema.Top | undefined = undefined>(
 export function requestBytes(
   options: HeraHttpBytesRequestOptions
 ): Effect.Effect<HeraHttpBytesResponse, RateLimitedError | HeraHttpError> {
-  return exchange(options, ({ res, body }) =>
-    Effect.succeed({
+  return exchange(options, ({ url, method, res, body }) => {
+    if (
+      isRedirectResponse(res) &&
+      (options.redirect !== "manual" || options.allowRedirect !== true)
+    ) {
+      return Effect.fail(makeRedirectRefusedHttpError(url, method, res.status))
+    }
+    return Effect.succeed({
       status: res.status,
       headers: res.headers,
       bytes: body.bytes,
       truncated: body.truncated,
       byteLength: body.byteLength,
     })
-  )
+  })
 }
 
 export function get<S extends Schema.Top | undefined = undefined>(
@@ -148,8 +164,11 @@ export function del<S extends Schema.Top | undefined = undefined>(
 
 export const HeraHttp = {
   toProblemResponse,
+  readRefusal,
+  readReply,
   raw,
   sse,
+  sseRead,
   parseRetryAfter,
   readTextBounded,
   readBytesBounded,
@@ -169,6 +188,7 @@ export const HeraHttp = {
   RateLimitedError,
   HeraHttpError,
   HeraBodyReadError,
+  HeraSseReadError,
   DEFAULT_MAX_RESPONSE_BYTES,
   DEFAULT_HTTP_TIMEOUT_MS,
 } as const

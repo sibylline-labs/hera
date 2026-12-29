@@ -100,7 +100,7 @@ describe("writePair: with .dev.vars", () => {
     expect(stages()).toEqual([]);
   });
 
-  // admits: boundary-io: a pull for a non-wrangler service clobbering a hand-made third file; runtime fs state.
+  // admits: boundary-io: a pull for a service with no Worker config clobbering a hand-made third file; runtime fs state.
   it("without bytes for it, never creates or touches a .dev.vars", async () => {
     writeFileSync(devPath(), OLD_DEV);
     await writePair(dir, NEW_ENV, NEW_SECRET);

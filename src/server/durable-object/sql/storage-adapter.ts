@@ -14,18 +14,11 @@ export function summarizeRedactedReason(
   error: unknown,
   fallback = "SQLite operation failed"
 ): string {
-  const rawMessage =
-    typeof error === "string"
-      ? error
-      : error instanceof Error
-        ? error.message
-        : typeof error === "object" &&
-            error !== null &&
-            "message" in error &&
-            typeof (error as { message?: unknown }).message === "string"
-          ? (error as { message: string }).message
-          : ""
-  if (rawMessage.length > 0) {
+  const rawMessage: unknown =
+    typeof error === "object" && error !== null
+      ? (error as { readonly message?: unknown }).message
+      : error
+  if (typeof rawMessage === "string" && rawMessage.length > 0) {
     if (INLINE_SECRET_TOKEN_PATTERN.test(rawMessage)) {
       return REDACTED_VALUE
     }

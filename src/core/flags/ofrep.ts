@@ -9,13 +9,17 @@
  *    another request's fetch.
  *  - After the TTL, the request carries the context's last ETag (`If-None-Match`); a `304` answers
  *    the flags held with that ETag. Logfire's ETag is per context, so it is held per context.
- *  - The token goes only to `base`, and no token or body reaches a reason.
+ *  - `staleIfErrorMs` is off by default. Set, a read that is `unreachable` or `rejected` answers the
+ *    context's last good flags until that age, marked `stale`, and writes no fallback line.
+ *  - The token goes only to `base`: a missing or blank `base` answers `unconfigured` and never
+ *    fetches, and no token or body reaches a reason.
  *  - All state lives in the returned reader; `ofrep()` itself does no I/O.
  */
 
 import { Redacted } from "effect"
 import * as Effect from "effect/Effect"
-import { HERA_CACHE_DEFAULT_MAX_ENTRIES, makeHeraCache } from "../cache/index.js"
+import { HERA_CACHE_DEFAULT_MAX_ENTRIES } from "../cache/index.js"
+import { lastGoodCache, outageOf } from "../config/last-good.js"
 import { request } from "../http/client.js"
 import { contextFromKey, contextKey, decodeBulk, requestBody } from "./ofrep-wire.js"
 import { fromSource } from "./reader.js"
@@ -33,11 +37,18 @@ interface Held {
 }
 
 export function ofrep(options: HeraOfrepOptions): HeraFlagReader {
-  const url = `${options.base.replace(/\/+$/, "")}${OFREP_BULK_PATH}`
+  const trimmedBase = options.base?.trim().replace(/\/+$/, "")
+  const base = trimmedBase ? trimmedBase : undefined
   const ttlMs = options.ttlMs ?? FLAGS_DEFAULT_TTL_MS
   const timeoutMs = options.timeoutMs ?? FLAGS_DEFAULT_TIMEOUT_MS
   const maxContexts = options.maxContexts ?? HERA_CACHE_DEFAULT_MAX_ENTRIES
   const token = options.token
+  const warnOptions = { warnWindowMs: ttlMs, maxContexts }
+  if (token === undefined || base === undefined) {
+    return fromSource(() => Effect.succeed(UNCONFIGURED), warnOptions)
+  }
+
+  const url = `${base}${OFREP_BULK_PATH}`
   // The last good answer per context, for revalidation; capped like the cache, oldest out first.
   const held = new Map<string, Held>()
 
@@ -78,23 +89,25 @@ export function ofrep(options: HeraOfrepOptions): HeraFlagReader {
         if (status === 304 && prior !== undefined) {
           return Effect.succeed<HeraFlagSnapshot>({ ok: true, flags: prior.flags })
         }
-        return Effect.succeed<HeraFlagSnapshot>({
-          ok: false,
-          reason: status === undefined ? "unreachable" : "rejected",
-        })
+        return Effect.fail(outageOf(status))
       })
     )
   }
 
-  const warnOptions = { warnWindowMs: ttlMs, maxContexts }
-  if (token === undefined) return fromSource(() => Effect.succeed(UNCONFIGURED), warnOptions)
-
-  // Keyed by the canonical context string (strings compare by value in `HeraCache`); the lookup
+  // Keyed by the canonical context string (strings compare by value in the cache); the lookup
   // rebuilds the context from it, so a key and its request can never disagree.
-  const cache = makeHeraCache({
+  const lookUp = lastGoodCache<HeraFlagSnapshot>({
     ttlMs,
     maxEntries: maxContexts,
-    lookup: (key: string) => fetchSnapshot(key, contextFromKey(key), token),
+    staleIfErrorMs: options.staleIfErrorMs,
+    lookup: (key) => fetchSnapshot(key, contextFromKey(key), token),
+    onOutage: (reason) => ({ ok: false, reason }),
   })
-  return fromSource((ctx: HeraFlagContext) => cache.get(contextKey(ctx)), warnOptions)
+  return fromSource(
+    (ctx: HeraFlagContext) =>
+      Effect.map(lookUp(contextKey(ctx)), ({ answer, stale }) =>
+        answer.ok && stale !== undefined ? { ...answer, stale } : answer
+      ),
+    warnOptions
+  )
 }

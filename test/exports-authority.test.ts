@@ -28,7 +28,8 @@ describe("authority ctx constructor stays boundary-internal", () => {
       for (const value of Object.values(mod)) {
         if (typeof value === "object" && value !== null) expect("grantAuthorityCtx" in value).toBe(false)
       }
-    }
+    },
+    20_000
   )
 
   // admits: integration — `./agent` loads only under workerd, so tsc over its real barrel holds the

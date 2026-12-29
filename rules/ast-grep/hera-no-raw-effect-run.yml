@@ -19,6 +19,7 @@ ignores:
   - "src/server/rpc/**"
   - "src/server/durable-object/**"
   - "src/server/queue/**"
+  - "src/server/workflow/**"
   - "src/cli/**"
   # `waitUntil` takes a Promise: the OTLP POST and the Worker guard are Promise boundaries.
   - "src/core/telemetry/export.ts"

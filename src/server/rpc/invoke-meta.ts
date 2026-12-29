@@ -1,5 +1,11 @@
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Tracer from "effect/Tracer"
+import type {
+  HeraCtxShape,
+  HeraTenantCtxShape,
+} from "../../core/context/index.js"
+import { mintRequestId } from "../../core/context/request-id.js"
 import { readAmbientCorrelation } from "../../core/logger/ambient.js"
 import { extractCorrelationOverrides } from "../../core/logger/serializer.js"
 import { ambientTraceparent } from "../../core/telemetry/traceparent.js"
@@ -99,13 +105,11 @@ export function callerHints(auto: HeraRpcInvokeMeta | undefined): {
   readonly orgId?: string
   readonly actorId?: string
 } {
-  const requestId = RequestId.is(auto?.requestId) ? auto.requestId : undefined
-  const orgId = OrgId.is(auto?.orgId) ? auto.orgId : undefined
-  const actorId = ActorId.is(auto?.actorId) ? auto.actorId : undefined
+  const { requestId, orgId, actorId } = auto ?? {}
   return {
-    ...(requestId !== undefined ? { requestId } : {}),
-    ...(orgId !== undefined ? { orgId } : {}),
-    ...(actorId !== undefined ? { actorId } : {}),
+    ...(RequestId.is(requestId) ? { requestId } : {}),
+    ...(OrgId.is(orgId) ? { orgId } : {}),
+    ...(ActorId.is(actorId) ? { actorId } : {}),
   }
 }
 
@@ -145,3 +149,61 @@ export const bindCallerHints =
       ...(actorId !== undefined ? { actor_id: actorId } : {}),
     }))
   }
+
+export function resolveRpcInvocationContexts(
+  rawInput: unknown,
+  meta: HeraRpcInvokeMeta | undefined,
+  serviceSlug: string,
+  callerRequestId: string | undefined
+): {
+  readonly requestId: RequestId
+  readonly resolvedOrgId: OrgId | undefined
+  readonly heraCtx: HeraCtxShape
+  readonly tenantCtx: HeraTenantCtxShape | undefined
+} {
+  const { requestId: metaRequestId, orgId: metaOrgId } = meta ?? {}
+  const requestId =
+    metaRequestId !== undefined && RequestId.is(metaRequestId)
+      ? metaRequestId
+      : meta?.tenant?.requestId ??
+        meta?.heraCtx?.requestId ??
+        (callerRequestId !== undefined && RequestId.is(callerRequestId)
+          ? callerRequestId
+          : mintRequestId())
+
+  // Read once: the id that passed the check is the id the tenant context gets.
+  const inputOrgId =
+    typeof rawInput === "object" && rawInput !== null
+      ? (rawInput as { readonly orgId?: unknown }).orgId
+      : undefined
+  const candidateOrgFromInput = OrgId.is(inputOrgId) ? inputOrgId : undefined
+
+  const resolvedOrgId =
+    meta?.tenant?.orgId ??
+    (metaOrgId !== undefined && OrgId.is(metaOrgId)
+      ? metaOrgId
+      : candidateOrgFromInput)
+
+  const heraCtx: HeraCtxShape = {
+    requestId,
+    actorId: meta?.tenant?.actorId ?? meta?.heraCtx?.actorId ?? Option.none(),
+    orgId:
+      resolvedOrgId !== undefined
+        ? Option.some(resolvedOrgId)
+        : (meta?.heraCtx?.orgId ?? Option.none()),
+    service: meta?.tenant?.service ?? meta?.heraCtx?.service ?? serviceSlug,
+  }
+
+  const tenantCtx: HeraTenantCtxShape | undefined =
+    meta?.tenant ??
+    (resolvedOrgId !== undefined
+      ? {
+          requestId,
+          actorId: heraCtx.actorId,
+          orgId: resolvedOrgId,
+          service: heraCtx.service,
+        }
+      : undefined)
+
+  return { requestId, resolvedOrgId, heraCtx, tenantCtx }
+}

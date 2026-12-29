@@ -168,11 +168,18 @@ export function collectIssues(
     }
 
     case "AnyOf": {
+      const members = issue.issues.map((child) => collectIssues(child, path, issue.ast));
+      // Effect tries only the members the input's type or tag allows. When one was tried and it failed
+      // below the union, the input is a malformed instance of that member: report its leaves.
+      const [only] = members;
+      if (members.length === 1 && only?.some((item) => item.path.length > path.length)) {
+        return only;
+      }
       // When exactly one member failed on unknown keys alone, the input is that member plus typos:
       // report the keys, not the union. Default decode strips keys, so never lands here.
-      const onlyUnknownKeys = issue.issues
-        .map((child) => collectIssues(child, path, issue.ast))
-        .filter((items) => items.length > 0 && items.every((item) => item.code === "UnexpectedKey"));
+      const onlyUnknownKeys = members.filter(
+        (items) => items.length > 0 && items.every((item) => item.code === "UnexpectedKey"),
+      );
       if (onlyUnknownKeys.length === 1 && onlyUnknownKeys[0] !== undefined) {
         return onlyUnknownKeys[0];
       }

@@ -137,6 +137,13 @@ export class ErisError extends TaggedError<ErisError>()("ErisError", {
         cause: err,
       });
     }
+    if (err.reason === "RedirectRefused") {
+      return ErisError.operational(err.slug, {
+        what: err.message,
+        fix: "Use the final target URL directly; redirects are refused so credentials stay on the configured host.",
+        cause: err,
+      });
+    }
     return ErisError.operational(err.slug, {
       what: err.message,
       cause: err,

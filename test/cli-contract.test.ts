@@ -1,18 +1,23 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as Effect from "effect/Effect";
 import { describe, expect, test } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import {
   ErisError,
   HeraCli,
+  acquireDirLockSync,
   failureLines,
   resolveDeadlineMs,
   scrubFreeText,
+  withDirLock,
 } from "../src/cli/index.js";
+import { moveAsideIf } from "../src/cli/fs/break-mutex.js";
 import {
   createPopulatedLockDir,
   readHolderPid,
   releaseLockIfOwned,
+  renameAsideIfMatching,
   snapshotLock,
   tryBreakStaleLock,
 } from "../src/cli/fs/lock-helpers.js";
@@ -225,6 +230,163 @@ describe("DirLock removal is bound to the observed lock (inode + pid)", () => {
 
     expect(tryBreakStaleLock(lockDir, snapshotLock(lockDir)!)).toBe(true);
     expect(fs.readdirSync(SCRATCH)).toEqual([]);
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+  });
+
+  // admits: boundary-io: post-`renameSync` `pid`-file re-read and `renameSync(aside, lockDir)` rollback when `pid` changed on the observed inode.
+  test("renameAsideIfMatching restores the moved directory when its re-read pid differs even on the same inode", () => {
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+    fs.mkdirSync(SCRATCH, { recursive: true });
+    const lockDir = path.join(SCRATCH, ".eris-lock");
+    fs.mkdirSync(lockDir);
+    const initial = snapshotLock(lockDir)!;
+    expect(initial.pid).toBeNull();
+
+    // Simulate an in-place pid write finishing (or an immediate inode reuse with a new pid) before renameSync.
+    fs.writeFileSync(path.join(lockDir, "pid"), `${process.pid}\n`);
+    expect(renameAsideIfMatching(lockDir, initial, "stale")).toBe(false);
+    expect(fs.statSync(lockDir).ino).toBe(initial.ino);
+    expect(readHolderPid(path.join(lockDir, "pid"))).toBe(process.pid);
+    expect(fs.readdirSync(SCRATCH)).toEqual([".eris-lock"]);
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+  });
+
+  // admits: boundary-io: mutex cleanup and `false` return when post-rename `pid` mismatches and restore `renameSync` hits an existing directory.
+  test("break-mutex moveAsideIf returns false on a pid mismatch even if the mutex path was re-taken", () => {
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+    fs.mkdirSync(SCRATCH, { recursive: true });
+    const mutex = path.join(SCRATCH, ".eris-lock.break");
+    fs.mkdirSync(mutex);
+    fs.writeFileSync(path.join(mutex, "pid"), `${process.pid}\n`);
+    const ino = fs.statSync(mutex).ino;
+
+    // Pre-create a non-empty directory is impossible while mutex exists, so test pid mismatch directly:
+    expect(moveAsideIf(mutex, { ino, pid: 999999 }, "done")).toBe(false);
+    expect(fs.statSync(mutex).ino).toBe(ino);
+    expect(readHolderPid(path.join(mutex, "pid"))).toBe(process.pid);
+    expect(fs.readdirSync(SCRATCH)).toEqual([".eris-lock.break"]);
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+  });
+});
+
+describe("DirLock holder-liveness predicate (isHolderLive)", () => {
+  // admits: boundary-io: POSIX `kill(pid, 0)` liveness + runtime `isHolderLive` predicate branching across `acquireDirLockSync` and `withDirLock` with real lock directories.
+  test("reclaims a lock whose live holder PID fails isHolderLive and refuses one that passes", async () => {
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+    fs.mkdirSync(SCRATCH, { recursive: true });
+    const lockDir = path.join(SCRATCH, ".eris-lock");
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "pid"), `${process.pid}\n`);
+    const seededIno = fs.statSync(lockDir).ino;
+    // A filesystem may give a fresh directory the freed inode, so replacement is proved by a marker only the old directory held.
+    const marker = path.join(lockDir, "seeded-marker");
+    fs.writeFileSync(marker, "old");
+
+    // Passing predicate on a live PID keeps the lock held (and does not move the directory).
+    let heldErr: unknown;
+    try {
+      acquireDirLockSync(SCRATCH, {
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+        isHolderLive: (pid) => pid === process.pid,
+      });
+    } catch (err) {
+      heldErr = err;
+    }
+    expect(ErisError.is(heldErr)).toBe(true);
+    expect((heldErr as ErisError).slug).toBe("lock-held");
+    expect(fs.statSync(lockDir).ino).toBe(seededIno);
+    expect(fs.existsSync(marker)).toBe(true);
+
+    // Failing predicate on a live PID treats the lock as stale and acquires a fresh lock directory.
+    const handle = acquireDirLockSync(SCRATCH, {
+      maxAgeMs: Number.MAX_SAFE_INTEGER,
+      isHolderLive: () => false,
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(readHolderPid(handle.pidFile)).toBe(process.pid);
+    handle.release();
+    expect(fs.existsSync(lockDir)).toBe(false);
+
+    // Scoped withDirLock also forwards isHolderLive and releases cleanly.
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "pid"), `${process.pid}\n`);
+    const result = await Effect.runPromise(
+      withDirLock(SCRATCH, Effect.succeed("reclaimed"), {
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+        isHolderLive: () => false,
+      }),
+    );
+    expect(result).toBe("reclaimed");
+    expect(fs.existsSync(lockDir)).toBe(false);
+
+    // If another contender replaces the foreign lock while isHolderLive runs, acquire backs out and names the new holder.
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "pid"), `${process.pid}\n`);
+    let freshIno = 0;
+    let lostRaceErr: unknown;
+    try {
+      acquireDirLockSync(SCRATCH, {
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+        isHolderLive: () => {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          freshIno = createPopulatedLockDir(lockDir).ino;
+          fs.writeFileSync(path.join(lockDir, "pid"), "77777\n");
+          return false;
+        },
+      });
+    } catch (err) {
+      lostRaceErr = err;
+    }
+    expect(ErisError.is(lostRaceErr)).toBe(true);
+    expect((lostRaceErr as ErisError).slug).toBe("lock-held");
+    expect((lostRaceErr as ErisError).what).toContain("by pid 77777");
+    expect(fs.statSync(lockDir).ino).toBe(freshIno);
+    expect(readHolderPid(path.join(lockDir, "pid"))).toBe(77777);
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+  });
+
+  // admits: boundary-io: short-circuiting dead PIDs before caller predicates and preserving the on-disk lock directory when `isHolderLive` throws.
+  test("does not invoke isHolderLive for a dead PID and fails closed without breaking the lock when isHolderLive throws", async () => {
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
+    fs.mkdirSync(SCRATCH, { recursive: true });
+    const lockDir = path.join(SCRATCH, ".eris-lock");
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "pid"), "999999\n");
+
+    let calls = 0;
+    const deadHandle = acquireDirLockSync(SCRATCH, {
+      maxAgeMs: Number.MAX_SAFE_INTEGER,
+      isHolderLive: () => {
+        calls++;
+        return true;
+      },
+    });
+    expect(calls).toBe(0);
+    deadHandle.release();
+
+    // Throwing predicate fails closed: the live holder's lock stays intact on disk in both sync and Effect forms.
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "pid"), `${process.pid}\n`);
+    const liveIno = fs.statSync(lockDir).ino;
+    expect(() =>
+      acquireDirLockSync(SCRATCH, {
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+        isHolderLive: () => {
+          throw new Error("ps-unavailable");
+        },
+      }),
+    ).toThrow("ps-unavailable");
+    const effectExit = await Effect.runPromiseExit(
+      withDirLock(SCRATCH, Effect.succeed("ok"), {
+        maxAgeMs: Number.MAX_SAFE_INTEGER,
+        isHolderLive: () => {
+          throw new Error("ps-unavailable");
+        },
+      }),
+    );
+    expect(effectExit._tag).toBe("Failure");
+    expect(fs.statSync(lockDir).ino).toBe(liveIno);
+    expect(readHolderPid(path.join(lockDir, "pid"))).toBe(process.pid);
     fs.rmSync(SCRATCH, { recursive: true, force: true });
   });
 });

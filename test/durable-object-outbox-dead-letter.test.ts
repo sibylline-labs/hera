@@ -94,6 +94,21 @@ describe("outbox dead-letter", () => {
     expect(t.tenant.getPendingOutboxRecords()).toHaveLength(0)
   })
 
+  // admits: a sink rejecting with no value reads as delivered and the record is deleted silently; Exit tag vs squashed value
+  it("backs off and dead-letters a record whose sink rejects with no value", async () => {
+    const t = setup({ outboxMaxAttempts: 2, deliver: () => Promise.reject() })
+    await t.enqueue("silent")
+
+    await t.tenant.alarm()
+    expect(t.tenant.getPendingOutboxRecords()).toMatchObject([{ id: "silent", attempts: 1 }])
+    expect(t.lines.filter((line) => line.msg === "hera.outbox.flush_failed")).toHaveLength(1)
+
+    t.clock.now += 10_000
+    await t.tenant.alarm()
+    expect(t.tenant.getPendingOutboxRecords()).toEqual([])
+    expect(t.tenant.getDeadLetteredOutboxRecords().map((r) => r.id)).toEqual(["silent"])
+  })
+
   // admits: strict streams (yak, accounts, asks, graph-v1 seq order) reordered by the new mode; ordering is runtime.
   it("strict: a backed-off head holds the rest and the next retry is the head's time", async () => {
     const delivered: Array<string> = []

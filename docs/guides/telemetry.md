@@ -51,12 +51,29 @@ export default Hera.worker(
 
 A ring holds the newest `maxBufferedSpans` (48) spans and `maxBufferedLogs` (32) `info` records;
 `warn`/`error` records are capped at `maxBufferedLogs` too. `debug` never buffers. Defaults:
-`headRate` 0.01, `slowThresholdMs` 1,000. Every POST reports a closed outcome to `onExport`
-(`sent`, `rejected` for any non-2xx, `unreachable`), never a body.
+`headRate` 0.01, `slowThresholdMs` 1,000. Each exported signal (traces, logs) reports
+one closed outcome to `onExport`: `sent`, `rejected` for any non-2xx, `unreachable`, or
+`unserializable` when its payload threw while it was encoded and nothing was posted. The report
+carries counts, never a body or error text. A signal that fails does not stop the other, and an
+`onExport` that throws or rejects is contained.
 
 While an invocation exports, a Hera logger line goes out as an OTLP log record and the logger's
 sink (the default console sink or a consumer's own) is skipped, so one line never ships twice. A
 logger made with `teeSinkWhenCaptured: true` keeps writing to its sink too.
+
+An `Effect.log` line exports the same way. The Effect loggers already installed around the
+invocation, or around the work a `forkInvocation` forks, still receive it:
+
+| Logger in `Logger.CurrentLoggers` | Inside an exporting invocation |
+|---|---|
+| Your own (`Logger.make`, `Logger.batched`, `Logger.toFile`) | hears every line, unscrubbed, as it does outside |
+| One that writes to Effect's `Console` (`Logger.consoleJson`, `consolePretty`, `withConsoleLog(...)`) | its console writes go nowhere, since the line exports |
+| Effect's defaults, `defaultLogger` and `tracerLogger` | do not run. `tracerLogger` would copy the line onto the span with its raw cause text |
+
+The program's own `Console.log` still prints. Hera cannot quiet a logger that calls
+`globalThis.console` itself, or that flushes a batch to the console in another fiber: leave it out of
+the layer when telemetry is configured. A logger you layer inside the handler is yours: it runs
+unchanged, and without `mergeWithExisting: true` it replaces the export for the lines under it.
 
 An export names only parents that are exported: a log record's `spanId` and a span's
 `parentSpanId` are sent when they name a span the same export carries, or a remote parent whose
@@ -77,10 +94,63 @@ row) says sampled (`01`) only when something exports the span it names: a span o
 invocation that sampled it, or a remote parent its caller sampled. Effect's default tracer marks
 every span sampled, so a span outside any invocation propagates as `00`.
 
+To read that value yourself, yield `currentTraceparent`: the fiber's span as a `traceparent` string,
+or `undefined` outside any span.
+
 A plain-stub door (`runDoor`) reads only its call's last argument as invoke meta, and only that
 meta's `traceparent`, as an `internal` source. Its body's `within` grafts the invocation's tracer,
 loggers, log capture and span onto effects it runs on a fresh runtime (`Effect.runPromise`,
 `runWithTenantCtx`), so a line logged there exports with the door.
+
+### At a public edge
+
+A Worker that forwards requests without running an invocation mints its context with
+`resolveEdgeTraceContext`:
+
+```ts
+import { resolveEdgeTraceContext, traceparentOf } from "@sibylline-labs/hera/telemetry"
+
+const forward = (request: Request, upstream: { fetch(request: Request): Promise<Response> }) => {
+  const trace = resolveEdgeTraceContext({ source: "external", traceparent: request.headers.get("traceparent") })
+  const headers = new Headers(request.headers)
+  headers.delete("tracestate")
+  headers.set("traceparent", traceparentOf(trace))
+  return upstream.fetch(new Request(request, { headers }))
+}
+```
+
+`"external"` never reads the inbound header: the trace id is fresh. `"internal"`, for a trusted
+service binding only, keeps a valid parent's trace id and names it in `parent`. In both cases the edge
+decides `sampled` itself, by `headRate` (default 0.01), and a malformed parent is a fresh root. That is
+the difference from `resolveTraceContext`, which follows a trusted parent's flag. The request id takes
+the same `source`: see
+[the request id at a public edge](workers-and-routes.md#the-request-id-at-a-public-edge-resolverequestid).
+
+## Background work
+
+`forkInvocation(hook, name, effect)` runs work that outlives the response as its own invocation:
+
+```ts
+import { createHeraLogger, Hera } from "@sibylline-labs/hera"
+import { forkInvocation, type HeraTelemetryHook } from "@sibylline-labs/hera/telemetry"
+
+const logger = createHeraLogger({ service: "inventory-api" })
+
+const reindex = (hook: HeraTelemetryHook) =>
+  Hera.fn("Items.reindex")(function* () {
+    yield* forkInvocation(hook, "items.reindex", logger.info("items.reindexed"))
+    return { accepted: true }
+  })()
+```
+
+- The fork is an `internal` invocation inside a span of its name, parented to the current span. Under a
+  sampled parent it exports in the parent's trace; under an unsampled one its `info` lines are
+  dropped, not written to the console. A defect or an interruption promotes it.
+- `hook.waitUntil` is called once, before `forkInvocation` returns. Its promise settles after the
+  fork's own exports, so nothing calls `waitUntil` after the response.
+- The caller never sees the fork's failure. Handle a typed failure inside `effect`.
+- The fork keeps the caller's context, so its lines carry the caller's request id. A `Scope` it needs
+  must be its own: the caller's closes first.
 
 ## Exceptions
 
@@ -105,11 +175,48 @@ A catalogued error's `fields` also export, as `error.field.<key>`, for the failu
 | A plain-stub Durable Object door (raw value, no envelope) | `this.runDoor(name, callArgs, body)` over `telemetry()`, or `runDoor(hook, …)`; the caller wraps its stub in `propagatingStub(stub, traceparent)` ([guide](durable-objects.md#10-plain-stub-doors-rundoor-propagatingstub)) |
 | Your own runner | `HeraTelemetry.run(telemetry, options, effect)`, `HeraTelemetry.scoped`, `HeraTelemetry.layer` |
 
+## Telemetry from a Worker's env
+
+`HeraTelemetry.fromEnv(options)` reads the four env members a deployed Worker carries, so no Worker
+writes that mapping itself. Call it once at module scope and pass `env` per invocation:
+
+```ts
+import { Hera, HeraTelemetry, type HeraTelemetryEnv } from "@sibylline-labs/hera"
+import * as Effect from "effect/Effect"
+
+const telemetry = HeraTelemetry.fromEnv({ service: "inventory-api" })
+const ping = Hera.publicRoute({ method: "GET", path: "/v1/ping", handler: () => Effect.succeed({ ok: true }) })
+
+export default Hera.worker(
+  {
+    fetch: (request: Request, env: HeraTelemetryEnv, ctx: { waitUntil(promise: Promise<unknown>): void }) =>
+      ping(request, { telemetry: { telemetry: telemetry(env), waitUntil: (p) => ctx.waitUntil(p) } }),
+  },
+  { service: "inventory-api" }
+)
+```
+
+| Env member | Becomes |
+|---|---|
+| `ENVIRONMENT` | `deployment.environment.name`; unset reads `"local"`. `telemetryEnvironment(env)` answers the same value |
+| `CF_VERSION_METADATA.id` | `service.version` |
+| `LOGFIRE_BASE_URL` and `LOGFIRE_WRITE_TOKEN` | the sink, only when both are set; the token is held as `Redacted` |
+
+Values are trimmed and a blank one counts as unset. `options` takes everything else `make` takes
+(`sampling`, `redaction`, `timeoutMs`). The reader returns the same instance while the values hold, so
+the `hera.telemetry.unconfigured` warn is written once per isolate.
+
+A missing or half-set sink never throws where a request is served: the telemetry is unconfigured, the
+token is sent nowhere, and the warn is written. With no `ENVIRONMENT` and neither sink value (a local
+run) there is no warn either. A deployed Worker must therefore set `ENVIRONMENT`, or a missing sink
+goes unreported.
+
 ## Configuration and failure
 
-A token without `sink.baseUrl` throws `HeraConfigError` at `make`: a credential is never sent to a
-default host. No token is not an error: every invocation is a no-op, loggers keep their console
-sink, and the first `begin` writes one `hera.telemetry.unconfigured` warn for that instance.
+A token without `sink.baseUrl` (or with a blank or slash-only URL) throws `HeraConfigError` at
+`make`: a credential is never sent to a default or relative host. No token is not an error: every
+invocation is a no-op, loggers keep their console sink, and the first `begin` writes one
+`hera.telemetry.unconfigured` warn for that instance.
 
 ## `Hera.worker`
 

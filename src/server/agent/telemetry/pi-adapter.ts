@@ -36,6 +36,7 @@ interface Parts {
   readonly rules: () => ScrubRules
   readonly now: () => number
   readonly propagation: TelemetryPropagation
+  readonly onPhaseEnd?: (() => void) | undefined
 }
 
 function linkOf(link: SpanLink): AgentSpanLink | undefined {
@@ -65,6 +66,10 @@ function start<T>(
   const childParent = mayBeGenAi(options.name) ? span.spanId : parent.parent?.spanId
   const exported = isChatSpan(options.name) ? span.spanId : parent.exported
   const pi = new PiSpan(parts, span, options.name, { parent: { traceId: span.traceId, spanId: childParent }, exported, conv })
+  const end = (): void => {
+    span.end()
+    if (options.name === PHASE_SPAN) parts.onPhaseEnd?.()
+  }
   // pi-telemetry contract: the callback runs synchronously once, the span stays open until it
   // settles, and its failure is rethrown unchanged.
   let result: T | Promise<T>
@@ -72,17 +77,17 @@ function start<T>(
     result = callback(pi)
   } catch (error) {
     span.recordException(error, parts.rules())
-    span.end()
+    end()
     return Promise.reject(error)
   }
   return Promise.resolve(result).then(
     (value) => {
-      span.end()
+      end()
       return value
     },
     (error: unknown) => {
       span.recordException(error, parts.rules())
-      span.end()
+      end()
       throw error
     }
   )

@@ -1,9 +1,9 @@
 import { SyncTx } from "../../durable-object/sql/sync-effect.js"
 import type { HeraSqlError, SyncEffect } from "../../durable-object/types.js"
-import type { HeraAmbientTx } from "../types.js"
+import type { HeraAmbientReader, HeraAmbientTx } from "../types.js"
 import { expirePosts } from "./posts.js"
-import type { PermitContext } from "./schema.js"
-import type { HeraAmbientScope, HeraClaimedProposal, HeraProposalOutcome } from "./types.js"
+import { PROPOSAL_KINDS, type PermitContext } from "./schema.js"
+import type { HeraAmbientScope, HeraClaimedProposal, HeraProposalOutcome, HeraProposalStatus } from "./types.js"
 
 interface ProposalRow {
   readonly id: number
@@ -24,7 +24,7 @@ export function claimProposal(
     yield* expirePosts(permit, tx, now)
     const row = (yield* tx.query<ProposalRow>(
       `SELECT id, thread, work_kind, payload, attempts FROM ${permit.posts}
-       WHERE scope = ? AND ref = ? AND kind = 'proposal' AND state IN ('open', 'claimed')`,
+       WHERE scope = ? AND ref = ? AND ${PROPOSAL_KINDS} AND state IN ('open', 'claimed')`,
       [post.scope, post.ref]
     ))[0]
     if (row === undefined) return null
@@ -40,6 +40,25 @@ export function claimProposal(
     if (!matched) return null
     const { id, thread, work_kind: workKind, payload } = row
     return { id, attempt, scope: post.scope, thread, workKind, payload, leaseUntil } satisfies HeraClaimedProposal
+  })
+}
+
+export function readProposalStatus(
+  permit: PermitContext,
+  db: HeraAmbientReader,
+  post: HeraAmbientScope & { readonly ref: string },
+  now: number
+): SyncEffect<HeraProposalStatus | null, HeraSqlError> {
+  if (post.trust !== "internal") return SyncTx.succeed(null)
+  const read = db.query<{ readonly at: number; readonly lease_until: number | null }>(
+    `SELECT at, lease_until FROM ${permit.posts}
+     WHERE scope = ? AND ref = ? AND ${PROPOSAL_KINDS} AND state IN ('open', 'claimed')`,
+    [post.scope, post.ref]
+  )
+  return SyncTx.map(read, ([row]) => {
+    if (row === undefined) return null
+    if (row.lease_until !== null && row.lease_until > now) return "claimed"
+    return row.at <= now - permit.proposalTtlMs ? null : "open"
   })
 }
 

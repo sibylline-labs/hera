@@ -13,8 +13,15 @@ export type HeraAmbientTrust = "internal" | "untrusted" | "external"
 /** How people took a post. `ignored` is the consumer's call, once the post has had time to land. */
 export type HeraAmbientFeedback = "positive" | "negative" | "ignored"
 
-/** Unprompted speech, a proposal that waits for a confirmation, or work done without one. */
-export type HeraAmbientPostKind = "uninvited" | "proposal" | "autonomous"
+/**
+ * What a post is. Nobody asked for the first three: unprompted speech, a proposal that waits for a
+ * confirmation, and work done without one. A person in the scope asked for the invited two, so no
+ * posture or budget refuses them; the caller answers for that claim, which Hera cannot check.
+ */
+export type HeraAmbientPostKind = "uninvited" | "proposal" | "autonomous" | "invited_proposal" | "invited_reply"
+
+/** `open`: a confirmation now would claim it. `claimed`: another confirmation holds it. */
+export type HeraProposalStatus = "open" | "claimed"
 
 /** The numbers feedback moves. A decision's score is compared with the floor of what it would do. */
 export interface HeraAmbientFloors {
@@ -80,9 +87,9 @@ export interface HeraAmbientPostureChange {
 }
 
 export type HeraAmbientReserve = HeraAmbientScope & { readonly thread?: string | null | undefined } & (
-    | { readonly kind: "uninvited" | "autonomous" }
+    | { readonly kind: "uninvited" | "autonomous" | "invited_reply" }
     | {
-        readonly kind: "proposal"
+        readonly kind: "proposal" | "invited_proposal"
         /** The consumer's name for the work, handed back on the claim. */
         readonly workKind: string
         /** What the confirmed work needs, opaque to Hera; deleted once settled or expired. */
@@ -116,9 +123,12 @@ export interface HeraAmbientPermitDefinition {
   readonly policy: (db: HeraAmbientReader, scope: HeraAmbientScope, now: number) => SyncEffect<HeraAmbientPolicy, HeraSqlError>
   /** Sets the posture and resets the scope's floors and budgets. */
   readonly setPosture: (tx: HeraAmbientTx, change: HeraAmbientPostureChange, now: number) => SyncEffect<void, HeraSqlError>
-  /** Puts the scope in `shadow` now, keeping its floors; no `reserve` after it is granted. */
+  /** Puts the scope in `shadow` now, keeping its floors; `reserve` then grants only the invited kinds. */
   readonly mute: (tx: HeraAmbientTx, scope: string, now: number) => SyncEffect<void, HeraSqlError>
-  /** Re-reads the policy and, when it allows the post, spends the budget and records it. Call it before posting. */
+  /**
+   * Re-reads the policy and, when it allows the post, records it and spends its budget. An invited
+   * kind needs only an `internal` scope and spends none. Call it before posting.
+   */
   readonly reserve: (tx: HeraAmbientTx, request: HeraAmbientReserve, now: number) => SyncEffect<HeraAmbientReserved, HeraSqlError>
   /**
    * The post is up as `ref`, the id a reaction or reply will name, unique in its scope. It opens a
@@ -136,6 +146,15 @@ export interface HeraAmbientPermitDefinition {
     post: HeraAmbientScope & { readonly ref: string },
     now: number
   ) => SyncEffect<HeraClaimedProposal | null, HeraSqlError>
+  /**
+   * Whether `ref` is a proposal of either kind still waiting to settle; `null` for anything else, and
+   * wherever `claimProposal` finds none. Writes nothing.
+   */
+  readonly proposalStatus: (
+    db: HeraAmbientReader,
+    post: HeraAmbientScope & { readonly ref: string },
+    now: number
+  ) => SyncEffect<HeraProposalStatus | null, HeraSqlError>
   /** Ends a claim: a receipt deletes the payload, `null` re-opens. `false` when the claim has moved on. */
   readonly settleProposal: (
     tx: HeraAmbientTx,

@@ -10,6 +10,8 @@ import {
   upsertDomainAlarmMeta,
 } from "./store.js"
 import { readEarliestJobAt } from "../jobs/store.js"
+import { readNextOperationAt } from "../operations/store.js"
+import { readNextStateOutboxRetryAt } from "./state-store.js"
 import type { AlarmDriver } from "../alarm-driver.js"
 import type { HeraOutboxOrdering } from "./types.js"
 
@@ -24,15 +26,17 @@ export function clampAlarmAt(atMs: number, nowMs: number): number {
   return Math.max(Math.round(atMs), nowMs + 1)
 }
 
-/** The earliest of the outbox's next send, the domain slot and the earliest named job. */
+/** The earliest of the outbox's next send, the state outbox's, the domain slot, the earliest named job and the earliest operation. */
 export function computeCompositeAlarmAt(
   sqlStorage: SqlStorage,
   ordering: HeraOutboxOrdering
 ): number | null {
   const times = [
     readNextOutboxRetryAt(sqlStorage, ordering),
+    readNextStateOutboxRetryAt(sqlStorage),
     readDomainAlarmAt(sqlStorage),
     readEarliestJobAt(sqlStorage),
+    readNextOperationAt(sqlStorage),
   ].filter((at): at is number => at !== null)
   return times.length === 0 ? null : Math.min(...times)
 }
@@ -41,13 +45,14 @@ export function computeCompositeAlarmAt(
  * Arms the composite time through the driver from synchronous code. The `set` promise cannot be
  * awaited inside a `SyncEffect`, so its rejection goes to `onArmFailure`, never unhandled; the wake
  * re-arm heals the lost alarm. While `armsDeferred()` holds (a `runCompositePass` is running), it
- * arms nothing: the pass answers the composite time it reads last, which covers this write.
+ * arms nothing: the pass answers the composite time it reads last, which covers this write. While a
+ * handed-off pass is kept, it never arms past that pass's fallback wake.
  */
 export function syncCompositeAlarmSlot(deps: AlarmSlotDeps, nowMs: number): number | null {
   const nextAlarmAt = computeCompositeAlarmAt(deps.storage.sql, deps.ordering)
   if (nextAlarmAt !== null && !deps.armsDeferred()) {
     try {
-      Promise.resolve(deps.driver().set(clampAlarmAt(nextAlarmAt, nowMs))).catch(deps.onArmFailure)
+      Promise.resolve(deps.driver().set(clampAlarmAt(Math.min(nextAlarmAt, deps.fallbackAt() ?? nextAlarmAt), nowMs))).catch(deps.onArmFailure)
     } catch (err) {
       deps.onArmFailure(err)
     }
@@ -65,6 +70,8 @@ export interface AlarmSlotDeps {
   readonly now: () => number
   readonly driver: () => AlarmDriver
   readonly armsDeferred: () => boolean
+  /** The fallback wake of a pass handed off and still running, or `null`. */
+  readonly fallbackAt: () => number | null
   readonly onArmFailure: AlarmArmFailureHandler
   /** The outbox's ordering, which decides when it can next send. */
   readonly ordering: HeraOutboxOrdering

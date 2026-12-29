@@ -1,5 +1,6 @@
 import type { ScrubRules } from "../logger/types.js"
 import { type OtlpKeyValue, toAnyValue, toAttributes, unixNano } from "./otlp-values.js"
+import { SPAN_ID, TRACE_ID } from "./traceparent.js"
 import type { CapturedLogRecord, HeraTelemetryLevel } from "./types.js"
 
 const SEVERITY: Readonly<Record<HeraTelemetryLevel, readonly [number, string]>> = {
@@ -9,8 +10,6 @@ const SEVERITY: Readonly<Record<HeraTelemetryLevel, readonly [number, string]>> 
   error: [17, "ERROR"],
 }
 
-const HEX_TRACE = /^[0-9a-f]{32}$/
-const HEX_SPAN = /^[0-9a-f]{16}$/
 
 /** An OTLP/JSON `ExportLogsServiceRequest` for `records`, every string scrubbed again on the way out. */
 export function buildLogsRequest(
@@ -35,8 +34,8 @@ export function buildLogsRequest(
                 severityText,
                 body: toAnyValue(record.body, rules) ?? { stringValue: "" },
                 attributes: toAttributes(record.attributes, rules),
-                ...(record.traceId !== undefined && HEX_TRACE.test(record.traceId) ? { traceId: record.traceId } : {}),
-                ...(record.spanId !== undefined && HEX_SPAN.test(record.spanId) ? { spanId: record.spanId } : {}),
+                ...(record.traceId !== undefined && TRACE_ID.test(record.traceId) ? { traceId: record.traceId } : {}),
+                ...(record.spanId !== undefined && SPAN_ID.test(record.spanId) ? { spanId: record.spanId } : {}),
               }
             }),
           },

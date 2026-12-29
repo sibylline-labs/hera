@@ -94,10 +94,10 @@ export interface HeraRpcHandlerContext {
 }
 
 export type RpcInputDecoded<S extends Schema.Top | undefined> =
-  S extends Schema.Top ? S["Type"] : unknown
+  [S] extends [never] ? unknown : S extends Schema.Top ? S["Type"] : unknown
 
 export type RpcInputEncoded<S extends Schema.Top | undefined> =
-  S extends Schema.Top ? S["Encoded"] : unknown
+  [S] extends [never] ? unknown : S extends Schema.Top ? S["Encoded"] : unknown
 
 /**
  * Specification for `Hera.rpcMethod`.
@@ -107,10 +107,15 @@ export interface HeraRpcMethodSpec<
   A = unknown,
   E = HeraError | AnyHeraDefinedError,
   R = HeraCtx,
+  Service extends string = string,
 > {
   readonly name?: string | undefined
-  readonly service?: string | undefined
+  readonly service?: Service | undefined
   readonly input?: InputSchema
+  /**
+   * The handler's own services. A `HeraLoggerService` in it (`createHeraLogger({ ... }).layer`)
+   * becomes the call's logger, with the call's request, org and actor ids bound over its own.
+   */
   readonly layer?: Layer.Layer<Exclude<R, HeraCtx | HeraTenantCtx>, never, never> | undefined
   readonly onDefect?: ((entry: HeraBoundaryDefectLog) => void) | undefined
   /**
@@ -119,23 +124,27 @@ export interface HeraRpcMethodSpec<
    */
   readonly telemetry?: HeraTelemetryHook | undefined
   readonly handler: (
-    input: RpcInputDecoded<InputSchema>,
+    input: NoInfer<RpcInputDecoded<InputSchema>>,
     ctx: HeraRpcHandlerContext
   ) => Effect.Effect<A, E, R>
 }
 
 /**
- * Callable RPC boundary method returned by `Hera.rpcMethod`.
+ * Callable RPC boundary method returned by `Hera.rpcMethod`. `F` is the failure arm of its result:
+ * the wide `HeraRpcFail` unless the handler declares its failures (`HeraRpcFailOf`).
  */
 export interface HeraRpcMethod<
   InputSchema extends Schema.Top | undefined = undefined,
   A = unknown,
+  F extends HeraRpcFail = HeraRpcFail,
 > {
   (
-    ...args: InputSchema extends Schema.Top
-      ? [input: RpcInputEncoded<InputSchema>, meta?: HeraRpcInvokeMeta]
-      : [input?: unknown, meta?: HeraRpcInvokeMeta]
-  ): Promise<HeraRpcResult<A>>
+    ...args: [InputSchema] extends [never]
+      ? [input?: unknown, meta?: HeraRpcInvokeMeta]
+      : InputSchema extends Schema.Top
+        ? [input: RpcInputEncoded<InputSchema>, meta?: HeraRpcInvokeMeta]
+        : [input?: unknown, meta?: HeraRpcInvokeMeta]
+  ): Promise<HeraRpcOk<A> | F>
   readonly methodName: string
   readonly service: string
 }
@@ -213,20 +222,18 @@ export interface HeraRpcRetryPolicy {
   readonly onRetry?: ((notice: HeraRpcRetryNotice) => void) | undefined
 }
 
+type RpcResolvedValue<R> = R extends Response
+  ? R
+  : R extends { readonly ok: true; readonly value: infer V }
+    ? V
+    : Exclude<R, { readonly ok: false }>
+
 type RpcClientMethod<M> = M extends (
   ...args: infer Args
 ) => Promise<HeraRpcResult<infer A, any, any>>
   ? (...args: Args) => Effect.Effect<A, HeraError, never>
   : M extends (...args: infer Args) => Promise<infer R>
-    ? (
-        ...args: Args
-      ) => Effect.Effect<
-        R extends { readonly ok: true; readonly value: infer V }
-          ? V
-          : Exclude<R, { readonly ok: false }>,
-        HeraError,
-        never
-      >
+    ? (...args: Args) => Effect.Effect<RpcResolvedValue<R>, HeraError, never>
     : never
 
 type RpcCallArgs<M> = M extends (...a: infer A) => any
@@ -237,7 +244,22 @@ type RpcCallValue<M> = M extends (
   ...a: ReadonlyArray<any>
 ) => Promise<HeraRpcResult<infer V, any, any>>
   ? V
-  : unknown
+  : M extends (...a: ReadonlyArray<any>) => Promise<infer R>
+    ? RpcResolvedValue<R>
+    : unknown
+
+/**
+ * Member names of a `HeraRpcClient` that are not RPC methods: `call` is the by-name form and
+ * `then` keeps the client from reading as a thenable. A contract method with either name would
+ * be shadowed, so `Hera.rpcClient` refuses a binding that declares one.
+ */
+export type HeraRpcReservedName = "call" | "then"
+
+/**
+ * The shape a binding must have to be wrapped by `Hera.rpcClient`: it declares no member under a
+ * `HeraRpcReservedName`. Rename the contract method (`callTool`, not `call`).
+ */
+export type HeraRpcClientBinding = { readonly [K in HeraRpcReservedName]?: never }
 
 /**
  * Typed Effect RPC client returned by `Hera.rpcClient(binding, options?)`.

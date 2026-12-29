@@ -17,14 +17,14 @@ const INPUT_LIMITS = {
 } as const
 
 /**
- * `gemini-4-hydrogen` is selectable by name (`{ id: "gemini-4-hydrogen" }`) and is neither the default nor the
- * fallback. Its id, thinking levels (`low`..`xhigh`, default `high`) and prices (input $1.50, output $7.50,
- * cache read $0.075 per 1M tokens) were read from https://ai.google.dev/gemini-api/docs/models,
+ * `gemini-4-hydrogen` is on no tier and is selectable only by name. Its id, thinking levels (`low`..`xhigh`,
+ * default `high`) and prices (input $1.50, output $7.50, cache read $0.075 per 1M tokens) were read from https://ai.google.dev/gemini-api/docs/models,
  * /pricing and /thinking on Nov-18-2026. `xhigh` is left unmapped: pi-ai@1.4.0 resolves Google levels
  * only up to `high` and throws on `xhigh`.
  *
  * `gemini-helium` and `gemini-4-neon`: limits read from the Gemini API's `models/<id>`, and each thinking
  * level run against it, on Dec-19-2026. Neon refuses `minimal`; neither model can stop thinking.
+ * `gemini-4-carbon`: the same reads on Dec-24-2026, and prices from /pricing. It also refuses `minimal`.
  */
 
 /**
@@ -43,19 +43,6 @@ const ROWS: Readonly<Record<HeraKnownAgentModelId, CatalogRow>> = {
     input: ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 262_144,
-    maxTokens: 32_768,
-    inputLimits: INPUT_LIMITS,
-  },
-  "gemini-4-argon": {
-    id: "gemini-4-argon",
-    name: "Gemini 4 Argon",
-    api: "google-generative-ai",
-    provider: HERA_AGENT_PROVIDER,
-    reasoning: true,
-    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
-    input: ["text", "image"],
-    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 },
-    contextWindow: 1_048_576,
     maxTokens: 32_768,
     inputLimits: INPUT_LIMITS,
   },
@@ -96,6 +83,19 @@ const ROWS: Readonly<Record<HeraKnownAgentModelId, CatalogRow>> = {
     cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
     contextWindow: 1_048_576,
     maxTokens: 65_536,
+    inputLimits: INPUT_LIMITS,
+  },
+  "gemini-4-carbon": {
+    id: "gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    api: "google-generative-ai",
+    provider: HERA_AGENT_PROVIDER,
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    input: ["text", "image"],
+    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 32_768,
     inputLimits: INPUT_LIMITS,
   },
 }

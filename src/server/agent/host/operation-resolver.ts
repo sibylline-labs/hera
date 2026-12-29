@@ -1,5 +1,7 @@
 import type { Context } from "@earendil-works/chord/context"
 import type { ConversationId, Storage } from "@earendil-works/pi-durable"
+import type { TelemetryCarrier } from "@earendil-works/pi-telemetry"
+import type { MeterSql } from "../egress/meter.js"
 
 /** The slice of Pi's `Storage` the resolver reads. */
 export type OperationStorage = Pick<Storage, "scanSubmissions" | "conversation" | "findDocument" | "document">
@@ -61,4 +63,24 @@ export function makeOperationResolver(storage: OperationStorage, context: Contex
   }
 
   return { forConversation, forProviderSession }
+}
+
+/**
+ * Reads the trace carrier of the newest `pi_tasks` row in conversation `session`, or `undefined`. It filters on
+ * Pi's `conversation_id` column, which Pi indexes with `id`; a filter on the JSON record would scan the table.
+ */
+export function readRunTraceCarrier(sql: MeterSql, session: string): TelemetryCarrier | undefined {
+  try {
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pi_tasks'").toArray().length === 0) return undefined
+    const raw = sql
+      .exec("SELECT record FROM pi_tasks WHERE conversation_id = ? ORDER BY id DESC LIMIT 1", session)
+      .toArray()[0]?.record
+    if (typeof raw !== "string") return undefined
+    const trace = (JSON.parse(raw) as { readonly trace?: unknown }).trace
+    return typeof trace === "object" && trace !== null && typeof (trace as TelemetryCarrier)["traceparent"] === "string"
+      ? (trace as TelemetryCarrier)
+      : undefined
+  } catch {
+    return undefined
+  }
 }

@@ -10,8 +10,9 @@ import { scrubLogValue } from "../logger/redaction.js"
 import { type TelemetryLogCapture, CurrentTelemetryCapture } from "./capture.js"
 import type { ResolvedTelemetryConfig } from "./config.js"
 import { describeFailure } from "./exception.js"
-import { postOtlp } from "./export.js"
+import { exportSignal } from "./export.js"
 import { exportedParentIds, withExportedSpan } from "./exported-parents.js"
+import { enterLoggers } from "./loggers.js"
 import { buildLogsRequest } from "./otlp-logs.js"
 import { buildTraceRequest } from "./otlp-traces.js"
 import { toAttributes } from "./otlp-values.js"
@@ -121,59 +122,64 @@ export function beginInvocation(
     },
   }
 
-  const effectLogger = Logger.make((log) => {
+  const messageBody = (logged: unknown): Pick<CapturedLogRecord, "body" | "attributes"> => {
+    try {
+      const body = scrubLogValue(Array.isArray(logged) && logged.length === 1 ? logged[0] : logged, config.rules)
+      return { body: typeof body === "string" ? body : JSON.stringify(body) ?? "", attributes: {} }
+    } catch {
+      // Reading the message ran a getter or a Proxy trap that threw; a log call never fails its caller.
+      return { body: "", attributes: { log_error: "unserializable_message" } }
+    }
+  }
+
+  const captureEffectLine = (log: Logger.Options<unknown>): void => {
     const level = EFFECT_LEVEL[log.logLevel]
     if (level === undefined) return
-    const message: unknown = Array.isArray(log.message) && log.message.length === 1 ? log.message[0] : log.message
-    const body = scrubLogValue(message, config.rules)
     const span = Context.getOption(log.fiber.context, Tracer.ParentSpan)
     record({
       timeMs: log.date.getTime(),
       level,
-      body: typeof body === "string" ? body : JSON.stringify(body) ?? "",
-      attributes: {},
+      ...messageBody(log.message),
       ...(Option.isSome(span) ? { traceId: span.value.traceId, spanId: span.value.spanId } : {}),
     })
-  })
+  }
 
   const references = Layer.mergeAll(
     Layer.succeed(Tracer.Tracer, tracer),
-    Layer.succeed(Logger.CurrentLoggers, new Set<Logger.Logger<unknown, unknown>>([effectLogger])),
     Layer.succeed(CurrentTelemetryCapture, capture)
   )
   const layer = trace.parent === undefined ? references : Layer.merge(references, Layer.succeed(Tracer.ParentSpan, trace.parent))
-  // A fresh root drops any span the calling fiber carries (an outer invocation's), so its spans start
-  // their own trace instead of parenting under a span this invocation never exports.
-  const isolate = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    trace.parent === undefined
-      ? // The cast keeps `R`: an effect that requires ParentSpan from outside a fresh root is the inheritance removed here.
-        Effect.updateContext(effect, (context: Context.Context<R>) => Context.omit(Tracer.ParentSpan)(context) as Context.Context<R>)
-      : effect
+  // The caller's loggers are read where the effect runs, so whatever it installed is kept. A fresh root
+  // also drops any span the calling fiber carries (an outer invocation's), so its spans start their own
+  // trace instead of parenting under a span this invocation never exports.
+  const enter = <R>(context: Context.Context<R>): Context.Context<R> => {
+    const loggers = enterLoggers(Context.get(context, Logger.CurrentLoggers), captureEffectLine)
+    const entered = Context.add(context, Logger.CurrentLoggers, loggers)
+    // The cast keeps `R`: an effect that requires ParentSpan from outside a fresh root is the inheritance removed here.
+    return trace.parent === undefined ? (Context.omit(Tracer.ParentSpan)(entered) as Context.Context<R>) : entered
+  }
 
   const flush = async (exportAll: boolean): Promise<void> => {
-    const resource = toAttributes(config.resource, config.rules)
     const finished = exportAll ? spans.items() : []
     const parents = exportedParentIds(finished, trace.parent)
     const logs = (exportAll ? [...infos.items(), ...loud].sort((a, b) => a.timeMs - b.timeMs) : loud).map((record) =>
       withExportedSpan(record, parents)
     )
     const dropped = { traces: exportAll ? spans.dropped() : 0, logs: loudDropped + (exportAll ? infos.dropped() : 0) }
-    const posts: Array<Promise<void>> = []
-    const send = (signal: "traces" | "logs", records: number, payload: () => unknown): void => {
-      posts.push(
-        postOtlp(config, signal, JSON.stringify(payload())).then((outcome) =>
-          config.onExport({ signal, outcome, records, dropped: dropped[signal], promoted: exportAll })
-        )
-      )
-    }
-    if (finished.length > 0) send("traces", finished.length, () => buildTraceRequest(resource, finished, config.rules, parents))
-    if (logs.length > 0) send("logs", logs.length, () => buildLogsRequest(resource, logs, config.rules))
-    await Promise.all(posts)
+    const resource = () => toAttributes(config.resource, config.rules)
+    const send = (signal: "traces" | "logs", records: number, payload: () => unknown): Promise<void> =>
+      records === 0
+        ? Promise.resolve()
+        : exportSignal(config, { signal, records, dropped: dropped[signal], promoted: exportAll }, payload)
+    await Promise.all([
+      send("traces", finished.length, () => buildTraceRequest(resource(), finished, config.rules, parents)),
+      send("logs", logs.length, () => buildLogsRequest(resource(), logs, config.rules)),
+    ])
   }
 
   return {
     sampled: trace.sampled,
-    provide: (effect) => Effect.provide(isolate(effect), layer),
+    provide: (effect) => Effect.provide(Effect.updateContext(effect, enter), layer),
     end: (outcome: HeraTelemetryEnd = {}) => {
       if (ended) return
       ended = true

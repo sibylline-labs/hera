@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
+import type * as Exit from "effect/Exit"
 import { type HeraLogger } from "../../../core/logger/index.js"
 import { summarizeRedactedReason } from "../sql/storage-adapter.js"
 import { recordOutboxFailures } from "./dead-letter.js"
@@ -14,7 +15,7 @@ import {
 } from "./types.js"
 import { queueSink } from "./queue-sink.js"
 import { utf8Bytes } from "./send-chunks.js"
-import { liftSinkOrHookResult } from "./sink-result.js"
+import { liftCallbackResult } from "../../../core/fn/callback-result.js"
 import {
   acknowledgeOutboxBatch,
   readDueOutboxBatch,
@@ -51,15 +52,14 @@ const FAILED_REASON = "Outbox delivery failed"
 /** The batch's failures: every record when the sink failed, else the batch ids its report names. */
 function failuresOf(
   batch: ReadonlyArray<HeraOutboxRecord<string>>,
-  report: void | HeraOutboxDeliveryReport,
-  sinkFailure: unknown
+  delivery: Exit.Exit<void | HeraOutboxDeliveryReport, unknown>
 ) {
-  if (sinkFailure !== undefined) {
-    const reason = summarizeRedactedReason(sinkFailure, "Outbox batch delivery failed")
+  if (delivery._tag === "Failure") {
+    const reason = summarizeRedactedReason(Cause.squash(delivery.cause), "Outbox batch delivery failed")
     return batch.map((record) => ({ id: record.id, reason }))
   }
   const ids = new Set(batch.map((record) => record.id))
-  const failed = report?.failed ?? []
+  const failed = delivery.value?.failed ?? []
   return failed
     .filter((failure) => ids.has(failure.id))
     .map((failure) => ({ id: failure.id, reason: summarizeRedactedReason(failure.reason, FAILED_REASON) }))
@@ -74,7 +74,10 @@ export function drainOutboxBatchEffect(options: {
   readonly storage: DurableObjectStorage
   /** Identity fields every log line carries (`orgId` on a tenant DO). */
   readonly logFields: Readonly<Record<string, unknown>>
+  /** The pass's time, which decides what is due. */
   readonly nowMs: number
+  /** The live clock, read when a delivery fails: it may have run for minutes. */
+  readonly now: () => number
   readonly settings: HeraOutboxSettings
   readonly logger: HeraLogger
   /** False once storage was purged (`deleteAll`) while the delivery awaited. */
@@ -99,14 +102,13 @@ export function drainOutboxBatchEffect(options: {
       Effect.try({
         try: () => options.deliverBatch(batch),
         catch: (err) => err,
-      }).pipe(Effect.flatMap((res) => liftSinkOrHookResult(res)))
+      }).pipe(Effect.flatMap((res) => liftCallbackResult(res)))
     )
     if (!options.isInitialized()) {
       return { drained: 0, failed: 0, remaining: 0, nextRetryAt: null }
     }
 
-    const sinkFailure = deliveryExit._tag === "Failure" ? Cause.squash(deliveryExit.cause) : undefined
-    const failures = failuresOf(batch, deliveryExit._tag === "Success" ? deliveryExit.value : undefined, sinkFailure)
+    const failures = failuresOf(batch, deliveryExit)
     const failedIds = new Set(failures.map((failure) => failure.id))
     acknowledgeOutboxBatch(storage, batch.filter((record) => !failedIds.has(record.id)))
     if (failures.length === 0) {
@@ -116,7 +118,7 @@ export function drainOutboxBatchEffect(options: {
     const { recorded, deadLettered } = recordOutboxFailures({
       storage,
       failures,
-      nowMs: options.nowMs,
+      nowMs: Math.max(options.nowMs, options.now()),
       backoff,
       maxAttempts,
     })

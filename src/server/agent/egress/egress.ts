@@ -3,7 +3,7 @@ import { createModels, createProvider, type MutableModels } from "@earendil-work
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy"
 import * as Redacted from "effect/Redacted"
 import { catalogModel, HERA_AGENT_PROVIDER } from "../models/catalog.js"
-import { assertAllowedModel, type HeraAgentModel, type HeraAgentRunModel } from "../models/model-id.js"
+import { assertAllowedModel, type HeraAgentModel, HeraAgentModels, type HeraAgentRunModel } from "../models/model-id.js"
 import { egressHeaders, type EgressMetadata, type HeraAgentEgressConfig, resolveEgressConfig } from "./config.js"
 import type { HeraAgentMeter } from "./meter.js"
 import { type LevelledModel, meteredStreams } from "./metered-streams.js"
@@ -47,10 +47,12 @@ function make(options: HeraAgentEgressOptions): HeraAgentEgressModels {
   const resolved = resolveEgressConfig(options.config)
   const route = { baseUrl: resolved.baseUrl, headers: egressHeaders(resolved, options.metadata) }
   const selection: HeraAgentModel[] = []
-  const models = new Map<string, Model<Api>>()
+  // Every catalogued id resolves from the start: Pi fails a stored session whose model it cannot find, and the
+  // model behind a tier changes under a session. `selection` alone decides the level a model runs at.
+  const models = new Map<string, Model<Api>>(HeraAgentModels.ids.map((id) => [id, catalogModel(id, route)]))
   const register = (model: HeraAgentModel): void => {
     assertAllowedModel(model)
-    if (models.has(model.id)) return
+    if (selection.some((m) => m.id === model.id)) return
     selection.push(model)
     models.set(model.id, catalogModel(model.id, route))
   }

@@ -21,6 +21,19 @@ export type {
   HeraSseSource,
   HeraSseSourceValue,
 } from "./sse.js"
+export {
+  HeraSseReadError,
+  type HeraSseReadErrorReason,
+  HeraSseReadErrorReasonSchema,
+  type HeraSseReadOptions,
+} from "./sse-read.js"
+export type {
+  HeraReadRefusalOptions,
+  HeraReadReplyOptions,
+  HeraRefusal,
+  HeraRefusalIssue,
+  HeraReply,
+} from "./refusal-read.js"
 export * from "./client.js"
 export * from "./graphql-errors.js"
 export * from "./graphql.js"

@@ -13,7 +13,7 @@ its line. Per slot, the first value wins: the logger's own binding (`createHeraL
 `child`), an event logger call's `orgId` / `requestId` / `actorId`, the slots another logger's
 `layer` bound into the fiber, then `HeraTenantCtx`, `HeraAuthedCtx`, `HeraCtx` and `HeraPublicCtx`.
 `trace_id`, `span_id` and `actor_kind` come only from the fiber; a call field with those names is
-dropped. A `log.sync` line written inside a running fiber (a hera callback such as `rpcClient`'s `onTransportError`) reads that
+dropped. A `log.sync` line written inside a running fiber (a hera callback such as `rpcClient`'s `onTransportError`, `publicRoute` / `authedRoute`'s `onDefect`, or `rpcMethod`'s `onDefect`) reads that
 fiber's slots the same way; outside any fiber it has only its logger's own slots.
 
 ---
@@ -131,6 +131,10 @@ Without `events`, `createHeraLogger` returns the free-text `HeraLogger`. Its
 `info(msg, metadata)` returns an `Effect`. Its `child(fields)` binds correlation fields, and its
 `layer` provides `HeraLoggerService`. Route and RPC boundaries give `ctx.logger` this shape. Its
 redaction and never-throw contracts are the same as an event logger's.
+
+Every plain line carries `event`, which defaults to `msg`, so an alert that selects on `event`
+sees Hera's own lines (`hera.alarm.defect`, `hera.outbox.flush_failed`, `hera.queue.batch_retry`,
+`hera.jobs.failed`, and the rest). A caller's own `event` field wins over the default.
 
 ## 5. Sinks under telemetry (`sink`, `teeSinkWhenCaptured`)
 

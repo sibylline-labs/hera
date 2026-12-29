@@ -23,23 +23,24 @@ import {
   type HeraProblemDetails,
 } from "./types.js"
 
+/** Reads one member of any thrown value. One that throws when it is read has none. */
+function readMember(u: unknown, name: PropertyKey): unknown {
+  if (typeof u !== "object" || u === null) {
+    return undefined
+  }
+  try {
+    return (u as Record<PropertyKey, unknown>)[name]
+  } catch {
+    return undefined
+  }
+}
+
 export function isHeraErrorInstance(u: unknown): u is HeraError {
-  return (
-    typeof u === "object" &&
-    u !== null &&
-    "_tag" in u &&
-    (u as { readonly _tag?: unknown })._tag === "HeraError"
-  )
+  return readMember(u, "_tag") === "HeraError"
 }
 
 export function isDefinedHeraError(u: unknown): u is AnyHeraDefinedError {
-  return (
-    typeof u === "object" &&
-    u !== null &&
-    HeraDefinedErrorTypeId in u &&
-    (u as Record<symbol, unknown>)[HeraDefinedErrorTypeId] ===
-      HeraDefinedErrorTypeId
-  )
+  return readMember(u, HeraDefinedErrorTypeId) === HeraDefinedErrorTypeId
 }
 
 export function isAnyHeraError(
@@ -87,18 +88,10 @@ export function normalizeToHeraError(
   if (isDefinedHeraError(error)) {
     return error.toHeraError(reqOpts)
   }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { readonly _tag?: unknown })._tag === "HeraConfigError"
-  ) {
+  if (readMember(error, "_tag") === "HeraConfigError") {
     return makeHeraError(shapeFromConfigError(error as HeraConfigError))
   }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { readonly _tag?: unknown })._tag === "HeraSchemaError"
-  ) {
+  if (readMember(error, "_tag") === "HeraSchemaError") {
     return makeHeraError(shapeFromSchemaError(error as HeraSchemaError))
   }
   return makeHeraError({

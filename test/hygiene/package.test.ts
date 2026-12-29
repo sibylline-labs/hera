@@ -1,20 +1,24 @@
 /**
  * The npm tarball: what `npm publish` puts on the registry, read from real `npm pack`
- * output (offline). Because Hera exports TypeScript source files directly, the tarball
- * is judged by what a consumer resolves and what repository-only files stay out.
+ * output (offline) over the package `scripts/build-package.ts` stages. It is judged by what a
+ * consumer resolves and what repository-only files stay out; `scripts/check-consumers.sh`
+ * installs it.
  */
 
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+const PACKAGE_DIR = path.join(REPO_ROOT, "dist", "npm");
 const NPM_TIMEOUT_MS = 25_000;
+const BUILD_TIMEOUT_MS = 90_000;
 
 interface PackageManifest {
   readonly name: string;
   readonly version: string;
+  readonly private?: boolean;
   readonly license?: string;
   readonly repository?: { readonly type?: string; readonly url?: string };
   readonly publishConfig?: { readonly access?: string };
@@ -30,7 +34,7 @@ let cachedPacked: ReadonlySet<string> | undefined;
 function packedFiles(): ReadonlySet<string> {
   if (cachedPacked !== undefined) return cachedPacked;
   const result = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts", "--offline"], {
-    cwd: REPO_ROOT,
+    cwd: PACKAGE_DIR,
     encoding: "utf8",
     timeout: NPM_TIMEOUT_MS,
   });
@@ -44,6 +48,15 @@ function packedFiles(): ReadonlySet<string> {
 }
 
 describe("npm tarball contract", () => {
+  beforeAll(() => {
+    const build = spawnSync("bun", ["scripts/build-package.ts"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      timeout: BUILD_TIMEOUT_MS,
+    });
+    if (build.status !== 0) throw new Error(`build-package failed\n${build.stdout}\n${build.stderr}`);
+  }, BUILD_TIMEOUT_MS);
+
   // admits: boundary-io: runs real `npm pack --dry-run --json --ignore-scripts --offline`;
   // only npm computes the final tarball file set from package.json `files`, catching missing
   // exports or leaked tests/workflows/private files that neither tsc nor ast-grep sees.
@@ -51,7 +64,8 @@ describe("npm tarball contract", () => {
     "packs every exports target and required docs/rules/skills while excluding tests, workflows and private files",
     () => {
       const files = packedFiles();
-      const manifest = readManifest(REPO_ROOT);
+      const manifest = readManifest(PACKAGE_DIR);
+      const source = readManifest(REPO_ROOT);
 
       const exportTargets = Object.values(manifest.exports).flatMap((entry) =>
         typeof entry === "string"
@@ -59,7 +73,8 @@ describe("npm tarball contract", () => {
           : [entry.types, entry.default].filter((v): v is string => v !== undefined),
       );
       const normalizedTargets = [...new Set(exportTargets.map((t) => t.replace(/^\.\//, "")))];
-      expect(normalizedTargets.length).toBeGreaterThan(20);
+      expect(Object.keys(manifest.exports)).toEqual(Object.keys(source.exports));
+      expect(normalizedTargets.filter((t) => !/^dist\/.+(\.d\.ts|\.js)$/.test(t))).toEqual([]);
       expect(normalizedTargets.filter((t) => !files.has(t))).toEqual([]);
 
       for (const required of [
@@ -78,7 +93,7 @@ describe("npm tarball contract", () => {
       const forbidden = [...files].filter(
         (file) =>
           /^(test|rule-tests|\.github|scripts|\.claude|thoughts|research|data)\//.test(file) ||
-          /^(eris\.yaml|bun\.lock|sgconfig\.yml|tsconfig\.json|vitest\.config\.ts|CLAUDE\.md|AGENTS\.md|opencode\.json|\.gitattributes|\.gitleaks\.toml)$/.test(
+          /^(eris\.yaml|bun\.lock|sgconfig\.yml|tsconfig(\.build)?\.json|vitest\.config\.ts|CLAUDE\.md|AGENTS\.md|opencode\.json|\.gitattributes|\.gitleaks\.toml)$/.test(
             file,
           ),
       );
@@ -100,7 +115,7 @@ describe("npm tarball contract", () => {
         const pack = spawnSync(
           "npm",
           ["pack", "--ignore-scripts", "--offline", "--silent", "--pack-destination", workDir],
-          { cwd: REPO_ROOT, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
+          { cwd: PACKAGE_DIR, encoding: "utf8", timeout: NPM_TIMEOUT_MS },
         );
         expect(pack.status, pack.stderr).toBe(0);
         const tgzName = pack.stdout.trim().split("\n").pop() ?? "";
@@ -119,6 +134,7 @@ describe("npm tarball contract", () => {
           url: "git+https://github.com/sibylline-labs/hera.git",
         });
         expect(pkg.publishConfig).toEqual({ access: "public" });
+        expect(pkg.private).toBeUndefined();
 
         for (const entry of Object.values(pkg.exports)) {
           const targets =

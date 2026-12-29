@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { describe, expect, it } from "vitest"
 import {
+  extractPathParams,
   Hera,
   HeraCtx,
   HeraTenantCtx,
@@ -191,18 +192,50 @@ describe("Hera.router — method + path dispatch", () => {
 })
 
 describe("matchRoutePath", () => {
-  // admits: a pattern matching a path of another arity or literal; string runtime property.
+  // admits: algorithmic: pattern and URL pathname segment splitting (optional single trailing `/`
+  // vs forbidden repeated `//` interior, leading, or trailing slashes) has branches over runtime
+  // strings no type or static lint inspects.
   it.each([
     ["/v1/yaks/:id", "/v1/yaks/1", true],
     ["/v1/yaks/:id", "/v1/yaks/1/", true],
+    ["/v1/yaks/:id/", "/v1/yaks/1", true],
+    ["/v1/yaks/:id/", "/v1/yaks/1/", true],
     ["/v1/yaks/:id", "/v1/yaks", false],
+    ["/v1/yaks/:id", "/v1/yaks/", false],
     ["/v1/yaks/:id", "/v1/other/1", false],
     ["/v1/yaks", "/v1/yaks/1", false],
     ["/", "/", true],
+    ["/", "//", false],
     ["/v1/notebook/evidence/{fragment_id}", "/v1/notebook/evidence/frag_1", true],
     ["/v1/notebook/evidence/{fragment_id}", "/v1/notebook/evidence", false],
+    ["/v1/grants/requests/:id/claim", "/v1/grants//requests/01JZ999/claim", false],
+    ["/v1/grants/requests/:id/claim", "/v1/grants///requests/01JZ999/claim", false],
+    ["/v1/grants/requests/:id/claim", "//v1/grants/requests/01JZ999/claim", false],
+    ["/v1/grants/requests/:id/claim", "/v1/grants/requests/01JZ999/claim//", false],
+    ["/v1/grants//requests/:id/claim", "/v1/grants/requests/01JZ999/claim", false],
+    ["v1/yaks/:id", "/v1/yaks/1", false],
+    ["/v1/yaks/:id", "v1/yaks/1", false],
   ])("%s vs %s → %s", (pattern, pathname, expected) => {
     expect(matchRoutePath(pattern, pathname)).toBe(expected)
+  })
+})
+
+describe("extractPathParams", () => {
+  // admits: algorithmic: standalone route decoding calls extractPathParams directly on runtime URL
+  // pathnames, so repeated-slash rejection and single-trailing-slash extraction must match matchRoutePath.
+  it("extracts decoded params with an optional single trailing slash and refuses repeated slashes", () => {
+    expect(
+      extractPathParams("/v1/grants/requests/:id/claim", "/v1/grants/requests/a%20b/claim/")
+    ).toEqual({ id: "a b" })
+    expect(
+      extractPathParams("/v1/grants/requests/:id/claim", "/v1/grants//requests/01JZ999/claim")
+    ).toEqual({})
+    expect(
+      extractPathParams("/v1/grants/requests/:id/claim", "//v1/grants/requests/01JZ999/claim")
+    ).toEqual({})
+    expect(
+      extractPathParams("/v1/grants/requests/:id/claim", "/v1/grants/requests/01JZ999/claim//")
+    ).toEqual({})
   })
 })
 
@@ -311,5 +344,91 @@ describe("Hera.prefixRouter — gateway prefix rows", () => {
         { prefix: "/v1/yaks", binding: "B", access: {} },
       ])
     ).toThrow(/listed twice/)
+  })
+
+  // admits: integration: a stricter child prefix sharing a Worker binding with a broader parent
+  // prefix would fall back to the parent's read access in prefixRouter and collapse onto the child
+  // route in router unless both reject repeated slashes consistently at runtime.
+  it("rejects repeated slashes consistently across prefixRouter and router so a child prefix never falls back to a parent row", async () => {
+    const sharedBindingRows = [
+      { prefix: "/v1/grants", binding: "GRANTS", access: { GET: "read" } },
+      { prefix: "/v1/grants/requests", binding: "GRANTS", access: { GET: "write" } },
+    ] as const
+    const sharedGateway = Hera.prefixRouter(sharedBindingRows)
+    const grantsWorker = Hera.router(
+      [
+        echo("Grants.list", "GET", "/"),
+        echo("Grants.claim", "GET", "/requests/:id/claim"),
+      ],
+      { prefix: "/v1/grants" }
+    )
+    const forwarded: Array<string> = []
+
+    for (const nonCanonical of [
+      "/v1/grants//requests/01JZ999/claim",
+      "/v1/grants///requests/01JZ999/claim",
+      "/v1/grants/requests//01JZ999/claim",
+      "//v1/grants/requests/01JZ999/claim",
+      "/v1/grants/requests/01JZ999/claim//",
+      "/v1/grants//",
+    ]) {
+      expect(matchPrefixRoute(nonCanonical, sharedBindingRows)).toBeUndefined()
+      expect(sharedGateway.match(req("GET", nonCanonical))).toEqual({ _tag: "NotFound" })
+
+      const gwRes = await sharedGateway.handle(req("GET", nonCanonical), ({ access }) => {
+        forwarded.push(access)
+        return new Response("forwarded")
+      })
+      expect(gwRes.status).toBe(404)
+      expect((await parseProblemDetailsResponse(gwRes)).code).toBe("route_not_found")
+
+      const workerRes = await grantsWorker(req("GET", nonCanonical))
+      expect(workerRes.status).toBe(404)
+      expect((await parseProblemDetailsResponse(workerRes)).code).toBe("route_not_found")
+    }
+    expect(forwarded).toEqual([])
+
+    const canonical = "/v1/grants/requests/01JZ999/claim/"
+    expect(sharedGateway.match(req("GET", canonical))).toMatchObject({
+      _tag: "Matched",
+      access: "write",
+      route: { prefix: "/v1/grants/requests", binding: "GRANTS" },
+    })
+    const okWorker = await grantsWorker(req("GET", canonical))
+    expect(okWorker.status).toBe(200)
+    expect(await body(okWorker)).toMatchObject({
+      route: "Grants.claim",
+      params: { id: "01JZ999" },
+    })
+  })
+})
+
+describe("Hera.router — empty route path", () => {
+  const github = Hera.router([echo("Github.root", "GET", ""), echo("Github.hook", "POST", "/hook")], {
+    prefix: "/v1/github",
+  })
+
+  // admits: `""` under a prefix silently 404ing again (0.3.1 matched the prefix); runtime string match.
+  it("matches the prefix itself, with an optional trailing slash, and nothing longer", async () => {
+    for (const path of ["/v1/github", "/v1/github/"]) {
+      const res = await github(makeTestRouteRequest({ path }))
+      expect((await body(res)).route).toBe("Github.root")
+    }
+    expect((await github(makeTestRouteRequest({ path: "/v1/other" }))).status).toBe(404)
+    expect((await github(makeTestRouteRequest({ path: "/v1/github//" }))).status).toBe(404)
+    const hook = await github(makeTestRouteRequest({ method: "POST", path: "/v1/github/hook" }))
+    expect((await body(hook)).route).toBe("Github.hook")
+  })
+
+  // admits: a malformed path becoming a silent 404 instead of a build-time named error.
+  it("refuses a malformed route path when the router is built, naming the route", () => {
+    for (const path of ["hook", "/a//b"]) {
+      expect(() => Hera.router([echo("Bad.route", "GET", path)], { prefix: "/v1" })).toThrow(
+        /route "Bad\.route" has a malformed path/
+      )
+    }
+    expect(() => Hera.router([echo("Bad.prefix", "GET", "/x")], { prefix: "v1" })).toThrow(
+      /route "Bad\.prefix"/
+    )
   })
 })

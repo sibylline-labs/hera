@@ -2,7 +2,9 @@ import type { HeraManagedVariables } from "../../../core/config/managed-variable
 import type { TenantDurableObject } from "../../durable-object/tenant-do.js"
 import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
 import type { HeraAgentEgressConfig } from "../egress/config.js"
-import type { HeraAgentModel, HeraAgentRunModel } from "../models/model-id.js"
+import type { HeraAgentModelDial } from "../models/dial.js"
+import type { HeraAgentRunModel } from "../models/model-id.js"
+import type { HeraTierModel } from "../models/tiers.js"
 import type { HeraAgentTelemetryOptions } from "../telemetry/index.js"
 import type { HeraAgentTool } from "../tool/agent-tool.js"
 
@@ -25,15 +27,27 @@ export interface HeraAgentDef<Env> {
   readonly variables?: ((env: Env) => HeraManagedVariables) | undefined
   /** The variable's name. Default `agents_<agent in snake_case, without @version>_model`. */
   readonly modelVariable?: string | undefined
-  /** The code default, in force when the variable gives no valid model. Default `HeraAgentModels.default` (Gemma, thinking off). */
-  readonly model?: HeraAgentModel | undefined
-  /** Default `HeraAgentModels.fallback` (Argon at `low`); `null` runs with no fallback. */
-  readonly fallback?: HeraAgentModel | null | undefined
+  /**
+   * The tier and effort in force when the variable gives no valid model. Default: `flash` at `low`. A specific
+   * model is named in the agent's variable, never here.
+   */
+  readonly model?: HeraTierModel | undefined
+  /** On another tier than `model`. Default: `general` at `low`, or `flash` for a `general` primary; `null` runs with no fallback. */
+  readonly fallback?: HeraTierModel | null | undefined
   /** The model egress, read from the consumer's own env (the Gemini key is its Worker secret). */
   readonly egress: (env: Env) => HeraAgentEgressConfig
   /** GenAI span export; omitted, Pi runs with no telemetry. */
   readonly telemetry?: ((env: Env) => HeraAgentTelemetryConfig | undefined) | undefined
   readonly durableObject?: Omit<HeraTenantDurableObjectOptions, "service"> | undefined
+}
+
+/** What one `Hera.agent(def)` call fixes for every object of its class. */
+export interface HeraAgentBinding<Env> {
+  readonly def: HeraAgentDef<Env>
+  /** The code default a run starts on when no variable answers. */
+  readonly model: HeraAgentRunModel
+  /** The model variable's dial, built once per class. */
+  readonly dial: () => HeraAgentModelDial
 }
 
 /** A durable submission: its id is the idempotency key, so a resubmit answers `accepted: false`. */
@@ -50,7 +64,7 @@ export interface HeraAgentSubmit {
   readonly prompt: string
   readonly session?: string | undefined
   /** Runs on this model instead of reading the variable: a choice `resolveModel()` answered earlier. */
-  readonly model?: HeraAgentModel | HeraAgentRunModel | undefined
+  readonly model?: HeraAgentRunModel | undefined
 }
 
 /** The doors and seams every `Hera.agent` class has. */

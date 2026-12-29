@@ -1,4 +1,5 @@
 import * as Redacted from "effect/Redacted"
+import { bytesToHex, sha256Hex } from "../crypto/token-hash.js"
 import { encodeRfc3986 } from "./metadata.js"
 
 /** An S3 key pair; neither half leaves `Redacted` except inside `signSigV4`. */
@@ -22,15 +23,6 @@ export interface SigV4Input {
 }
 
 const encoder = new TextEncoder()
-
-function hex(bytes: ArrayBuffer): string {
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("")
-}
-
-export async function sha256Hex(data: Uint8Array | string): Promise<string> {
-  const bytes = typeof data === "string" ? encoder.encode(data) : data
-  return hex(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>))
-}
 
 async function hmac(key: Uint8Array | ArrayBuffer, data: string): Promise<ArrayBuffer> {
   const cryptoKey = await crypto.subtle.importKey(
@@ -94,7 +86,7 @@ export async function signSigV4(input: SigV4Input): Promise<Record<string, strin
   const kRegion = await hmac(kDate, input.region)
   const kService = await hmac(kRegion, input.service)
   const kSigning = await hmac(kService, "aws4_request")
-  const signature = hex(await hmac(kSigning, stringToSign))
+  const signature = bytesToHex(await hmac(kSigning, stringToSign))
   const accessKeyId = Redacted.value(input.credentials.accessKeyId)
   headers.authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
   return headers

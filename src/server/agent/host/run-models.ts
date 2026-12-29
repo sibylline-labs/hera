@@ -1,6 +1,5 @@
 import type { MeterSql } from "../egress/meter.js"
-import type { HeraAgentRunModel } from "../models/model-id.js"
-import { runModel } from "../models/dial.js"
+import { assertAllowedModel, type HeraAgentRunModel, isAllowedModelId } from "../models/model-id.js"
 
 export const HERA_AGENT_RUN_MODELS_TABLE = "_hera_agent_run_models"
 
@@ -17,11 +16,19 @@ export interface HeraAgentRunModels {
   readonly all: () => ReadonlyArray<HeraAgentRunModel>
 }
 
-/** A stored pin. Throws `AgentModelRefusedError` when this version no longer allows its model. */
-const parse = (stored: unknown): HeraAgentRunModel => {
-  const value = JSON.parse(String(stored)) as HeraAgentRunModel
-  return runModel(value, value.fallback)
+/**
+ * A choice made earlier, perhaps by an older version. Throws `AgentModelRefusedError` when this
+ * version no longer allows its model; a fallback it no longer allows is dropped, so the run still goes.
+ */
+export function storedRunModel({ id, thinkingLevel, fallback }: HeraAgentRunModel): HeraAgentRunModel {
+  const model = { id, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) }
+  assertAllowedModel(model)
+  if (fallback === null || !isAllowedModelId(fallback.id)) return { ...model, fallback: null }
+  assertAllowedModel(fallback)
+  return { ...model, fallback }
 }
+
+const parse = (stored: unknown): HeraAgentRunModel => storedRunModel(JSON.parse(String(stored)) as HeraAgentRunModel)
 
 export function runModels(sql: MeterSql): HeraAgentRunModels {
   const exists = () =>

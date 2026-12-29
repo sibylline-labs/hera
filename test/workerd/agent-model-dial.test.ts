@@ -21,14 +21,18 @@ type Observed = {
 }
 type Receipt = { readonly accepted: boolean; readonly model?: { readonly id: string; readonly thinkingLevel?: string } }
 
-/** The published value; `undefined` is a variable nobody has set. */
+const MODEL = "/v1/variables/agents_fixture_dial_model/"
+const TIERS = "/v1/variables/agents_model_tiers/"
+
+/** The agent's own variable and the tier table; `undefined` is a variable nobody has set. */
 let published: unknown
+let tiers: unknown
 const readNames = new Set<string>()
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true })
-  // The same esbuild settings as the per-org agent suite (wrangler's workerd bundle shape).
+  // The same esbuild settings as the per-org agent suite (the workerd bundle shape `cf` builds).
   await build({
     entryPoints: [join(import.meta.dirname, "fixture", "agent-dial-worker.ts")],
     outfile: join(outDir, "agent-dial-worker.js"),
@@ -50,8 +54,9 @@ beforeAll(async () => {
       const url = new URL(request.url)
       if (url.host !== "logfire.test") return new Response("unexpected egress", { status: 599 })
       readNames.add(url.pathname)
-      if (published === undefined) return new Response("{}", { status: 404 })
-      return Response.json({ latest_version: { version: 1, serialized_value: JSON.stringify(published) } })
+      const value = url.pathname === TIERS ? tiers : published
+      if (value === undefined) return new Response("{}", { status: 404 })
+      return Response.json({ latest_version: { version: 1, serialized_value: JSON.stringify(value) } })
     },
   })
   await mf.ready
@@ -82,17 +87,21 @@ const settledAfter = (requests: number) => (o: Observed) => o.pending.length ===
 
 describe("the model dial on workerd", () => {
   // admits: integration: a dial that needs a rebuild, registers no unknown id, or lets a banned value through shows only in what a live host sends.
-  test("each new run follows the variable, and a missing or banned value runs the code default", async () => {
+  test("each new run follows the tier table and the agent's variable, and a missing or banned value runs the code default", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FD1"
-    const runs: ReadonlyArray<readonly [value: unknown, request: string]> = [
-      [undefined, "gemini-4-argon@medium"],
-      ["gemini-helium", "gemini-helium@medium"],
-      [{ id: "gemini-future-test", thinking: "high" }, "gemini-future-test@high"],
-      ["gemini-2.5-flash", "gemini-4-argon@medium"],
+    const table = { flash: "gemini-future-tier" }
+    const runs: ReadonlyArray<readonly [value: unknown, table: unknown, request: string]> = [
+      [undefined, undefined, "gemini-helium@medium"],
+      [undefined, table, "gemini-future-tier@medium"],
+      [{ tier: "general", effort: "high" }, table, "gemini-4-neon@high"],
+      [{ id: "gemini-future-test", thinking: "high" }, table, "gemini-future-test@high"],
+      ["gemini-4-argon", table, "gemini-future-tier@medium"],
+      ["gemini-2.5-flash", { flash: "gemini-4-argon" }, "gemini-helium@medium"],
     ]
     const incarnations = new Set<string>()
-    for (const [i, [value, request]] of runs.entries()) {
+    for (const [i, [value, table, request]] of runs.entries()) {
       published = value
+      tiers = table
       const receipt = await call<Receipt>(name, "start", `op-${i}`)
       expect(`${receipt.model?.id}@${receipt.model?.thinkingLevel}`).toBe(request)
       const settled = await until(name, settledAfter(2 * (i + 1)))
@@ -101,12 +110,13 @@ describe("the model dial on workerd", () => {
       expect(settled.meter.slice(2 * i)).toEqual(Array(2).fill(`op-${i}:${request.split("@")[0]}`))
     }
     expect(incarnations.size).toBe(1)
-    expect([...readNames]).toEqual(["/v1/variables/agents_fixture_dial_model/"])
+    expect([...readNames].sort()).toEqual([MODEL, TIERS])
   }, 60_000)
 
   // admits: integration: Pi reads the session's model at every generation, so a flip would move a run in flight, and an eviction would forget an unknown id.
   test("a run keeps the model it was accepted with through a flip, a queued run and an eviction", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FD2"
+    tiers = undefined
     published = { id: "gemini-future-a", thinking: "low" }
     await call<Receipt>(name, "start", "op-a")
     await until(name, (o) => o.sent.length === 1)

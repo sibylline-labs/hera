@@ -27,7 +27,11 @@ import {
   withAttemptTimeout,
   withRpcRetry,
 } from "./retry.js"
-import type { HeraRpcClient, HeraRpcClientOptions } from "./types.js"
+import type {
+  HeraRpcClient,
+  HeraRpcClientBinding,
+  HeraRpcClientOptions,
+} from "./types.js"
 
 /**
  * A registry-declared code keeps its declared status and message; a catalog code keeps the wire's
@@ -58,41 +62,38 @@ function resolveWireCode(
   return { code, status, publicMessage: resolveCatalogPublicMessage(code, status) }
 }
 
+interface WireScalars {
+  readonly string: string
+  readonly number: number
+}
+
+/** The first of `values` whose `typeof` is `type`. */
+function firstOf<K extends keyof WireScalars>(type: K, ...values: ReadonlyArray<unknown>): WireScalars[K] | undefined {
+  return values.find((value): value is WireScalars[K] => typeof value === type)
+}
+
 function wireFailureToHeraError(
   wire: Record<string, unknown>,
   serviceSlug: string,
   lookups: ReadonlyArray<HeraErrorCodeLookup> | undefined
 ): HeraError {
-  const rawCode =
-    typeof wire.code === "string"
-      ? wire.code
-      : typeof wire.error === "string"
-        ? wire.error
-        : serviceUnavailableCode(serviceSlug)
+  // Destructured, because a local binding may answer an object with getters: each member is read once.
+  const { code: wireCode, error, status: wireStatus, retryAfter: after, retry_after, requestId: id, request_id } = wire
+  const { issues: wireIssues, fields: wireFields } = wire
   const { code, status, publicMessage } = resolveWireCode(
-    rawCode,
-    wire.status,
+    firstOf("string", wireCode, error) ?? serviceUnavailableCode(serviceSlug),
+    wireStatus,
     serviceSlug,
     lookups
   )
-  const retryAfter =
-    typeof wire.retryAfter === "number"
-      ? wire.retryAfter
-      : typeof wire.retry_after === "number"
-        ? wire.retry_after
-        : undefined
-  const requestId =
-    typeof wire.requestId === "string"
-      ? wire.requestId
-      : typeof wire.request_id === "string"
-        ? wire.request_id
-        : undefined
-  const issues = Array.isArray(wire.issues)
-    ? (wire.issues as ReadonlyArray<HeraSchemaIssue>)
+  const retryAfter = firstOf("number", after, retry_after)
+  const requestId = firstOf("string", id, request_id)
+  const issues = Array.isArray(wireIssues)
+    ? (wireIssues as ReadonlyArray<HeraSchemaIssue>)
     : undefined
   const fields =
-    typeof wire.fields === "object" && wire.fields !== null
-      ? sanitizeErrorFields(wire.fields as Readonly<Record<string, unknown>>)
+    typeof wireFields === "object" && wireFields !== null
+      ? sanitizeErrorFields(wireFields as Readonly<Record<string, unknown>>)
       : undefined
 
   return new HeraError({
@@ -111,7 +112,7 @@ function wireFailureToHeraError(
  * problem-details object (`type` string, catalog `status`, string `code`, no `ok`).
  */
 function isFailureWire(wire: unknown): wire is Record<string, unknown> {
-  if (typeof wire !== "object" || wire === null) {
+  if (typeof wire !== "object" || wire === null || wire instanceof Response) {
     return false
   }
   const record = wire as Record<string, unknown>
@@ -219,6 +220,10 @@ function invokeRpcBindingMethod<T extends object>(
       Effect.withSpan(spanName)
     )
 
+    if (wire instanceof Response) {
+      return wire
+    }
+
     if (isHeraRpcResult(wire)) {
       if (wire.ok) {
         return wire.value
@@ -244,9 +249,10 @@ function invokeRpcBindingMethod<T extends object>(
 
 /**
  * Wraps a Cloudflare Service Binding or Durable Object stub (or thunk `() => stub`)
- * into an Effect-native RPC client.
+ * into an Effect-native RPC client. A binding that declares a `call` or `then` member is a
+ * compile error: the client's own `call` and thenable guard would shadow that method.
  */
-export function rpcClient<T extends object>(
+export function rpcClient<T extends object & HeraRpcClientBinding>(
   binding: T | (() => T),
   options?: HeraRpcClientOptions
 ): HeraRpcClient<T> {

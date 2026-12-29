@@ -4,7 +4,7 @@ import type {
   HeraCliOperand,
 } from "./types.js";
 
-interface CommonFlagOptions {
+export interface CommonFlagOptions {
   readonly summary: string;
   readonly alias?: `-${string}` | undefined;
 }
@@ -81,7 +81,7 @@ function number<const O extends NumberFlagOptions>(options: O): HeraCliFlag<Numb
 /** Flag constructors. A flag's map key is camelCase; its name is the kebab form (`noRedact` → `--no-redact`). */
 export const flag = { boolean, string, number } as const;
 
-interface OperandOptions {
+export interface OperandOptions {
   readonly summary: string;
   readonly complete?: readonly HeraCliCompleteWord[] | undefined;
 }

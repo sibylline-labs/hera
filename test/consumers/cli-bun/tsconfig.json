@@ -1,0 +1,12 @@
+{
+  // Bun CLI consumer shape: strict flags, `types: ["bun"]` over `@types/bun` 1.4.4 and `@types/node` 26.
+  "extends": "../pure/tsconfig.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "typeRoots": ["./type-roots"],
+    "types": ["bun"],
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["*.ts"]
+}

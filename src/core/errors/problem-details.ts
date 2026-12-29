@@ -5,7 +5,7 @@ import {
   resolveCatalogPublicMessage,
 } from "./catalog.js"
 import type { HeraWireErrorCode } from "./domain-code.js"
-import { RESERVED_ENVELOPE_KEYS } from "./sanitizers.js"
+import { stringifyProblem } from "./problem-body.js"
 import {
   HERA_PROBLEM_CONTENT_TYPE,
   HERA_PROBLEM_TYPE_PREFIX,
@@ -55,20 +55,6 @@ export function serializeProblemResponse(
   problem: HeraProblemDetails,
   options?: HeraErrorResponseOptions
 ): Response {
-  const topLevelExtras: Record<string, unknown> = {}
-  if (problem.fields !== undefined) {
-    for (const [k, v] of Object.entries(problem.fields)) {
-      if (!RESERVED_ENVELOPE_KEYS.has(k)) {
-        topLevelExtras[k] = v
-      }
-    }
-  }
-
-  const bodyPayload: HeraProblemDetails & Record<string, unknown> = {
-    ...problem,
-    ...topLevelExtras,
-  }
-
   const headers = new Headers({
     "content-type": HERA_PROBLEM_CONTENT_TYPE,
     "cache-control": "no-store",
@@ -91,7 +77,7 @@ export function serializeProblemResponse(
     }
   }
 
-  return new Response(JSON.stringify(bodyPayload), {
+  return new Response(stringifyProblem(problem), {
     status: problem.status,
     headers,
   })

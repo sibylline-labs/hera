@@ -1,5 +1,6 @@
 import type * as Effect from "effect/Effect"
 import type * as Schema from "effect/Schema"
+import { assertExportablePatterns } from "../../../core/schema/json-schema/pattern-guard.js"
 
 declare const HeraAgentToolBrand: unique symbol
 
@@ -48,11 +49,12 @@ export interface HeraAgentTool {
 
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 
-/** Declares an agent tool over an Effect Schema input. Throws at module init on an invalid name. */
+/** Declares an agent tool over an Effect Schema input. Throws at module init on an invalid name or unexportable `isPattern` regex. */
 export function agentTool<S extends Schema.ConstraintDecoder<unknown>, E>(def: HeraAgentToolDef<S, E>): HeraAgentTool {
   if (!TOOL_NAME.test(def.name)) {
     throw new Error(`Hera.agentTool: "${def.name}" is not a valid tool name (${TOOL_NAME.source})`)
   }
+  assertExportablePatterns(def.input, def.name, "Hera.agentTool")
   return {
     name: def.name,
     description: def.description,

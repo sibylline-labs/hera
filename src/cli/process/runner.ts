@@ -4,17 +4,27 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ErrorSlug } from "../../core/schema/index.js";
 import { ErisError } from "../errors/eris-error.js";
+import { startDetachedChild } from "./detached.js";
+import { executeInteractiveChild } from "./interactive.js";
 import { executeChildProcess } from "./spawn.js";
-import type { RunResult, RunSpec, RunnerShape } from "./types.js";
+import type {
+  DetachedResult, DetachedSpec, InteractiveResult, InteractiveSpec, RunResult, RunSpec, RunnerShape,
+} from "./types.js";
+
+export interface PsSnapshotWithPgids {
+  readonly byParent: Map<number, number[]>;
+  readonly pgidByPid: Map<number, number>;
+}
 
 /**
- * Snapshots `(pid, ppid)` pairs from `ps -Ao pid=,ppid=` so `signalTree` can signal
- * an entire descendant subtree even when children did not call `setpgid`.
+ * Snapshots `(pid, ppid, pgid)` rows from `ps -Ao pid=,ppid=,pgid=` so process supervision can
+ * walk the parent-child tree and discover any sub-process-group IDs created by descendants.
  */
-export function psSnapshot(): Map<number, number[]> {
+export function psSnapshotWithPgids(): PsSnapshotWithPgids {
   const byParent = new Map<number, number[]>();
+  const pgidByPid = new Map<number, number>();
   try {
-    const out = execFileSync("ps", ["-Ao", "pid=,ppid="], {
+    const out = execFileSync("ps", ["-Ao", "pid=,ppid=,pgid="], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2_000,
@@ -33,11 +43,25 @@ export function psSnapshot(): Map<number, number[]> {
         byParent.set(ppid, list);
       }
       list.push(pid);
+      if (parts.length >= 3) {
+        const pgid = Number.parseInt(parts[2] ?? "", 10);
+        if (Number.isFinite(pgid) && pgid > 0) {
+          pgidByPid.set(pid, pgid);
+        }
+      }
     }
   } catch {
-    // ps unavailable or timed out; caller still signals root pid
+    // ps unavailable or timed out; caller still signals root pid and process group
   }
-  return byParent;
+  return { byParent, pgidByPid };
+}
+
+/**
+ * Snapshots `(pid, ppid)` pairs from `ps` so `signalTree` can signal an entire
+ * descendant subtree even when children left the root process group.
+ */
+export function psSnapshot(): Map<number, number[]> {
+  return psSnapshotWithPgids().byParent;
 }
 
 /**
@@ -95,6 +119,14 @@ export function signalTree(
   return Array.from(seen);
 }
 
+/** The system error is not attached as `cause`: its `spawnargs` holds the child's raw arguments. */
+function spawnFailed(err: unknown): ErisError {
+  return ErisError.operational(ErrorSlug.make("runner-spawn-failed"), {
+    what: err instanceof Error ? err.message : "Subprocess execution failed",
+    fix: "check that the command is installed and on PATH, and that its working directory exists",
+  });
+}
+
 /**
  * Default live `RunnerShape` implementation using `node:child_process` with
  * descendant tree kill (`psSnapshot` + `signalTree`), `BUN_CONFIG_VERBOSE_FETCH`
@@ -110,22 +142,23 @@ export const defaultRunner: RunnerShape = {
           resume(Effect.succeed(result));
         },
         (err) => {
-          resume(
-            Effect.fail(
-              ErisError.operational(ErrorSlug.make("runner-spawn-failed"), {
-                what:
-                  err instanceof Error
-                    ? err.message
-                    : "Subprocess execution failed",
-                cause: err,
-              }),
-            ),
-          );
+          resume(Effect.fail(spawnFailed(err)));
         },
       );
       return Effect.promise(() => handle.interrupt());
     }),
   runPromise: (spec: RunSpec) => executeChildProcess(spec).promise,
+  spawnDetached: (spec: DetachedSpec) =>
+    Effect.tryPromise({ try: () => startDetachedChild(spec), catch: spawnFailed }),
+  runInteractive: (spec: InteractiveSpec) =>
+    Effect.callback<InteractiveResult, ErisError>((resume) => {
+      const handle = executeInteractiveChild(spec);
+      handle.promise.then(
+        (result) => resume(Effect.succeed(result)),
+        (err) => resume(Effect.fail(spawnFailed(err))),
+      );
+      return Effect.promise(() => handle.interrupt());
+    }),
 };
 
 /**
@@ -145,5 +178,15 @@ export class Runner extends Context.Service<Runner, RunnerShape>()(
 
   static run(spec: RunSpec): Effect.Effect<RunResult, ErisError, Runner> {
     return Effect.flatMap(Effect.service(Runner), (runner) => runner.run(spec));
+  }
+
+  static spawnDetached(spec: DetachedSpec): Effect.Effect<DetachedResult, ErisError, Runner> {
+    return Effect.flatMap(Effect.service(Runner), (runner) => runner.spawnDetached(spec));
+  }
+
+  static runInteractive(
+    spec: InteractiveSpec,
+  ): Effect.Effect<InteractiveResult, ErisError, Runner> {
+    return Effect.flatMap(Effect.service(Runner), (runner) => runner.runInteractive(spec));
   }
 }

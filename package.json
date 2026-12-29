@@ -1,6 +1,7 @@
 {
   "name": "@sibylline-labs/hera",
   "version": "0.2.0",
+  "private": true,
   "description": "Opinionated Effect v4 LTS runtime for Sibylline TypeScript & Cloudflare Workers/DOs.",
   "license": "MIT",
   "repository": {
@@ -25,6 +26,14 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./v1": {
+      "types": "./src/server/v1/index.ts",
+      "default": "./src/server/v1/index.ts"
+    },
+    "./v1/descriptors": {
+      "types": "./src/core/v1/index.ts",
+      "default": "./src/core/v1/index.ts"
     },
     "./core": {
       "types": "./src/core/index.ts",
@@ -154,6 +163,10 @@
       "types": "./src/server/agent/index.ts",
       "default": "./src/server/agent/index.ts"
     },
+    "./workflow": {
+      "types": "./src/server/workflow/index.ts",
+      "default": "./src/server/workflow/index.ts"
+    },
     "./testing": {
       "types": "./src/testing/index.ts",
       "default": "./src/testing/index.ts"
@@ -161,6 +174,22 @@
     "./testing/durable-object": {
       "types": "./src/testing/durable-object/index.ts",
       "default": "./src/testing/durable-object/index.ts"
+    },
+    "./testing/sql-cost": {
+      "types": "./src/testing/sql-cost/index.ts",
+      "default": "./src/testing/sql-cost/index.ts"
+    },
+    "./testing/dst": {
+      "types": "./src/testing/dst/index.ts",
+      "default": "./src/testing/dst/index.ts"
+    },
+    "./testing/dst/obligations": {
+      "types": "./src/testing/dst/obligations/index.ts",
+      "default": "./src/testing/dst/obligations/index.ts"
+    },
+    "./testing/dst/twins": {
+      "types": "./src/testing/dst/twins/index.ts",
+      "default": "./src/testing/dst/twins/index.ts"
     },
     "./testing/agent": {
       "types": "./src/testing/agent/index.ts",
@@ -170,14 +199,19 @@
       "types": "./src/testing/workers-stub/cloudflare-workers.ts",
       "default": "./src/testing/workers-stub/cloudflare-workers.ts"
     },
+    "./testing/cloudflare-workflows": {
+      "types": "./src/testing/workers-stub/cloudflare-workflows.ts",
+      "default": "./src/testing/workers-stub/cloudflare-workflows.ts"
+    },
     "./testing/bun-preload": {
       "types": "./src/testing/workers-stub/bun-preload.ts",
       "default": "./src/testing/workers-stub/bun-preload.ts"
     }
   },
   "scripts": {
+    "build:package": "bun scripts/build-package.ts",
     "typecheck": "tsc --noEmit && bun run typecheck:consumers",
-    "typecheck:consumers": "bun check -p test/consumers/pure && bun check -p test/consumers/worker && bun check -p test/consumers/testing && bun check -p test/consumers/testing-do && bun check -p test/consumers/cli && bun run typecheck:docs",
+    "typecheck:consumers": "bun check -p test/consumers/pure && bun check -p test/consumers/worker && bun check -p test/consumers/testing && bun check -p test/consumers/testing-do && bun check -p test/consumers/cli && bun check -p test/consumers/cli-bun && bun check -p test/consumers/cli-bun-shadow && tsc --noEmit -p test/consumers/cli-bun && tsc --noEmit -p test/consumers/cli-bun-shadow && bun run typecheck:docs",
     "typecheck:docs": "bun test/consumers/docs/extract.ts && bun check -p test/consumers/docs",
     "test": "vitest run",
     "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests"
@@ -215,13 +249,16 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-durable": "1.4.0",
     "@earendil-works/pi-telemetry": "1.4.0",
-    "@sibylline-labs/pragma": "0.1.3",
+    "@sibylline-labs/pragma": "0.8.0",
     "@total-typescript/ts-reset": "0.6.1",
+    "@types/bun": "1.4.4",
     "@types/node": "^22.13.0",
     "agents": "0.30.1",
     "esbuild": "0.28.2",
     "fast-check": "^3.23.2",
     "miniflare": "^4.20260730.0",
+    "types-node-25-shadow": "npm:@types/node@25.0.6",
+    "types-node-26": "npm:@types/node@26.6.6",
     "typescript": "^5.8.2",
     "vitest": "^4.1.12",
     "zod": "3.25.76"

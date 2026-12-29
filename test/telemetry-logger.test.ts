@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { createHeraLogger, type LogEntry } from "../src/core/logger/index.js"
-import { attr, logsOf, makeTelemetryHarness } from "./telemetry-helpers.js"
+import { makeTelemetryHarness } from "./telemetry-helpers.js"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -20,12 +20,12 @@ describe("Hera logger hand-off to an exporting invocation", () => {
     inv.end({ status: 200 })
     await h.settle()
     expect(error).not.toHaveBeenCalled()
-    const record = logsOf(h.posts.find((p) => p.path === "/v1/logs"))[0]!
+    const record = h.logs()[0]!
     expect(record.severityText).toBe("ERROR")
-    expect(record.body).toEqual({ stringValue: "payment.failed" })
-    expect(attr(record, "amount")).toBe("3")
-    expect(attr(record, "authorization")).toBe("[REDACTED]")
-    expect(attr(record, "service")).toBe("svc")
+    expect(record.body).toBe("payment.failed")
+    expect(record.attributes["amount"]).toBe(3)
+    expect(record.attributes["authorization"]).toBe("[REDACTED]")
+    expect(record.attributes["service"]).toBe("svc")
     expect(record.traceId).toMatch(/^[0-9a-f]{32}$/)
   })
 
@@ -46,6 +46,6 @@ describe("Hera logger hand-off to an exporting invocation", () => {
     inv.end()
     await h.settle()
     expect(lines).toHaveLength(1)
-    expect(logsOf(h.posts[0])).toHaveLength(1)
+    expect(h.logs()).toHaveLength(1)
   })
 })

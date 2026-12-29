@@ -116,6 +116,30 @@ describe("HeraError.codes — per-service domain codes across rpcMethod", () => 
     expect(lost.code).toBe("accounts_unavailable")
   })
 
+  // admits: integration: 504 in the status union but missing from the runtime list, which the union
+  // cannot force; codes() would throw and rpcClient would answer 503
+  it("carries a 504 code to problem+json and across rpcMethod to rpcClient", async () => {
+    const EdgeCodes = HeraError.codes("edge", { upstream_timeout: { status: 504 } })
+    const res = EdgeCodes.make("upstream_timeout").toResponse()
+    expect(res.status).toBe(504)
+    expect(res.headers.get("content-type")).toContain("application/problem+json")
+    expect(await res.json()).toMatchObject({
+      status: 504,
+      code: "upstream_timeout",
+      type: "urn:hera:error:upstream_timeout",
+      detail: "Upstream timed out",
+    })
+
+    const run = Hera.rpcMethod({
+      name: "Edge.run",
+      service: "edge",
+      handler: () => Effect.fail(EdgeCodes.make("upstream_timeout")),
+    })
+    const client = Hera.rpcClient({ run }, { service: "edge", codes: [EdgeCodes] })
+    const err = await Effect.runPromise(Effect.flip(client.run()))
+    expect({ code: err.code, status: err.status }).toEqual({ code: "upstream_timeout", status: 504 })
+  })
+
   // admits: a registry shadowing catalog vocabulary through a cast or non-literal spec; the runtime throw is the backstop for the type guard
   it("refuses a code that is not snake_case, shadows the catalog or a template, or has a bad status", () => {
     expect(() =>

@@ -44,8 +44,8 @@ export class LifecycleOrg extends TenantDurableObject.configure<Env>({
   migrations: [{ version: 1, name: "001_seen", sql: "CREATE TABLE seen (kind TEXT NOT NULL, at INTEGER NOT NULL)" }],
 }) {
   static readonly jobs = {
-    work: (_nowMs: number, self: LifecycleOrg) => {
-      seen(self, "job")
+    work: (_nowMs: number, self: LifecycleOrg, keys: ReadonlyArray<string>) => {
+      seen(self, ["job", ...keys].join(":"))
       return null
     },
     purgeMidPass: async (nowMs: number, self: LifecycleOrg) => {
@@ -103,6 +103,15 @@ export class LifecycleOrg extends TenantDurableObject.configure<Env>({
     await this.runWithTenantCtx(this.scheduleDomainAlarm(now + 100))
   }
 
+  async seedKeyed(): Promise<void> {
+    const at = Date.now() + 100
+    for (const key of ["a", "b", "c"]) {
+      await this.runWithTenantCtx(this.jobs.schedule("work", key, at))
+    }
+    await this.runWithTenantCtx(this.jobs.cancel("work", "b"))
+    await this.runWithTenantCtx(this.jobs.runNow("work"))
+  }
+
   async seedPurgeMidPass(): Promise<void> {
     await this.runWithTenantCtx(this.jobs.schedule("purgeMidPass", Date.now() + 100))
   }
@@ -148,6 +157,9 @@ export default {
     switch (url.searchParams.get("op")) {
       case "seed":
         await stub.seed()
+        return Response.json({ ok: true })
+      case "seedKeyed":
+        await stub.seedKeyed()
         return Response.json({ ok: true })
       case "seedPurgeMidPass":
         await stub.seedPurgeMidPass()

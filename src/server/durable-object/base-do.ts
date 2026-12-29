@@ -13,27 +13,24 @@ import {
   type HeraStorageInitializer,
 } from "./migrations/lazy-init.js"
 import { readAppliedMigrations } from "./migrations/runner.js"
-import {
-  type AlarmSlotDeps,
-  alarmFailureLogger,
-  cancelDomainAlarmEffect,
-  computeCompositeAlarmAt,
-  rearmCompositeAlarmOnWake,
-  scheduleDomainAlarmEffect,
-  syncCompositeAlarmSlot,
-} from "./outbox/alarm-slot.js"
+import { createOperations } from "./operations/operations.js"
+import type { HeraOperationRegistry, HeraOperations } from "./operations/types.js"
+import { type AlarmRunner, type ArmNext, createAlarmRunner } from "./outbox/alarm-runner.js"
+import { cancelDomainAlarmEffect, computeCompositeAlarmAt, scheduleDomainAlarmEffect } from "./outbox/alarm-slot.js"
 import { runCompositeAlarmEffect } from "./outbox/composite-alarm.js"
-import { answerCompositePass } from "./outbox/composite-pass.js"
 import { readDeadLetteredOutboxRecords, replayDeadLetteredOutboxRecords } from "./outbox/dead-letter.js"
 import { deliverToDefaultQueueSink, drainOutboxBatchEffect } from "./outbox/drainer.js"
-import { type HeraOutboxSettings, resolveOutboxSettings } from "./outbox/options.js"
-import { DEFAULT_ALARM_ERROR_BACKOFF_MS } from "./outbox/schema.js"
+import { type HeraOutboxSettings, resolveAlarmSettings, resolveOutboxSettings } from "./outbox/options.js"
+import { createStateOutbox, type StateOutbox } from "./outbox/state-outbox.js"
+import type { HeraStateOutboxRecord, HeraStateOutboxSinkResult } from "./outbox/state-types.js"
 import { runAlarmInvocation } from "./alarm-telemetry.js"
 import type { HeraTelemetry, HeraTelemetryHook } from "../../core/telemetry/types.js"
 import { type HeraDoorWithin, runDoor, runDoorSync } from "./door.js"
+import { createDoorStorage, type DoorStorage, type HeraDoorStorage } from "./door-storage.js"
 import type { HeraOutboxDeadLetter, HeraOutboxSinkResult } from "./outbox/types.js"
 import { enqueueOutboxRecord, readDomainAlarmAt, readNextOutboxRetryAt, readPendingOutboxRecords } from "./outbox/store.js"
-import { type BeforePurgeResult, purgeDurableObjectStorage } from "./purge.js"
+import { type BeforePurgeResult, createDurableObjectPurger, type DurableObjectPurger } from "./purge.js"
+import { createSqlCostMeter, type MeteredSql, meteredSql } from "./sql/sql-cost.js"
 import { createHeraSqlClient } from "./sql/sync-tx.js"
 import type {
   HeraAppliedMigration,
@@ -75,19 +72,24 @@ export abstract class HeraDurableObjectBase<
   readonly logger: HeraLogger
   /** Named jobs on this object's alarm; narrow with `declare readonly jobs: HeraJobScheduler<...>`. */
   readonly jobs: HeraJobScheduler<string>
+  /** Results and purge of this object's durable operations; narrow with `declare readonly operations: HeraOperations<...>`. */
+  readonly operations: HeraOperations
 
   protected readonly now: () => number
+  /** Raw `ctx.storage.sql`, sampled on the meter `this.db` uses; for SQL that must not initialise Hera's storage. */
+  protected readonly meteredSql: MeteredSql
   protected readonly outbox: HeraOutboxSettings
   protected readonly alarmErrorBackoffMs: number
   protected readonly logFields: Readonly<Record<string, unknown>>
   protected activeRequestId: RequestId | undefined
   private readonly customOutboxSink: OutboxDeliverySink<any> | undefined
+  private readonly stateOutbox: StateOutbox
   private readonly storageInit: HeraStorageInitializer
-  private purged = false
+  private readonly doorStorage: DoorStorage
+  private readonly purger: DurableObjectPurger
   private readonly inAlarmPass = createHold()
-  private readonly armDeferral = createHold()
-  private readonly alarmSlot: AlarmSlotDeps
-  private readonly runDueJobs: ReturnType<typeof createJobScheduler>["runDueJobs"]
+  private readonly alarmRunner: AlarmRunner
+  private readonly runDueWork: ReturnType<typeof createJobScheduler>["runDueJobs"]
 
   protected constructor(
     ctx: DurableObjectState,
@@ -100,56 +102,67 @@ export abstract class HeraDurableObjectBase<
     this.now = options?.now ?? stateTestNow ?? (() => Date.now())
     this.service = options?.service ?? this.constructor.name ?? "hera-do"
     this.outbox = resolveOutboxSettings(options)
-    this.alarmErrorBackoffMs = Math.max(100, options?.alarmErrorBackoffMs ?? DEFAULT_ALARM_ERROR_BACKOFF_MS)
+    const alarmSettings = resolveAlarmSettings(options)
+    this.alarmErrorBackoffMs = alarmSettings.errorBackoffMs
     this.customOutboxSink = options?.deliverOutboxBatch
     const identity = resolveIdentity(this.ctx?.id?.name)
     const logger = options?.logger ?? createHeraLogger({ service: this.service, sink: options?.sink })
     this.logger = identity.orgId === undefined ? logger : logger.child({ orgId: identity.orgId })
     this.key = identity.key
     this.logFields = identity.logFields
-    const statics = this.constructor as unknown as { readonly migrations?: ReadonlyArray<HeraMigration>; readonly jobs?: HeraJobRegistry }
+    this.purger = createDurableObjectPurger({
+      ctx: this.ctx, logger: this.logger, logFields: { ...this.logFields, service: this.service }, driver: () => this.alarmRunner.slot.driver(),
+      cancelTimers: () => this.alarmRunner.cancelTimers(), beforePurge: () => this.beforePurge(), afterPurge: () => this.afterPurge(),
+    })
+    const statics = this.constructor as unknown as { readonly migrations?: ReadonlyArray<HeraMigration>; readonly jobs?: HeraJobRegistry; readonly operations?: HeraOperationRegistry }
     const init = createStorageInitializer({ ctx: this.ctx, now: this.now, migrations: options?.migrations ?? statics.migrations ?? [], legacyLedger: options?.legacyMigrationLedger })
-    this.storageInit = guardInitAfterPurge(guardInitDuringAlarm(init, this.inAlarmPass.held), () => this.purged)
-    const logAlarmFailure = alarmFailureLogger({ logger: this.logger, logFields: this.logFields, service: this.service })
-    const onArmFailure = logAlarmFailure("hera.alarm.arm_failed")
-    let driver: AlarmDriver | undefined
-    const slotDriver = (): AlarmDriver => (driver ??= this.createAlarmDriver())
-    this.alarmSlot = { storage: this.ctx.storage, now: this.now, driver: slotDriver, onArmFailure,
-      armsDeferred: this.armDeferral.held, ordering: this.outbox.ordering }
-    const syncAlarmSlot = (): void => void syncCompositeAlarmSlot(this.alarmSlot, this.now())
+    this.doorStorage = createDoorStorage({ init, creation: options?.storageCreation, isPurged: this.purger.isPurged })
+    this.storageInit = guardInitAfterPurge(guardInitDuringAlarm(this.doorStorage.init, this.inAlarmPass.held), this.purger.isPurged)
+    this.alarmRunner = createAlarmRunner({
+      storage: this.ctx.storage,
+      now: this.now,
+      ordering: this.outbox.ordering,
+      settings: alarmSettings,
+      createDriver: () => this.createAlarmDriver(),
+      isInitialized: this.storageInit.isInitialized,
+      isSealed: () => this.isPurging() || this.isPurged(),
+      runPass: (arm) => this.runAlarmPass(this.now(), arm),
+      logger: this.logger,
+      logFields: this.logFields,
+      service: this.service,
+    })
+    const syncAlarmSlot = this.alarmRunner.sync
+    const meter = createSqlCostMeter(this.logger, options?.sqlCost)
+    this.meteredSql = meteredSql(this.ctx.storage, meter)
+    this.stateOutbox = createStateOutbox({
+      storage: this.ctx.storage, now: this.now, options, logger: this.logger, logFields: this.logFields,
+      context: { env: this.env, orgId: this.key, logger: this.logger }, isInitialized: this.storageInit.isInitialized,
+      getActiveRequestId: () => this.activeRequestId, deliverBatch: (batch) => this.deliverStateOutboxBatch(batch),
+    })
+    const dueWork = { storage: this.ctx.storage, now: this.now, self: () => this, isInitialized: this.storageInit.isInitialized,
+      concurrency: alarmSettings.jobConcurrency, logger: this.logger, logFields: { ...this.logFields, service: this.service } }
+    const operations = createOperations({ ...dueWork, registry: statics.operations ?? {}, batchSize: this.outbox.batchSize })
+    this.operations = operations.operations
     this.db = createHeraSqlClient({
       orgId: identity.orgId,
       storage: this.ctx.storage,
       enqueueOutbox: (event) => enqueueOutboxRecord({ storage: this.ctx.storage, orgId: this.key, now: this.now,
         getActiveRequestId: () => this.activeRequestId, event }),
-      onAfterOutboxCommit: syncAlarmSlot,
-      storageInit: this.storageInit,
-      isPurged: () => this.purged, logger: this.logger, sqlCost: options?.sqlCost,
+      stageState: this.stateOutbox.stage, enqueueOperation: operations.enqueue, onAfterOutboxCommit: syncAlarmSlot, storageInit: this.storageInit, isPurged: this.purger.isPurged, meter,
     }) as HeraKeyedSqlClient<Key>
-    const jobs = createJobScheduler({
-      storage: this.ctx.storage,
-      now: this.now,
-      registry: statics.jobs ?? {},
-      self: () => this,
-      ensureStorage: this.storageInit.ensure,
-      isInitialized: this.storageInit.isInitialized,
-      syncAlarmSlot,
-      backoffMs: this.alarmErrorBackoffMs,
-      logger: this.logger,
-      logFields: { ...this.logFields, service: this.service },
-    })
+    const jobs = createJobScheduler({ ...dueWork, registry: statics.jobs ?? {}, ensureStorage: this.storageInit.ensure,
+      syncAlarmSlot, backoffMs: this.alarmErrorBackoffMs })
     this.jobs = jobs.scheduler
-    this.runDueJobs = jobs.runDueJobs
+    this.runDueWork = (atMs) => Effect.andThen(jobs.runDueJobs(atMs), operations.runDue(atMs))
     // A wake re-arms a platform alarm lost after its rows were written.
-    void this.ctx.blockConcurrencyWhile(() =>
-      rearmCompositeAlarmOnWake(this.alarmSlot, this.storageInit.isInitialized).catch(
-        logAlarmFailure("hera.alarm.rearm_failed")
-      )
-    )
+    void this.ctx.blockConcurrencyWhile(this.alarmRunner.rearmOnWake)
   }
 
+  /** True while `purgeStorage()` is running (reset if `beforePurge()` fails). */
+  protected isPurging(): boolean { return this.purger.isPurging() }
+
   /** True once `purgeStorage()` passed `beforePurge`: `this.db` then refuses every statement. */
-  protected isPurged(): boolean { return this.purged }
+  protected isPurged(): boolean { return this.purger.isPurged() }
 
   /** Whether storage is initialised; false until the first write, and again after `deleteAll()`. */
   isInitialized(): boolean { return this.storageInit.isInitialized() }
@@ -159,6 +172,9 @@ export abstract class HeraDurableObjectBase<
   getPendingOutboxRecords(): ReadonlyArray<HeraOutboxRecord<Key>> {
     return this.isInitialized() ? (readPendingOutboxRecords(this.ctx.storage.sql) as Array<HeraOutboxRecord<Key>>) : []
   }
+
+  /** The newest undelivered state of each `(channel, key)`, oldest version first; RPC-callable. */
+  getPendingStateOutboxRecords(): ReadonlyArray<HeraStateOutboxRecord> { return this.stateOutbox.pending() }
 
   getNextOutboxRetryAt(): number | null {
     return this.isInitialized() ? readNextOutboxRetryAt(this.ctx.storage.sql, this.outbox.ordering) : null
@@ -173,7 +189,7 @@ export abstract class HeraDurableObjectBase<
   replayDeadLetteredOutbox(ids?: ReadonlyArray<string>): number {
     if (!this.isInitialized()) return 0
     const count = replayDeadLetteredOutboxRecords(this.ctx.storage, ids, this.now()).length
-    if (count > 0) syncCompositeAlarmSlot(this.alarmSlot, this.now())
+    if (count > 0) this.alarmRunner.sync()
     return count
   }
 
@@ -184,16 +200,21 @@ export abstract class HeraDurableObjectBase<
   }
 
   scheduleDomainAlarm(atMs: number): SyncEffect<void, HeraSqlError> {
-    return scheduleDomainAlarmEffect(this.alarmSlot, atMs, this.storageInit.ensure)
+    return scheduleDomainAlarmEffect(this.alarmRunner.slot, atMs, this.storageInit.ensure)
   }
 
   cancelDomainAlarm(): SyncEffect<void, HeraSqlError> {
-    return cancelDomainAlarmEffect(this.alarmSlot, this.storageInit.isInitialized)
+    return cancelDomainAlarmEffect(this.alarmRunner.slot, this.storageInit.isInitialized)
   }
 
   protected deliverOutboxBatch(records: ReadonlyArray<HeraOutboxRecord<Key>>): HeraOutboxSinkResult {
     const context = { env: this.env, orgId: this.key, logger: this.logger }
     return deliverToDefaultQueueSink(this.customOutboxSink, records, context)
+  }
+
+  /** Sends due states; a receiver fences on `version`, since one may arrive twice. */
+  protected deliverStateOutboxBatch(records: ReadonlyArray<HeraStateOutboxRecord>): HeraStateOutboxSinkResult {
+    return this.stateOutbox.deliver(records)
   }
 
   protected onDomainAlarm(_nowMs: number): Effect.Effect<number | void, unknown, never> | Promise<number | void> | number | void {
@@ -208,14 +229,14 @@ export abstract class HeraDurableObjectBase<
     return telemetry === undefined ? undefined : { telemetry, waitUntil: (p) => this.ctx.waitUntil(p) }
   }
 
-  /** Runs a plain-stub door as an invocation of `telemetry()` (`door.ts`): pass the method's trailing args. */
-  protected runDoor<A>(name: string, callArgs: ReadonlyArray<unknown>, body: (within: HeraDoorWithin) => Promise<A>): Promise<A> {
-    return runDoor(this.doorHook(), name, callArgs, body)
+  /** Runs a plain-stub door as an invocation of `telemetry()` (`door.ts`): pass the method's trailing args. `storage` says what it does to storage (`door-storage.ts`). */
+  protected runDoor<A, U = never>(name: string, callArgs: ReadonlyArray<unknown>, body: (within: HeraDoorWithin) => Promise<A>, storage?: HeraDoorStorage<U | Promise<U>>): Promise<A | U> {
+    return runDoor(this.doorHook(), name, callArgs, this.doorStorage.body(storage, body))
   }
 
   /** {@link runDoor} for a synchronous body. */
-  protected runDoorSync<A>(name: string, callArgs: ReadonlyArray<unknown>, body: (within: HeraDoorWithin) => A): A {
-    return runDoorSync(this.doorHook(), name, callArgs, body)
+  protected runDoorSync<A, U = never>(name: string, callArgs: ReadonlyArray<unknown>, body: (within: HeraDoorWithin) => A, storage?: HeraDoorStorage<U>): A | U {
+    return runDoorSync(this.doorHook(), name, callArgs, this.doorStorage.bodySync(storage, body))
   }
 
   /** Runs one alarm pass; `TenantDurableObject` provides its tenant context here. */
@@ -227,67 +248,46 @@ export abstract class HeraDurableObjectBase<
   drainOutbox(nowMs: number = this.now()): Effect.Effect<HeraOutboxDrainResult, never, never> {
     if (!this.isInitialized()) return Effect.succeed({ drained: 0, failed: 0, remaining: 0, nextRetryAt: null })
     return drainOutboxBatchEffect({
-      storage: this.ctx.storage,
-      logFields: this.logFields,
-      nowMs,
-      settings: this.outbox,
-      logger: this.logger,
-      isInitialized: this.storageInit.isInitialized,
+      storage: this.ctx.storage, nowMs, now: this.now, settings: this.outbox,
+      logger: this.logger, logFields: this.logFields, isInitialized: this.storageInit.isInitialized,
       deliverBatch: (batch) => this.deliverOutboxBatch(batch as ReadonlyArray<HeraOutboxRecord<Key>>),
     })
   }
+
+  drainStateOutbox(nowMs: number = this.now()): Effect.Effect<HeraOutboxDrainResult, never, never> { return this.stateOutbox.drain(nowMs) }
 
   /** The alarm owner; override to hand it to, say, a Lifecycle host job. Resolved once, lazily. */
   protected createAlarmDriver(): AlarmDriver {
     return new StorageAlarmDriver(this.ctx.storage)
   }
 
-  override async alarm(): Promise<void> {
-    if (this.isInitialized()) {
-      await this.runAlarmPass(this.now(), (atMs) => this.alarmSlot.driver().set(atMs))
-    }
-  }
+  /** Runs or joins the composite pass; one still running after `alarmHandoffMs` goes to a later wake. */
+  override alarm(): Promise<void> { return this.alarmRunner.alarm() }
 
   /**
    * The pass `alarm()` runs, arming nothing; answers the next wake or `null` (`answerCompositePass`)
    * for a host job's `{ rescheduleAt }`. Protected: over RPC, an answer nobody arms strands work.
    */
-  protected runCompositePass(): Promise<number | null> {
-    return answerCompositePass({
-      isInitialized: this.storageInit.isInitialized,
-      deferArms: this.armDeferral.during,
-      runPass: (arm) => this.runAlarmPass(this.now(), arm),
-      pendingAt: () => this.getNextCompositeAlarmAt(),
-      now: this.now,
-    })
-  }
+  protected runCompositePass(): Promise<number | null> { return this.alarmRunner.compositePass() }
 
   /** Runs before `purgeStorage()` deletes anything; a failure stops the purge with the data intact. */
   protected beforePurge(): BeforePurgeResult { return undefined }
 
-  /** Empties this object: alarm, `beforePurge`, `deleteAll`, then a deferred reset (`purge.ts`). */
-  purgeStorage(): Promise<void> {
-    return purgeDurableObjectStorage({
-      ctx: this.ctx,
-      driver: this.alarmSlot.driver(),
-      beforePurge: () => this.beforePurge(),
-      markPurged: () => void (this.purged = true),
-    })
-  }
+  /** Runs once the storage is gone, before the reset; `this.db` refuses. A failure is logged, and it has 10 s (`purge.ts`). */
+  protected afterPurge(): BeforePurgeResult { return undefined }
 
-  private async runAlarmPass(nowMs: number, arm: (atMs: number) => Promise<void>): Promise<void> {
+  /** Empties this object once per instance: alarm, `beforePurge`, `deleteAll`, `afterPurge`, then a deferred reset (`purge.ts`). */
+  purgeStorage(): Promise<void> { return this.purger.purge() }
+
+  private async runAlarmPass(nowMs: number, arm: ArmNext): Promise<void> {
     const program = runCompositeAlarmEffect({
-      storage: this.ctx.storage,
-      arm,
-      logFields: this.logFields,
-      service: this.service,
-      nowMs,
-      alarmErrorBackoffMs: this.alarmErrorBackoffMs,
-      logger: this.logger,
+      storage: this.ctx.storage, arm, nowMs, now: this.now, alarmErrorBackoffMs: this.alarmErrorBackoffMs,
+      logger: this.logger, logFields: this.logFields, service: this.service,
       drainOutbox: (atMs) => this.drainOutbox(atMs),
+      drainStateOutbox: (atMs) => this.drainStateOutbox(atMs),
       onDomainAlarm: (atMs) => this.onDomainAlarm(atMs),
       scheduleDomainAlarm: (atMs) => this.scheduleDomainAlarm(atMs),
-      runDueJobs: (atMs) => this.runDueJobs(atMs),
+      runDueWork: this.runDueWork,
       isInitialized: this.storageInit.isInitialized,
       ordering: this.outbox.ordering,
     })
