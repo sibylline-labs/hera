@@ -167,6 +167,10 @@
       "types": "./src/server/workflow/index.ts",
       "default": "./src/server/workflow/index.ts"
     },
+    "./dst": {
+      "types": "./src/testing/dst/index.ts",
+      "default": "./src/testing/dst/index.ts"
+    },
     "./testing": {
       "types": "./src/testing/index.ts",
       "default": "./src/testing/index.ts"
@@ -213,6 +217,8 @@
     "typecheck": "tsc --noEmit && bun run typecheck:consumers",
     "typecheck:consumers": "bun check -p test/consumers/pure && bun check -p test/consumers/worker && bun check -p test/consumers/testing && bun check -p test/consumers/testing-do && bun check -p test/consumers/cli && bun check -p test/consumers/cli-bun && bun check -p test/consumers/cli-bun-shadow && tsc --noEmit -p test/consumers/cli-bun && tsc --noEmit -p test/consumers/cli-bun-shadow && bun run typecheck:docs",
     "typecheck:docs": "bun test/consumers/docs/extract.ts && bun check -p test/consumers/docs",
+    "dst:regressions": "bun scripts/dst.ts regressions",
+    "dst:nightly": "bun scripts/dst.ts nightly",
     "test": "vitest run",
     "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests"
   },
@@ -257,6 +263,7 @@
     "esbuild": "0.28.2",
     "fast-check": "^3.23.2",
     "miniflare": "^4.20260730.0",
+    "pragma-v2": "npm:@sibylline-labs/pragma@2.0.0-alpha2",
     "types-node-25-shadow": "npm:@types/node@25.0.6",
     "types-node-26": "npm:@types/node@26.6.6",
     "typescript": "^5.8.2",

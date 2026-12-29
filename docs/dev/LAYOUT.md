@@ -275,6 +275,12 @@ src/
 │   │   ├── ctx-layer.ts                      # rpcCtxLayer(): a call's ctx (RPC and routes), logging through an outer layer's logger
 │   │   ├── client.ts                         # rpcClient() caller: error hydration & 503 transport mapping
 │   │   └── retry.ts                          # isRetryableTransportError, opt-in retry loop, backoff, attempt timeout
+│   ├── service/                              # Hera.createWorker over a Pragma 2.0 defineService spec
+│   │   ├── index.ts
+│   │   ├── types.ts                          # HeraServiceSpec mirror; door, client and Durable Object types derived from it
+│   │   ├── errors.ts                         # DurableObjectNotOwnedError, DurableObjectUnavailableError
+│   │   ├── tenant-do.ts                      # ctx.tenantDo(): ownership and tenant checks over getTenantStub
+│   │   └── create-worker.ts                  # createWorker(): key checks, lazy client bag, dispatch, 404 fetch
 │   └── v1/                                   # @sibylline-labs/hera/v1 (Worker runtime wrappers + pure descriptor re-exports)
 │       ├── index.ts                          # HeraV1 namespace + core/v1 + server/v1 re-exports
 │       ├── freeze.ts                         # Server-side descriptor validation and deep freeze helpers
@@ -362,7 +368,7 @@ src/
     ├── telemetry/                            # makeTestTelemetry (HeraTest.telemetry): real HeraTelemetry over an in-memory OTLP host
     ├── agent/                                # @sibylline-labs/hera/testing/agent: HeraAgentTest, scripted-model (the egress seam's scripted upstream)
     ├── sql-cost/                             # @sibylline-labs/hera/testing/sql-cost: makeTestSqlCost (HeraTest.sqlCost), no node:* or cloudflare:* imports
-    ├── dst/                                  # @sibylline-labs/hera/testing/dst: deterministic simulation, no node:*, cloudflare:* or effect imports
+    ├── dst/                                  # @sibylline-labs/hera/testing/dst, and `@sibylline-labs/hera/dst` (same barrel, for a deployed page): deterministic simulation, no node:*, cloudflare:* or effect imports
     │   ├── index.ts                          # HeraDst namespace & barrel
     │   ├── types.ts                          # DstSuite, DstPlan, DstFault, DstContext, trace events
     │   ├── prng.ts                           # Mulberry32, one stream per (seed, step)
@@ -372,7 +378,7 @@ src/
     │   ├── seed.ts                           # Pinned seed (--dst-seed, DST_SEED) and the repro command
     │   ├── storage.ts                        # DoStorage: in-memory, and over a Durable Object's storage
     │   ├── run.ts                            # runDst / runDstAsync, replay, report, assertDstPassed
-    │   ├── obligations/                      # @sibylline-labs/hera/testing/dst/obligations: shared/ (attestation, sha256), private-field/ (differential pair fuzzer), custody/ (canaries, hostile HTML, pipeline), value-conservation/ (ledger, flows over the twins, invariants)
+    │   ├── obligations/                      # @sibylline-labs/hera/testing/dst/obligations: shared/ (attestation, sha256), private-field/ (differential pair fuzzer), custody/ (canaries, hostile HTML, pipeline), value-conservation/ (ledger, flows over the twins, invariants), actor-turn-fencing/ (StepStore turn fence, rail), errand-crash-recovery/ (workflow steps, rail)
     │   └── twins/                            # @sibylline-labs/hera/testing/dst/twins: card-issuer, money-rail (fx, transfer-timeline), merchant/ (store, ucp, page), webhooks, shared (seeded draws)
     ├── workers-stub/                         # /testing/cloudflare-workers and /testing/cloudflare-workflows stubs & /testing/bun-preload (outside workerd)
     └── durable-object/                       # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, hibernatable test sockets, DO-backed layer & HeraTest

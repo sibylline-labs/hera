@@ -21,6 +21,7 @@
         "esbuild": "0.28.2",
         "fast-check": "^3.23.2",
         "miniflare": "^4.20260730.0",
+        "pragma-v2": "npm:@sibylline-labs/pragma@2.0.0-alpha2",
         "types-node-25-shadow": "npm:@types/node@25.0.6",
         "types-node-26": "npm:@types/node@26.6.6",
         "typescript": "^5.8.2",
@@ -739,6 +740,8 @@
     "postal-mime": ["postal-mime@2.7.6", "", {}, "sha512-UUlyE2KlxmvwMGq060onF/VWU3zD6dVW31FwokQ5v26jWd35fbs2MoTFzh+jXnPwAyV2MULMKXcBInGOl5TO6Q=="],
 
     "postcss": ["postcss@8.5.31", "", { "dependencies": { "nanoid": "^3.3.20", "picocolors": "^1.1.1", "source-map-js": "^1.2.2" } }, "sha512-YUbWYCgErwnMAVkjUnYa+KlMBzGpHwiIt/DE7f0G33AuX2LH9UcTk6KgWxd3zRU+pN3u/C+Xl3EnMLM4Hea7Sg=="],
+
+    "pragma-v2": ["@sibylline-labs/pragma@2.0.0-alpha2", "", { "dependencies": { "zod": "^3.23.0" }, "bin": { "pragma": "bin/pragma.ts", "pragma-v1": "bin/pragma.ts" } }, "sha512-eWTuM3mQ53dAEvz+RBivR6BGtPeGXycyhghSuAzy9mD/7TaLhJoqCzbWSt1LOYB0pYZmcGtlwCALbeIZLAPKEg=="],
 
     "protobufjs": ["protobufjs@7.6.6", "", { "dependencies": { "@protobufjs/aspromise": "^1.1.2", "@protobufjs/base64": "^1.1.2", "@protobufjs/codegen": "^2.0.5", "@protobufjs/eventemitter": "^1.1.1", "@protobufjs/fetch": "^1.1.1", "@protobufjs/float": "^1.0.2", "@protobufjs/path": "^1.1.2", "@protobufjs/pool": "^1.1.0", "@protobufjs/utf8": "^1.1.1", "@types/node": ">=13.7.0", "long": "^5.3.2" }, "hasInstallScript": true }, "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg=="],
 

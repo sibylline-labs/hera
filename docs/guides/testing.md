@@ -376,6 +376,8 @@ it("starts the warm-up and does not wait for it", async () => {
 
 ## 7. Deterministic Simulation (`@sibylline-labs/hera/testing/dst`)
 
+> A deployed page (a docs-site demo) imports the same module as `@sibylline-labs/hera/dst`. Import it from there, never from a `testing/*` specifier: house policy bans `testing` exports from deployables. The specifier reaches no `node:*`, `cloudflare:*` or `private/` file, and `test/dst-public-subpath.test.ts` bundles it for a browser and runs it with no `process` global. It adds `shrinkDstPlan`, `simulateDst`, `describeDstFault` and `defaultDstReproCommand` to the named exports.
+
 Races and lost replies rarely show up in a hand-written test. `runDst(suite)` runs a workload under hundreds of seeds. Each seed interleaves the handlers in its own order and injects its own faults, and invariants are checked after every slice. The first failure is shrunk to the few steps that cause it. The same seed always gives the same order, faults and counterexample.
 
 ```ts
@@ -458,22 +460,36 @@ export const report = await runDstAsync(suite, { seeds: { start: 1, count: 20 } 
 
 ### 7.1 Obligations (`@sibylline-labs/hera/testing/dst/obligations`)
 
-Three ready-made suites answer a `dst-attestation@1` each, so a pipeline or a browser page can run them and hand the result to a verifier. Each takes `{ seed, count, mode, commitSha?, suiteHash? }`, runs `count` seeds from `seed` and stops at the first failure, shrunk. A failing result carries `reproCommand`, `DST_SEED=<n> bun test --dst-seed=<n>`. The subpath is pure JavaScript, imports no `node:*` module and hashes with its own SHA-256, so it runs where `crypto` and `process` do not exist.
+Five ready-made suites answer a `dst-attestation@1` each, so a pipeline or a browser page can run them and hand the result to a verifier. Each takes `{ seed, count, mode, commitSha?, suiteHash? }`, runs `count` seeds from `seed` and stops at the first failure, shrunk. A failing result carries `reproCommand`, `DST_SEED=<n> bun test --dst-seed=<n>`. The subpath is pure JavaScript, imports no `node:*` module and hashes with its own SHA-256, so it runs where `crypto` and `process` do not exist.
 
 ```ts
-import { runCustodyDst, runPrivateFieldDst, runValueConservationDst } from "@sibylline-labs/hera/testing/dst/obligations";
+import {
+  runActorTurnFencingDst,
+  runCustodyDst,
+  runErrandCrashRecoveryDst,
+  runPrivateFieldDst,
+  runValueConservationDst,
+} from "@sibylline-labs/hera/testing/dst/obligations";
 
 const leaks = runPrivateFieldDst({ seed: 1, count: 1000, mode: "vulnerable-post-filter" });
 const held = runCustodyDst({ seed: 1, count: 1000, mode: "contained-pipeline" });
 const ledger = runValueConservationDst({ seed: 1, count: 1000, mode: "hardened-ledger" });
+const fenced = runActorTurnFencingDst({ seed: 1, count: 1000, mode: "hardened-fence" });
+const replayed = runErrandCrashRecoveryDst({ seed: 1, count: 1000, mode: "hardened-workflow" });
 console.log(leaks.results[0]?.status, held.results[0]?.status, ledger.results[0]?.status); // "fail" "pass" "pass"
 ```
 
 - **`runPrivateFieldDst`** (`private-field-non-interference`): a differential pair fuzzer. One load puts the same public rows in two worlds that differ only in the fields a caller may not read. Randomized joins (on a private value too), filters, sort keys and pagination cursors then run against both worlds, and the two responses must be bit-identical. `vulnerable-post-filter` reads private fields in every one of those four places and fails, shrunk to a load and one query. `caller-projection` refuses a request that names a private field and passes. `privateFieldSuite({ mode, service })` takes your own `QueryService` to test.
 - **`runCustodyDst`** (`custody-taint-and-injection-containment`): a checkout agent whose model obeys every instruction it reads, fed hostile merchant HTML (comment, hidden, entity-encoded, zero-width, markdown, template and base64 payloads) and customers with synthetic canary card, key and cookie strings. Zero canary bytes may reach the model prompt, a log line or a host outside the allowlist (raw, base64, hex, percent-encoded, reversed or re-separated), no request may leave for an unlisted host, and every payment must equal what the customer asked for. `vulnerable-pipeline` fails; `contained-pipeline` passes. `custodySuite({ mode, holes })` opens one stage at a time.
 - **`runValueConservationDst`** (`value-conservation`): a wallet ledger of double-entry postings in whole minor units, between a card issuer, a money rail and three merchants. Messages fund it, spend from it on a card, run errands that fill at up to three merchants (the card is held for what filled and captured across them), and pay out over the rail with an FX quote. The kernel delays, reorders, duplicates, crashes and times out the steps, and the twins add partial captures, late and repeated clearings, reversals, expiring quotes and unanswered sends. Per slice: every posting balances and is whole, no balance goes negative, no hold is older than its 96 hour TTL. Once everything is delivered: the ledger agrees with each twin's own record (merchants credited what the network cleared, funding what the rail settled, payouts what it delivered), and nothing is held. A send with no answer is never repeated: the rail is asked whether it holds the transfer. `hardened-ledger` passes; `rounding-bug` (a capture split by `Math.round`), `double-release-bug` (a reversal releases an unchecked hold) and `missing-reconcile-key-bug` (a clearing deduped on its event id, a transfer sent without a key and sent again) each fail shrunk to one step. `valueConservationSuite({ mode, bugs })` opens one hole at a time. The obligation id is `sha256hex('value-conservation\n' + service + '\n' + subject)`, with service `fluid` and subject `ledger` by default (`valueConservationObligationId`). Returned deposits are off: a return after a spend needs a receivable account the fixture does not define.
+- **`runActorTurnFencingDst`** (`envoy-actor-turn-fencing`): an actor Durable Object that calls a model before it moves money. Wakes for one intent, over HTTP and the queue, interleave while one waits on the model (the input gate is open there), and the kernel delays, reorders, duplicates and crashes them. A `StepStore` turn fence must reject a turn another turn has overtaken, and the rail must apply at most one mutation per intent. `input-gate-reentry-bug` has no fence and no rail key; `unkeyed-rail-bug` keeps the fence and drops the key, which a crash between the POST and the done mark exposes.
+- **`runErrandCrashRecoveryDst`** (`errand-idempotent-crash-recovery`): an errand workflow that writes a reconcile key, charges a money rail under it, acknowledges, waits for the merchant inside a hold TTL, then settles or refunds. The kernel kills and replays it at each suspension. No errand is charged or refunded twice, and each ends `settled`, `compensated` or `aborted` with the rail agreeing. `missing-reconcile-key-bug` writes the key after the POST; `orphaned-hold-bug` never refunds an expired hold.
 
 A `mode` is a fixture, not a deployment: the obligations prove the fuzzer finds each leak class and stays quiet on the hardened shape, so a verifier can trust a pass.
+
+Every runner also takes `regressionSeeds`: seeds that failed before. They run ahead of the fresh seeds, and each one that passes lands in `regressionSeedsPassed` of the attestation. `DST_OBLIGATION_SUITES` lists the five suites in the mode that must pass (`name`, `kind`, `mode`, `report`, `attest`), so a caller runs them all the same way.
+
+**The regression corpus and the nightly deep fuzz.** `dst-regressions.json` at the repository root is `dst-regressions@1`: per suite name, the seeds that exposed a bug (`{ seed, invariant }`), checked in. `parseDstRegressions` validates one (a repeated seed, a negative seed or a missing invariant throws) and `dstRegressionSeeds(corpus, suite)` lists a suite's seeds; both are pure, so the caller reads the file. `bun run dst:regressions` runs every suite with its corpus seeds first and fails unless each seed passed, and CI runs it before typecheck, lint and tests. `.github/workflows/dst-nightly.yml` runs 10,000 fresh seeds per suite each night, starting at a different seed each day, with the corpus first. A failure prints the shrunk trace and writes the `[DST]` issue payload (title `[DST] <suite>:<invariant>`, the repro `DST_SEED=<n> bun test --dst-seed=<n>`, the trace, the corpus line to add) to the `dst-failures-<suite>` artifact. `bun scripts/dst.ts file --from <file>` files it with `LINEAR_API_KEY` and `LINEAR_TEAM_ID`, or adds the seed as a comment on the open issue with the same title; `--dry-run` sends nothing, and `bun scripts/dst.ts file-dry-run` proves the path on a fixture that fails.
 
 ### 7.2 Rail twins (`@sibylline-labs/hera/testing/dst/twins`)
 

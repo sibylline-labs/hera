@@ -35,6 +35,7 @@ src/
 │   ├── workflow/            # @sibylline-labs/hera/workflow: Hera.workflow (WorkflowEntrypoint class from Effects), Hera.nonRetryable, 1 MiB and event-type guards; the only importer of `cloudflare:workflows`, so never in a barrel
 │   ├── ambient/             # @sibylline-labs/hera/ambient: HeraAmbient.burstWindow (dedup, bursts, lease-and-purge), HeraAmbient.permit (posture, budgets, proposals, backoff), HeraAmbient.params (closed 0-100 settings, prompt block, tool contracts), Ambient* pipeline types
 │   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, door-storage (non-creating doors, `storageCreation`), key-codec, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema, state-*: the latest-state outbox), operations/ (keyed durable operations: store, attempt, memo), cache/ (HeraDurableCache: the SQLite tier behind HeraCache), socket/ (HeraDurableSocket: hibernating WebSockets, attachment, inbound allowlist, replay log), run-due (the bounded due-row loop), sql/sync-tx
+│   ├── service/             # Hera.createWorker: a Worker wired from its Pragma 2.0 `defineService` spec (exact doors, declared clients, owned tenant DOs)
 │   ├── worker/              # Hera.worker guard (fetch/queue/scheduled + waitUntil), HeraBoundaryDefect
 │   ├── routes/              # publicRoute, authedRoute, tenantRoute, headers, body, response
 │   ├── rpc/                 # rpcMethod, rpcClient, envelope
@@ -57,7 +58,7 @@ src/
     ├── flags/               # makeTestFlags (HeraTest.flags) in-memory flag reader on HeraFlags.fromSource
     ├── object-store/        # makeTestObjectStore (HeraTest.objectStore) in-memory object store
     ├── telemetry/           # makeTestTelemetry (HeraTest.telemetry): real HeraTelemetry over an in-memory OTLP host
-    ├── dst/                 # @sibylline-labs/hera/testing/dst: deterministic simulation (seeded interleavings, faults, shrinker); no node:*, cloudflare:* or effect imports; obligations/ answers dst-attestation@1 (private-field non-interference, custody and injection containment, value conservation); twins/ simulates a card issuer, a money rail and a merchant by seed
+    ├── dst/                 # @sibylline-labs/hera/testing/dst, and `@sibylline-labs/hera/dst` (same barrel, the browser-safe specifier for a deployed page): deterministic simulation (seeded interleavings, faults, shrinker); no node:*, cloudflare:* or effect imports; obligations/ answers dst-attestation@1 (private-field non-interference, custody and injection containment, value conservation); twins/ simulates a card issuer, a money rail and a merchant by seed
     ├── workers-stub/        # /testing/cloudflare-workers and /testing/cloudflare-workflows stubs & /testing/bun-preload (outside workerd)
     ├── agent/               # @sibylline-labs/hera/testing/agent: HeraAgentTest scripted model at the egress seam
     ├── durable-object/      # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, hibernatable test sockets, DO-backed layer & HeraTest

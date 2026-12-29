@@ -298,3 +298,103 @@ export const eventsProducer = queueClient({
   in: ["srn:obj:acme/event#ingested@1"],
 });
 ```
+
+---
+
+## 6. A Worker From Its `pragma.ts` (`Hera.createWorker`)
+
+`Hera.createWorker(service, handlers, options?)` reads the `defineService(...)` value of `@sibylline-labs/pragma` 2.0 and wires the Worker from it. Doors, clients and Durable Objects are stated once, in `pragma.ts`, so no second file repeats them. Import it from `@sibylline-labs/hera` or `@sibylline-labs/hera/server`.
+
+```ts no-check
+// apps/orders/pragma.ts
+import { defineClient, defineDoor, defineDurableObject, defineService } from "@sibylline-labs/pragma";
+import { DomainWorker, OrgTenant } from "../../pragma";
+
+export default defineService("acme-orders", {
+  archetype: DomainWorker,
+  tenant: OrgTenant,
+  owns: {
+    durableObjects: [
+      defineDurableObject({ binding: "OrdersTenant", className: "OrdersTenant", jurisdiction: "us" }),
+    ],
+  },
+  doors: { rpc: defineDoor({ door: "srn:door:acme-orders/rpc", accepts: ["srn:obj:acme/org#ctx"] }) },
+  clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
+});
+```
+
+```ts no-check
+// apps/orders/src/index.ts
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { Hera, type OrgId } from "@sibylline-labs/hera";
+import service from "../pragma";
+
+const orders = Hera.createWorker<Env>()(
+  service,
+  {
+    rpc: (ctx, input: { readonly id: string }) =>
+      Hera.fn("orders.total")(function* () {
+        const tenant = yield* ctx.tenantDo("OrdersTenant");
+        const total = yield* Hera.rpcClient(tenant).total(input.id);
+        yield* ctx.clients.ledger.record(input.id, total);
+        return total;
+      })(),
+  },
+  { clients: { ledger: (env: Env) => Hera.rpcClient(env.LEDGER) } },
+);
+
+export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
+  total(orgId: OrgId, id: string) {
+    return Hera.rpcMethod({
+      name: "total",
+      service: "orders",
+      handler: () => orders.dispatch("rpc", { env: this.env, org: orgId }, { id }),
+    })();
+  }
+}
+
+export default orders;
+```
+
+- **Handlers** have one key per door in the spec. A missing key and an extra key do not compile, and throw `TypeError` at construction for a caller TypeScript did not check. Annotate a handler's `input`; the spec does not state its type.
+- **`ctx.clients`** has exactly the clients in the spec. `options.clients` holds one factory for each, and is required when the spec declares any. Annotate the factory's `env`, or TypeScript types the bag before it has read the factories. A client is built when a handler first reads it, once per dispatch.
+- **`ctx.tenantDo(binding)`** answers the stub of `org:<OrgId>`, in the jurisdiction the spec declares. It takes only a namespace of `Env`, and refuses at run time a binding the spec does not own (`forbidden`), a service whose tenant key pattern is not `org:<ulid>` (`forbidden`), and an owned binding that `env` lacks (`durable_object_unavailable`). See [ERRORS](../ERRORS.md#service-worker-codes-heracreateworker).
+- **`org`** is the `OrgId` your own boundary verified, never one read from the input. `dispatch` decodes it again and refuses a malformed one (`invalid_subject`) before the handler runs. Pass `null` for a cron, queue, public or webhook door that has no org. A door with `exposure: "binding"`, or with none stated, refuses `null`.
+- **`dispatch`** answers an Effect. Run it inside `Hera.rpcMethod` or a Hera route, which own the promise boundary, the wire envelope and telemetry.
+- **The default export** answers 404 on `fetch`, for a Worker reached only through its bindings. A Worker with a public door exports `Hera.worker({ fetch }, { service })` with its own router.
+
+`createWorker(service, handlers)` types `env` as `Cloudflare.Env`; `createWorker<Env>()(service, handlers)` takes another type. The spec is matched by shape, so Hera has no dependency on Pragma.
+
+---
+
+## 7. Minted Values & Custody (`Minted`, `CustodyTagged`)
+
+`Minted<Obj, State>` is `Obj` in a minted state. Its only source is a `verifier` whose `to` ends in that state, and the result needs no cast. Pragma refuses `as Minted<...>`.
+
+```ts
+import * as Effect from "effect/Effect";
+import { HeraError, type CustodyTagged, type Minted } from "@sibylline-labs/hera";
+import { verifier } from "@sibylline-labs/hera/v1";
+
+interface SpendHold {
+  readonly amountMinor: number;
+}
+
+const reserve = verifier(
+  {
+    name: "reserve",
+    from: ["srn:obj:acme/spend-hold#raw@1"],
+    to: "srn:obj:acme/spend-hold#reserved@1",
+    anchor: "srn:secret:acme/hold-key",
+  },
+  (hold: SpendHold) => (hold.amountMinor > 0 ? Effect.succeed(hold) : Effect.fail(HeraError.badRequest())),
+);
+
+declare function executePaymentRail(hold: Minted<SpendHold, "reserved">): Effect.Effect<void>;
+declare function chargeCard(card: CustodyTagged<"pci">): Effect.Effect<void>;
+
+export const pay = (raw: SpendHold) => Effect.flatMap(reserve(raw), (hold) => executePaymentRail(hold));
+export const charge = (card: CustodyTagged<"pci">) => chargeCard(card);
+```
+
+`CustodyTagged<Tag>` (`"pci" | "secret" | "cookie" | "pii"`) is opaque: it is not assignable to `string` or to a payload type, so it cannot reach a typed sink. Only the vault that owns the tag casts it back. A sink typed `unknown` or `any`, `JSON.stringify` among them, still accepts it, so the static custody rules of Pragma stay necessary.

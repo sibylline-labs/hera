@@ -11,6 +11,22 @@ export {
   runCustodyReport,
 } from "./custody/index.js";
 export {
+  ACTOR_TURN_FENCING_KIND,
+  ACTOR_TURN_FENCING_OBLIGATION_ID,
+  actorTurnFencingObligationId,
+  type ActorTurnFencingDstOptions,
+  runActorTurnFencingDst,
+  runActorTurnFencingReport,
+} from "./actor-turn-fencing/index.js";
+export {
+  ERRAND_CRASH_RECOVERY_KIND,
+  ERRAND_CRASH_RECOVERY_OBLIGATION_ID,
+  errandCrashRecoveryObligationId,
+  type ErrandCrashRecoveryDstOptions,
+  runErrandCrashRecoveryDst,
+  runErrandCrashRecoveryReport,
+} from "./errand-crash-recovery/index.js";
+export {
   PRIVATE_FIELD_KIND,
   PRIVATE_FIELD_OBLIGATION_ID,
   type PrivateFieldDstOptions,
@@ -27,3 +43,5 @@ export {
 } from "./value-conservation/index.js";
 export { type DstAttestationV1, type ObligationKind, type ObligationRunOptions } from "./shared/attestation.js";
 export { sha256HexSync } from "./shared/sha256.js";
+export { DST_OBLIGATION_SUITES, type DstEntryAttestation, type DstObligationEntry } from "./registry.js";
+export { type DstRegressionCorpus, type DstRegressionSeed, dstRegressionSeeds, parseDstRegressions } from "./regressions.js";

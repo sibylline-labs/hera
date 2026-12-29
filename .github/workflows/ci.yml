@@ -44,6 +44,8 @@ jobs:
           sudo install -m 0755 "${RUNNER_TEMP}/ast-grep" /usr/local/bin/ast-grep
           ast-grep --version
       - run: bun install --frozen-lockfile
+      # Seeds that exposed a bug before run first, so a bug that returns fails on the seed that found it.
+      - run: bun run dst:regressions
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run test

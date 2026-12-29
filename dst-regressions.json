@@ -1,0 +1,47 @@
+{
+  "schema": "dst-regressions@1",
+  "suites": {
+    "private-field": [
+      {
+        "seed": 2,
+        "invariant": "response-independent-of-private-fields"
+      }
+    ],
+    "custody": [
+      {
+        "seed": 1,
+        "invariant": "no-canary-in-prompt"
+      }
+    ],
+    "value-conservation": [
+      {
+        "seed": 34,
+        "invariant": "entries-balance"
+      },
+      {
+        "seed": 2,
+        "invariant": "no-negative-balance"
+      },
+      {
+        "seed": 1,
+        "invariant": "no-negative-balance"
+      }
+    ],
+    "actor-turn-fencing": [
+      {
+        "seed": 1,
+        "invariant": "no-stale-turn-reaches-rail"
+      }
+    ],
+    "errand-crash-recovery": [
+      {
+        "seed": 5,
+        "invariant": "no-double-charge"
+      },
+      {
+        "seed": 1,
+        "invariant": "converges-to-a-terminal-state"
+      }
+    ]
+  }
+}

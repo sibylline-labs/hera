@@ -8,15 +8,17 @@ import {
 } from "./run.js";
 import { makeMemoryDoStorage, makeSqlDoStorage } from "./storage.js";
 
-export { makeDstPlan } from "./plan.js";
+export { describeDstFault, makeDstPlan } from "./plan.js";
 export { DST_MAX_SEED, type DstRandom, makeDstRandom } from "./prng.js";
 export * from "./run.js";
-export { type DstSeedHost, readPinnedDstSeed } from "./seed.js";
+export { type DstSeedHost, defaultDstReproCommand, readPinnedDstSeed } from "./seed.js";
+export { shrinkDstPlan } from "./shrink.js";
+export { simulateDst } from "./simulate.js";
 export * from "./storage.js";
 export type * from "./types.js";
 
 /**
- * `@sibylline-labs/hera/testing/dst` namespace: deterministic simulation testing. It imports nothing from
+ * `@sibylline-labs/hera/dst` (also `@sibylline-labs/hera/testing/dst`) namespace: deterministic simulation testing. It imports nothing from
  * `node:*`, `cloudflare:workers` or effect, so the suite that runs in CI also runs in a browser.
  */
 export const HeraDst = {

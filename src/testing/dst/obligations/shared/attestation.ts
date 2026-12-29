@@ -3,7 +3,9 @@ import type { DstMessage } from "../../types.js";
 import { sha256HexSync } from "./sha256.js";
 
 /** The obligation kinds this directory discharges, as the attestation contract names them. */
-export type ObligationKind = "private-field-non-interference" | "custody-taint-and-injection-containment" | "value-conservation";
+export type ObligationKind = "private-field-non-interference" | "custody-taint-and-injection-containment" | "value-conservation"
+  | "envoy-actor-turn-fencing"
+  | "errand-idempotent-crash-recovery";
 
 const UNKNOWN_COMMIT = "0".repeat(40);
 
@@ -35,6 +37,8 @@ export interface ObligationRunOptions {
   readonly seed: number;
   /** Seeds to run. */
   readonly count: number;
+  /** Seeds that failed before. They run first, and their passes fill `regressionSeedsPassed`. */
+  readonly regressionSeeds?: ReadonlyArray<number> | undefined;
   /** The commit under test. Without it the attestation carries zeros, which no verifier accepts as fresh. */
   readonly commitSha?: string | undefined;
   /** sha256 of the suite sources that ran. Default: a hash of the suite's revision and parameters. */

@@ -1,0 +1,69 @@
+name: dst-nightly
+
+# The deep fuzz: 10,000 fresh seeds per obligation suite, the checked-in regression seeds first. Each night
+# starts at a different seed (a run is deterministic, so the same range twice finds nothing new). A failure
+# prints the shrunk trace and writes the `[DST]` issue payload to the `dst-failures-<suite>` artifact, with
+# the exact `DST_SEED=<n> bun test --dst-seed=<n>` repro command; `bun scripts/dst.ts file --from <file>`
+# files it, one issue per suite and invariant. The workflow reads no secret, so the filing step runs where
+# the tracker credentials live.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds per suite
+        default: "10000"
+
+permissions:
+  contents: read
+
+jobs:
+  # The suites this tree holds: a tree without the private suites lists only the public ones.
+  suites:
+    runs-on: ${{ github.event.repository.private && 'sib-8vcpu' || 'ubuntu-latest' }}
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - id: list
+        run: echo "names=$(bun scripts/dst.ts suites)" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: suites
+    runs-on: ${{ github.event.repository.private && 'sib-8vcpu' || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.suites.outputs.names) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - name: Deep fuzz
+        id: fuzz
+        env:
+          SEEDS: ${{ inputs.seeds || '10000' }}
+          SUITE: ${{ matrix.suite }}
+        run: bun scripts/dst.ts nightly --seeds "${SEEDS}" --suite "${SUITE}" --out dst-nightly
+      - name: Check the filing path without sending anything
+        if: always() && steps.fuzz.outcome != 'skipped'
+        run: bun scripts/dst.ts file --from dst-nightly/failures.json --dry-run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.fuzz.outcome != 'skipped'
+        with:
+          name: dst-failures-${{ matrix.suite }}
+          path: dst-nightly/failures.json
+          if-no-files-found: error
