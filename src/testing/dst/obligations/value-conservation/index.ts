@@ -21,7 +21,7 @@ export interface ValueConservationDstOptions extends ObligationRunOptions {
 
 /** The kernel report of a run, for its full trace; `runValueConservationDst` wraps it as an attestation. */
 export function runValueConservationReport(options: ValueConservationDstOptions): DstReport<ValueConservationMessage> {
-  return runDst(valueConservationSuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count } });
+  return runDst(valueConservationSuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count }, regressionSeeds: options.regressionSeeds });
 }
 
 /**

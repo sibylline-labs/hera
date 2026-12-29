@@ -13,7 +13,7 @@ export interface CustodyDstOptions extends ObligationRunOptions {
 
 /** The kernel report of a run, for its full trace; `runCustodyDst` wraps it as an attestation. */
 export function runCustodyReport(options: CustodyDstOptions): DstReport<CustodyMessage> {
-  return runDst(custodySuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count } });
+  return runDst(custodySuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count }, regressionSeeds: options.regressionSeeds });
 }
 
 /**

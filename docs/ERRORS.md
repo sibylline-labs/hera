@@ -76,6 +76,22 @@ The platform refused the step itself, for example for a malformed `config`. `det
 
 `payload_too_large` and `invalid_request` have their usual meaning: a result or payload over 1 MiB, and a payload that does not match its schema.
 
+### Service Worker codes (`Hera.createWorker`)
+
+`ctx.tenantDo` and `dispatch` fail with these. See [the guide](guides/v1-boundaries.md#6-a-worker-from-its-pragmats-heracreateworker).
+
+#### `DurableObjectNotOwnedError`
+
+`403 forbidden`. `reason: "binding_not_owned"`: the service's `owns.durableObjects` does not list the binding. Fix: call the owning service through a declared client, or declare the object if this service owns it. `reason: "tenant_not_org_scoped"`: the spec's `tenant.keyPattern` is not `org:<ulid>`. Fix: declare the org tenant, or read a namespace that is not per org from `ctx.env`.
+
+#### `DurableObjectUnavailableError`
+
+`503 durable_object_unavailable`. `reason: "binding_missing"`: `env` holds no Durable Object namespace under an owned binding. Fix: bind it in the Worker's config for that environment. `reason: "lookup_failed"`: the namespace refused the lookup. Local workerd pins no jurisdiction, so set `HERA_LOCAL_WORKERD=1` in `.dev.vars`, and never on a deployed Worker.
+
+#### `TenantIdentityError`
+
+`400 invalid_subject`. The invocation's `org` is not an `OrgId`, is `null` on a service-binding door, or is `null` where a handler called `tenantDo`. Fix: pass the org the caller's boundary verified.
+
 ### Defining Domain Errors (`HeraError.define`)
 
 Use `HeraError.define` to create typed, yieldable domain error classes with schema-validated extension fields:

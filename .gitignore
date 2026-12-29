@@ -8,3 +8,4 @@ coverage/
 .dev.vars
 data/scratch/
 test/consumers/docs/snippets/
+dst-nightly/

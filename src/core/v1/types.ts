@@ -122,6 +122,8 @@ export function freezeTrustAnchor<const A extends TrustAnchorExpr>(anchor: A): A
 declare const ObjIdBrand: unique symbol
 declare const ObjStateBrand: unique symbol
 declare const WireIdBrand: unique symbol
+declare const VerifiedBrand: unique symbol
+declare const CustodyBrand: unique symbol
 
 /** Zero-runtime-overhead phantom brand carrying an object family URI and state on `Payload`. */
 export type ObjValue<
@@ -131,6 +133,33 @@ export type ObjValue<
 > = Payload & {
   readonly [ObjIdBrand]: Id
   readonly [ObjStateBrand]: State
+}
+
+/** Marks a value a `verifier` answered. `obj.wrap` never adds it, so an entry state is never `Minted`. */
+export interface Verified {
+  readonly [VerifiedBrand]: true
+}
+
+/**
+ * `Obj` in the minted state `State`, for example `Minted<SpendHold, "reserved">`. The only source is
+ * a `verifier` whose `to` ends in `#<State>`: its result is assignable here with no cast, and
+ * `@sibylline-labs/pragma` refuses `as Minted<...>`.
+ */
+export type Minted<Obj, State extends string> = Obj &
+  Verified & {
+    readonly [ObjStateBrand]: State
+  }
+
+/** Closed custody vocabulary (owned by `@sibylline-labs/pragma`; mirrored here). */
+export type CustodyTag = "pci" | "secret" | "cookie" | "pii"
+
+/**
+ * An opaque value under custody. It is not assignable to `string` or to any payload type, so it
+ * cannot reach a typed sink; only the vault that owns the tag may cast it back. A sink typed
+ * `unknown` or `any` still accepts it.
+ */
+export interface CustodyTagged<Tag extends CustodyTag = CustodyTag> {
+  readonly [CustodyBrand]: Tag
 }
 
 /** Zero-runtime-overhead phantom brand carrying a wire-envelope URI (`srn:wire:`) on `T`. */

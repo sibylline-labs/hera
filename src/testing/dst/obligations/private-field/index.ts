@@ -13,7 +13,7 @@ export interface PrivateFieldDstOptions extends ObligationRunOptions {
 
 /** The kernel report of a run, for its full trace; `runPrivateFieldDst` wraps it as an attestation. */
 export function runPrivateFieldReport(options: PrivateFieldDstOptions): DstReport<PrivateFieldMessage> {
-  return runDst(privateFieldSuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count } });
+  return runDst(privateFieldSuite({ mode: options.mode }), { seeds: { start: options.seed, count: options.count }, regressionSeeds: options.regressionSeeds });
 }
 
 /**

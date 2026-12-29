@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect"
 import { type AnyHeraDefinedError, HeraError } from "../../core/errors/index.js"
 import { fn } from "../../core/fn/index.js"
 import type { TransitionSpec } from "../../core/v1/descriptors.js"
-import type { ObjValueForSrn } from "../../core/v1/types.js"
+import type { ObjValueForSrn, Verified } from "../../core/v1/types.js"
 import { extractSafeDefectName } from "../routes/response.js"
 import { freezeTransitionSpec } from "./freeze.js"
 
@@ -11,7 +11,7 @@ import { freezeTransitionSpec } from "./freeze.js"
  *
  * - Runs inside `Hera.fn(spec.name)` for automatic span + `HeraCtx` enrichment.
  * - Brands the returned payload as `ObjValueForSrn<Spec["to"], OutputPayload>` at the type level
- *   with zero runtime wrapper overhead.
+ *   with zero runtime wrapper overhead, marked `Verified` so it is assignable to `Minted<...>`.
  * - Fails closed on synchronous throws and Effect defects (`503 internal_unavailable`, never
  *   leaking raw defect messages), while preserving typed `HeraError` refusals.
  * - Exposes the validated, frozen `spec` on `.transition` for introspection.
@@ -23,7 +23,7 @@ export interface Verifier<
   E = HeraError,
   R = never,
 > {
-  (...args: Args): Effect.Effect<ObjValueForSrn<Spec["to"], OutputPayload>, E | HeraError, R>
+  (...args: Args): Effect.Effect<ObjValueForSrn<Spec["to"], OutputPayload> & Verified, E | HeraError, R>
   readonly transition: Spec
 }
 
@@ -44,7 +44,7 @@ export function verifier<
 
   const run = fn(transition.name, (...args: Args) =>
     Effect.suspend(() => impl(...args)).pipe(
-      Effect.map((payload) => payload as ObjValueForSrn<Spec["to"], OutputPayload>),
+      Effect.map((payload) => payload as ObjValueForSrn<Spec["to"], OutputPayload> & Verified),
       Effect.catchDefect((defect) =>
         Effect.fail(
           new HeraError({

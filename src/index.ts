@@ -23,6 +23,7 @@ import {
 } from "./server/routes/index.js";
 import { defineEventConsumer, defineEventProducer, queueConsumer, queueProducer } from "./server/queue/index.js";
 import { httpRpcClient, httpRpcMethod, rpcClient, rpcMethod } from "./server/rpc/index.js";
+import { createWorker } from "./server/service/index.js";
 import { worker } from "./server/worker/index.js";
 
 export * from "./core/index.js";
@@ -54,6 +55,7 @@ export const Hera = {
   defineEventConsumer,
   defineEntrypoint,
   worker,
+  createWorker,
   TenantDurableObject,
   KeyedDurableObject,
   getTenantStub,
