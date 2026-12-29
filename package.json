@@ -220,7 +220,8 @@
     "dst:regressions": "bun scripts/dst.ts regressions",
     "dst:nightly": "bun scripts/dst.ts nightly",
     "test": "vitest run",
-    "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests"
+    "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests",
+    "ci": "bun scripts/ci.ts"
   },
   "dependencies": {
     "effect": "^4.0.0"

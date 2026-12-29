@@ -22,7 +22,7 @@ permissions:
 jobs:
   # The suites this tree holds: a tree without the private suites lists only the public ones.
   suites:
-    runs-on: ${{ github.event.repository.private && 'sib-8vcpu' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'sib-8vcpu' || 'ubuntu-latest' }}
     outputs:
       names: ${{ steps.list.outputs.names }}
     steps:
@@ -38,7 +38,7 @@ jobs:
 
   fuzz:
     needs: suites
-    runs-on: ${{ github.event.repository.private && 'sib-8vcpu' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'sib-8vcpu' || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
