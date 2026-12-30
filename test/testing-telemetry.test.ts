@@ -25,6 +25,28 @@ describe("HeraTest.telemetry()", () => {
     expect(JSON.stringify(t.posts.map((post) => post.body))).not.toContain(SECRET)
   })
 
+  // admits: integration: an event recorded on Effect's span must reach the OTLP payload scrubbed; the exporter reads it off the span object.
+  it("exports a span event with its secrets redacted", async () => {
+    const t = HeraTest.telemetry()
+    const program = Effect.flatMap(Effect.currentSpan, (span) =>
+      Effect.sync(() => span.event(`saw ${SECRET}`, 1n, { "x.token": "plain", step: 1 }))
+    ).pipe(Effect.withSpan("work"), Effect.orDie)
+    await Effect.runPromise(HeraTelemetry.run(t.telemetry, { name: "test", source: "external", waitUntil: t.waitUntil }, program))
+    await t.settle()
+    const events = t.spans()[0]?.events
+    expect(events).toHaveLength(1)
+    expect(JSON.stringify(events)).toContain("[REDACTED]")
+    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(JSON.stringify(events)).not.toContain("plain")
+  })
+
+  // admits: integration: `HeraTest.spy` is a published member; it must record calls at the effect floor the package declares.
+  it("exposes effect's Spy as HeraTest.spy", () => {
+    const double = HeraTest.spy.make((n: number) => n * 2)
+    expect(double(2)).toBe(4)
+    expect(HeraTest.spy.args(double)).toEqual([[2]])
+  })
+
   // admits: tail-promotion is the production export rule; a capture that bypassed it would pass tests prod fails.
   it("with headRate 0, exports a defect through tail-promotion and nothing for a success", async () => {
     const t = HeraTest.telemetry({ sampling: { headRate: 0 } })

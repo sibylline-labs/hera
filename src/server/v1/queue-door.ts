@@ -126,9 +126,7 @@ function decodePayload<A>(
     if (isEffectResult(result)) {
       return (result as Effect.Effect<A, unknown, never>).pipe(
         Effect.map((value): DecodeOutcome<A> => ({ ok: true, value })),
-        Effect.catch(() =>
-          Effect.succeed<DecodeOutcome<A>>({ ok: false, reason: "decode_failed" })
-        )
+        Effect.orElseSucceed((): DecodeOutcome<A> => ({ ok: false, reason: "decode_failed" }))
       )
     }
     if (result === null || result === undefined) {

@@ -15,7 +15,7 @@ import {
 } from "./types.js"
 import { queueSink } from "./queue-sink.js"
 import { utf8Bytes } from "./send-chunks.js"
-import { liftCallbackResult } from "../../../core/fn/callback-result.js"
+import { runCallback } from "../../../core/fn/callback-result.js"
 import {
   acknowledgeOutboxBatch,
   readDueOutboxBatch,
@@ -98,12 +98,7 @@ export function drainOutboxBatchEffect(options: {
       return settle(0, 0)
     }
 
-    const deliveryExit = yield* Effect.exit(
-      Effect.try({
-        try: () => options.deliverBatch(batch),
-        catch: (err) => err,
-      }).pipe(Effect.flatMap((res) => liftCallbackResult(res)))
-    )
+    const deliveryExit = yield* Effect.exit(runCallback(() => options.deliverBatch(batch)))
     if (!options.isInitialized()) {
       return { drained: 0, failed: 0, remaining: 0, nextRetryAt: null }
     }

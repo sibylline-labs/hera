@@ -1,7 +1,7 @@
 // A Worker wired from a published-package `defineService` spec, as a consumer's `src/index.ts` is.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
 import * as Effect from "effect/Effect"
-import { defineArchetype, defineDoor, defineDurableObject, defineService, defineTenant } from "pragma-v2/contracts"
+import { defineArchetype, defineDoor, defineDurableObject, defineService, defineTenant } from "@sibylline-labs/pragma/contracts"
 import { createWorker, Hera, type HeraRpcResult, type OrgId } from "../../../src/index.js"
 
 export class OrdersTenant extends DurableObject {

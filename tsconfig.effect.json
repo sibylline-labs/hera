@@ -1,0 +1,212 @@
+{
+  // The Effect lint policy: `bun run lint:effect` holds src/ to it. Plain `tsc` ignores plugins, so a type error and an
+  // Effect finding stay separate answers. "@effect/language-service" is the plugin's name; `@effect/tsgo` runs the rules.
+  //
+  // Every rule the installed `@effect/tsgo` ships is named here, and scripts/effect-lint-policy.ts fails when one is not.
+  // `error` is a correctness claim, `warning` a simpler form; both fail the lint. `off` states its reason. An exception
+  // in source is `// @effect-diagnostics-next-line <rule>:off` with its reason above it.
+  "extends": "./tsconfig.json",
+  "include": ["src/**/*.ts"],
+  "compilerOptions": {
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // The only doors to these two families; both answer in Hera's own types.
+        "overrides": [
+          { "include": ["src/core/crypto/**/*.ts"], "options": { "allowedUnstableApis": ["effect/crypto"] } },
+          { "include": ["src/core/jws/**/*.ts"], "options": { "allowedUnstableApis": ["effect/crypto", "effect/jose"] } }
+        ],
+        "diagnosticSeverity": {
+          // Stability. Effect changes an unstable API in a minor release, and `effect` is a caret dependency: a public
+          // type or a call that rests on one breaks a consumer who only upgraded Effect. Name a deliberate use in
+          // `allowedUnstableApis`; mark an export that must expose one `@stability unstable`.
+          "apiStabilityLeak": "error",
+          "experimentalApiUsage": "error",
+          "unstableApiUsage": "error",
+
+          // Correctness: code that does something other than what it reads as.
+          "catchUnfailableEffect": "error",
+          "classSelfMismatch": "error",
+          "duplicatePackage": "error",
+          "effectFnIife": "error",
+          "effectFnImplicitAny": "error",
+          "effectGenUsesAdapter": "error",
+          "effectInFailure": "error",
+          "effectInVoidSuccess": "error",
+          "effectTryWithoutCatch": "error",
+          "emptySchemaStructInTool": "error",
+          "errorPayloadShadowsName": "error",
+          "floatingEffect": "error",
+          "floatingEffectInVitest": "error",
+          "genericEffectServices": "error",
+          "globalErrorInEffectCatch": "error",
+          "layerMergeAllWithDependencies": "error",
+          "lazyPromiseInEffectSync": "error",
+          "missingEffectContext": "error",
+          "missingEffectError": "error",
+          "missingEffectServiceDependency": "error",
+          "missingLayerContext": "error",
+          "missingReturnYieldStar": "error",
+          "missingStarInYieldEffectGen": "error",
+          "multipleEffectProvide": "error",
+          "nonObjectEffectServiceType": "error",
+          "obsoleteMatchImport": "error",
+          "obsoleteSchemaImport": "error",
+          "outdatedApi": "error",
+          "overriddenSchemaConstructor": "error",
+          "promiseInEffectSuccess": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
+          "schemaClassObjectLiteral": "error",
+          "schemaLiteralNonFinite": "error",
+          "schemaOpaqueInstanceMember": "error",
+          "scopeInLayerEffect": "error",
+
+          // Ambient reads inside Effect code, which a test clock or a replay cannot control.
+          "cryptoRandomUUIDInEffect": "warning",
+          "globalConsoleInEffect": "warning",
+          "globalDateInEffect": "warning",
+          "globalFetchInEffect": "warning",
+          "globalRandomInEffect": "warning",
+          "globalTimersInEffect": "warning",
+          "processEnvInEffect": "warning",
+
+          // Simplification: the shorter form Effect already ships.
+          "abortControllerInEffect": "warning",
+          "acquireReleaseDisposable": "warning",
+          "allOfMapToForEach": "warning",
+          "catchAllTagDispatchToCatchTag": "warning",
+          "catchAllToMapError": "warning",
+          "catchChainToFirstSuccessOf": "warning",
+          "catchDieToOrDie": "warning",
+          "catchIfTagToCatchTag": "warning",
+          "catchRefailToTapError": "warning",
+          "catchTagToCatchReason": "warning",
+          "catchToIgnore": "warning",
+          "catchToOrElseSucceed": "warning",
+          "effectDoNotation": "warning",
+          "effectFnOpportunity": "warning",
+          "effectMapFlatten": "warning",
+          "effectMapVoid": "warning",
+          "effectSleepZeroToYieldNow": "warning",
+          "effectSucceedWithUndefined": "warning",
+          "effectSucceedWithVoid": "warning",
+          "failCauseToConstructor": "warning",
+          "flatMapIdentityToFlatten": "warning",
+          "flatMapIgnoredParamToAndThen": "warning",
+          "flatMapMapToZipWith": "warning",
+          "flatMapProvideServiceToProvideServiceEffect": "warning",
+          "flatMapToMap": "warning",
+          "flatMapToTap": "warning",
+          "forLoopPushToForEach": "warning",
+          "leakingRequirements": "warning",
+          "manualMetricTapToTrack": "warning",
+          "mapConstToAs": "warning",
+          "mapMapErrorToMapBoth": "warning",
+          "mapSomeCatchNoSuchElement": "warning",
+          "mapSomeToAsSome": "warning",
+          "matchBooleanToIsSuccess": "warning",
+          "matchEffectToMapBoth": "warning",
+          "matchEffectToMatch": "warning",
+          "matchToResultOrOption": "warning",
+          "multipleCatchTag": "warning",
+          "nestedEffectGenYield": "warning",
+          "onExitFailureToOnError": "warning",
+          "optionMatchBooleanToPredicate": "warning",
+          "optionMatchToCombinator": "warning",
+          "preferSchemaTaggedError": "warning",
+          "preferSucceedSomeOrNone": "warning",
+          "preferUnsafeConstructor": "warning",
+          "promiseAllInEffect": "warning",
+          "promiseRaceInEffect": "warning",
+          "provideMergeAllToArray": "warning",
+          "raceFirstWithSleepToTimeout": "warning",
+          "redundantMapError": "warning",
+          "redundantOrDie": "warning",
+          "redundantSchemaTagIdentifier": "warning",
+          "resultMatchToFromResult": "warning",
+          "runOfExitToRunExit": "warning",
+          "schemaStructWithTag": "warning",
+          "schemaSyncInEffect": "warning",
+          "schemaUnionOfLiterals": "warning",
+          "serviceNotAsClass": "warning",
+          "sqlTaggedRowTypeToSqlSchema": "warning",
+          "suspendFailToFailSync": "warning",
+          "syncToSucceed": "warning",
+          "timeoutCatchTagToTimeoutOrElse": "warning",
+          "tryCatchInEffectGen": "warning",
+          "typeUnionToSchemaUnion": "warning",
+          "unnecessaryEffectGen": "warning",
+          "unnecessaryPipe": "warning",
+          "unnecessaryPipeChain": "warning",
+          "unnecessaryTypeofType": "warning",
+
+          // Off: a consumer's callback fails with whatever it throws, so its channel is `unknown` until the boundary
+          // sorts it (src/core/errors/converters.ts).
+          "anyUnknownInErrorContext": "off",
+          "globalErrorInEffectFailure": "off",
+          "unknownInEffectCatch": "off",
+          // Off: the routes, RPC methods and test runner discharge a generic `R` that TypeScript cannot subtract from.
+          "unsafeEffectTypeAssertion": "off",
+          // Off: those same boundaries are the entry points, and each provides its own request's layer.
+          "provideLayerSucceedToProvideService": "off",
+          "strictEffectProvide": "off",
+
+          // Off: each would change a published type, key or decoder.
+          "deterministicKeys": "off",
+          "extendsNativeError": "off",
+          "lazyEffect": "off",
+          "missingPipeableSignature": "off",
+          "noStaticLayerOnService": "off",
+          "schemaClassMissingBrand": "off",
+          "schemaNumber": "off",
+
+          // Off: Workers, Durable Objects and the CLI are Promise and platform surfaces, and code outside an Effect has
+          // no service to ask. The `InEffect` halves above stay on.
+          "asyncFunction": "off",
+          "cryptoRandomUUID": "off",
+          "globalConsole": "off",
+          "globalDate": "off",
+          "globalFetch": "off",
+          "globalRandom": "off",
+          "globalTimers": "off",
+          "newPromise": "off",
+          "nodeBuiltinImport": "off",
+          "processEnv": "off",
+          "schemaSync": "off",
+          // Off: stored and sent JSON is written with JSON.stringify and read through a bounded Schema decoder.
+          "globalJson": "off",
+          "globalJsonInEffect": "off",
+
+          // Off: sequential is the documented default, and the queue and outbox rely on it.
+          "missingConcurrencyOption": "off",
+          // Off: `instanceof` against an error class is the check meant; the class is Hera's own.
+          "instanceOfSchema": "off",
+
+          // Off: no package is listed for an import style, so these have nothing to say.
+          "preferBarrelImport": "off",
+          "preferNamespaceImport": "off",
+          "reexportBarrelImport": "off",
+          "reexportNamespaceImport": "off",
+
+          // Off: a spelling choice, with no difference in behaviour.
+          "catchConditionalRefailToCatchIf": "off",
+          "flatMapConditionalToFilterOrFail": "off",
+          "missedPipeableOpportunity": "off",
+          "newSchemaClass": "off",
+          "optionMatchToFromOption": "off",
+          "preferEffectArray": "off",
+          "preferEffectNumber": "off",
+          "preferEffectRecord": "off",
+          "preferEffectString": "off",
+          "preferSchemaTypeProperty": "off",
+          "preferTypedSchemaDecoder": "off",
+          "strictBooleanExpressions": "off",
+          "unnecessaryArrowBlock": "off",
+          "unnecessaryFailYieldableError": "off",
+          "yieldInCallArgument": "off"
+        }
+      }
+    ]
+  }
+}

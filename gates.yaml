@@ -1,0 +1,20 @@
+# Launch readiness for the public tree. CI runs it over `git archive HEAD`.
+# public-cli-parity is not required: this package is a library and ships no CLI.
+schema: gates-policy@2
+packs:
+  - launch-readiness@1
+config:
+  launch-readiness/zero-internal-leak:
+    # Public vendor URLs and the export-ignore list itself, not internal references.
+    allow_paths:
+      - .gitattributes
+      - docs/dev/LAYOUT.md
+      - docs/guides/cli-and-http.md
+      - scripts/dst/file-issue.ts
+rules:
+  - id: public-tree
+    when:
+      always: true
+    require:
+      - launch-readiness/clean-room-install
+      - launch-readiness/zero-internal-leak

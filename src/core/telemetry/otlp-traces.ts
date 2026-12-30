@@ -17,14 +17,6 @@ const STATUS_UNSET = 0
 const STATUS_ERROR = 2
 const MAX_EVENTS = 32
 
-type SpanEvent = readonly [name: string, startTime: bigint, attributes: Record<string, unknown>]
-
-/** Events a native span recorded through `Tracer.Span.event`; read structurally, capped. */
-function recordedEvents(span: Tracer.Span): ReadonlyArray<SpanEvent> {
-  const events: unknown = Reflect.get(span, "_events")
-  return Array.isArray(events) ? (events as ReadonlyArray<SpanEvent>).slice(0, MAX_EVENTS) : []
-}
-
 function exceptionEvent(exception: DescribedException, endNs: bigint): unknown {
   return {
     name: "exception",
@@ -45,7 +37,7 @@ function toOtlpSpan(captured: CapturedSpan, rules: ScrubRules, parents: Readonly
     ...Object.fromEntries(Object.entries(captured.errorFields ?? {}).map(([key, value]) => [`error.field.${key}`, value])),
     ...(exception !== undefined ? { "logfire.exception.fingerprint": exception.fingerprint } : {}),
   }
-  const events = recordedEvents(span).map(([name, time, attributes]) => ({
+  const events = span.events.slice(0, MAX_EVENTS).map(([name, time, attributes]) => ({
     name: scrubLogString(name, rules),
     timeUnixNano: time.toString(),
     attributes: toAttributes(attributes, rules),

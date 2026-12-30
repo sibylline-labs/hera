@@ -124,7 +124,7 @@ export interface DescribedException {
 
 /** A finished span as the exporter reads it. */
 export interface CapturedSpan {
-  readonly span: Tracer.Span
+  readonly span: Tracer.NativeSpan
   readonly endNs: bigint
   readonly errored: boolean
   readonly exception?: DescribedException | undefined

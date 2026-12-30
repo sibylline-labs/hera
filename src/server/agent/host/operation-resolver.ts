@@ -25,14 +25,14 @@ const MAX_OWNER_DEPTH = 8
 
 /**
  * Resolves operation attribution from Pi's durable submission records. `PiHarness` admits every
- * operation as a conversation submission keyed by `requestId = operationId` with `whenBusy:
- * "followUp"`, so a conversation runs one operation at a time: its earliest `placed` input with a
- * `requestId` is the running one.
+ * operation as a conversation submission keyed by `requestId = operationId`, an input with `whenBusy:
+ * "followUp"` or a `continue` of an idle conversation, so a conversation runs one operation at a time:
+ * its earliest `placed` submission with a `requestId` is the running one.
  */
 export function makeOperationResolver(storage: OperationStorage, context: Context): HeraAgentOperationResolver {
   const running = async (conversationId: ConversationId): Promise<HeraAgentOperation | undefined> => {
     const page = await storage.scanSubmissions({ conversationId, status: "placed", order: "ascending" }, PAGE, undefined, context)
-    const record = page.items.find((s) => s.type === "input" && s.requestId !== undefined)
+    const record = page.items.find((s) => s.type !== "write" && s.requestId !== undefined)
     return record?.requestId === undefined ? undefined : { operationId: record.requestId, session: String(conversationId) }
   }
 

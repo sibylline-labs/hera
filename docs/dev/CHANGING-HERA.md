@@ -46,6 +46,9 @@ CI runs three jobs, and all must pass: `test` (the three gates), `secrets` (a sc
 | `error[hera-no-raw-effect-run]` | application code started an Effect itself, which loses the context and the error handling | return the Effect, and let a boundary run it |
 | `error[hera-callback-answer-via-helper]` | code sorted a callback's answer with `Effect.isEffect` or `instanceof Promise`, which a Workers RPC promise answers wrongly on workerd only | use `isThenable`, `isEffectResult` or `liftCallbackResult` from `src/core/fn/callback-result.ts` |
 | another `error[hera-…]` | a pattern in [`rules/ast-grep/`](../../rules/ast-grep/) is banned; the message says what to use | follow the message; change a rule only with its test in `rule-tests/` |
+| `effect(apiStabilityLeak)` or `effect(unstableApiUsage)` | a public type exposes, or code calls, an Effect API that may change in a minor release | use a stable API; for a deliberate use, wrap it in one module, answer in Hera's own types, and name it in `allowedUnstableApis` under `overrides` for that path in [`tsconfig.effect.json`](../../tsconfig.effect.json) |
+| another `effect(…)` finding | an Effect rule set to `error` or `warning` in `tsconfig.effect.json` | follow the message; for a real exception, put `// @effect-diagnostics-next-line <rule>:off` and the reason above the line |
+| `effect-lint-policy: <rule>: shipped but not configured` | an `@effect/tsgo` upgrade added a rule | give it a severity in `tsconfig.effect.json`, with a reason if it is `off` |
 | `(core) must not import from cli` | an import crosses planes | move the shared part to `src/core/` |
 | a file over 300 lines | `repo-layout.test.ts` caps every source file | split it by responsibility |
 | `docs/x.md:12 [tracker-label]` or `[internal-name]` | a published file names something private | remove the name; the reason for a change belongs in the pull request |

@@ -1,3 +1,4 @@
+import { PiHarness } from "agents/harness/pi"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import { describe, expect, it } from "vitest"
@@ -157,6 +158,24 @@ describe("Hera.agent purgeStorage idempotence and Pi storage seal", () => {
     await expect(piHarness.sessions.create()).rejects.toSatisfy(HeraSqlError.is)
     await expect(piHarness.submit("hello", { operationId: "op-disposed" })).rejects.toSatisfy(HeraSqlError.is)
     await expect(rootSession.messages()).rejects.toSatisfy(HeraSqlError.is)
+    expect(listUserTables(harness)).toEqual([])
+  })
+
+  // admits: integration: a PiHarness method a later `agents` release adds reopening pi_* tables after dispose; the set is the dependency's prototype, known only at run time.
+  it("refuses every PiHarness method that reaches storage on a disposed harness", async () => {
+    const harness = makeAgentState()
+    const agent = new SealTestAgent(harness.state, {})
+    const piHarness = await agent.exposePi()
+    await agent.purgeStorage()
+
+    // No storage behind these: handles, in-memory defaults, and Lifecycle hooks that answer quietly when sealed.
+    const quiet = new Set(["constructor", "session", "agentDefaults", "agentOverDefaults", "dispose", "onJob", "onJobError"])
+    const methods = Object.getOwnPropertyNames(PiHarness.prototype).filter((name) => !quiet.has(name))
+    expect(methods).toEqual(expect.arrayContaining(["submit", "signal", "continue", "root", "resetConversation"]))
+    for (const name of methods) {
+      const method = (piHarness as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[name]
+      await expect(method?.call(piHarness, "1", "x", {}, {}), name).rejects.toSatisfy(HeraSqlError.is)
+    }
     expect(listUserTables(harness)).toEqual([])
   })
 

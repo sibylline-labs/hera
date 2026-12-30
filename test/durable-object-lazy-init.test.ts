@@ -82,6 +82,7 @@ describe("TenantDurableObject lazy storage initialisation", () => {
       "_hera_job_keys",
       "_hera_jobs",
       "_hera_migrations",
+      "_hera_operation_input_chunks",
       "_hera_operation_memos",
       "_hera_operations",
       "_hera_operations_seq",

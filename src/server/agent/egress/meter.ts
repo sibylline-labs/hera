@@ -14,6 +14,14 @@ export interface HeraAgentMeterRow {
   readonly totalTokens: number
   /** The operation that issued the request; `undefined` for a row written before the column existed or outside a `Hera.agent` host. */
   readonly operationId?: string | undefined
+  /** The provider's id for the response. */
+  readonly responseId?: string | undefined
+  /** The model the provider says answered; `model` is the id Hera requested. */
+  readonly responseModel?: string | undefined
+  /** Why the reply ended, in the provider's own word (`STOP`, `MAX_TOKENS`). */
+  readonly finishReason?: string | undefined
+  /** When the response's first chunk arrived; `atMs` is when the request settled. */
+  readonly respondedAtMs?: number | undefined
 }
 
 export interface HeraAgentMeter {
@@ -40,15 +48,34 @@ const CREATE = `CREATE TABLE IF NOT EXISTS ${HERA_AGENT_METER_TABLE} (
   thoughts_tokens INTEGER NOT NULL,
   cached_tokens INTEGER NOT NULL,
   total_tokens INTEGER NOT NULL,
-  operation_id TEXT
+  operation_id TEXT,
+  response_id TEXT,
+  response_model TEXT,
+  finish_reason TEXT,
+  responded_at_ms INTEGER
 )`
+
+/** Nullable columns a table made by an earlier version lacks. */
+const ADDED_COLUMNS = {
+  operation_id: "TEXT",
+  response_id: "TEXT",
+  response_model: "TEXT",
+  finish_reason: "TEXT",
+  responded_at_ms: "INTEGER",
+} as const
 
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v ?? 0))
 
-const hasOperationColumn = (sql: MeterSql): boolean =>
-  sql.exec(`PRAGMA table_info(${HERA_AGENT_METER_TABLE})`).toArray().some((c) => c.name === "operation_id")
+const optionalText = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined)
 
-/** A meter over the object's SQLite. The table is created, or gains `operation_id`, on the first write. */
+function addMissingColumns(sql: MeterSql): void {
+  const present = new Set(sql.exec(`PRAGMA table_info(${HERA_AGENT_METER_TABLE})`).toArray().map((c) => String(c.name)))
+  for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
+    if (!present.has(name)) sql.exec(`ALTER TABLE ${HERA_AGENT_METER_TABLE} ADD COLUMN ${name} ${type}`)
+  }
+}
+
+/** A meter over the object's SQLite. The table is created, or gains the columns it lacks, on the first write. */
 function sqlite(sql: MeterSql): HeraAgentMeter {
   let created = false
   let closed = false
@@ -59,13 +86,14 @@ function sqlite(sql: MeterSql): HeraAgentMeter {
       if (closed) return
       if (!created) {
         sql.exec(CREATE)
-        if (!hasOperationColumn(sql)) sql.exec(`ALTER TABLE ${HERA_AGENT_METER_TABLE} ADD COLUMN operation_id TEXT`)
+        addMissingColumns(sql)
         created = true
       }
       sql.exec(
         `INSERT OR IGNORE INTO ${HERA_AGENT_METER_TABLE}
-           (log_id, at_ms, model, input_tokens, candidates_tokens, thoughts_tokens, cached_tokens, total_tokens, operation_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (log_id, at_ms, model, input_tokens, candidates_tokens, thoughts_tokens, cached_tokens, total_tokens, operation_id,
+            response_id, response_model, finish_reason, responded_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.logId,
         row.atMs,
         row.model,
@@ -74,7 +102,11 @@ function sqlite(sql: MeterSql): HeraAgentMeter {
         row.thoughtsTokens,
         row.cachedTokens,
         row.totalTokens,
-        row.operationId ?? null
+        row.operationId ?? null,
+        row.responseId ?? null,
+        row.responseModel ?? null,
+        row.finishReason ?? null,
+        row.respondedAtMs ?? null
       )
     },
     rows() {
@@ -91,7 +123,11 @@ function sqlite(sql: MeterSql): HeraAgentMeter {
           thoughtsTokens: num(r.thoughts_tokens),
           cachedTokens: num(r.cached_tokens),
           totalTokens: num(r.total_tokens),
-          operationId: typeof r.operation_id === "string" ? r.operation_id : undefined,
+          operationId: optionalText(r.operation_id),
+          responseId: optionalText(r.response_id),
+          responseModel: optionalText(r.response_model),
+          finishReason: optionalText(r.finish_reason),
+          respondedAtMs: typeof r.responded_at_ms === "number" ? r.responded_at_ms : undefined,
         }))
     },
     close() {

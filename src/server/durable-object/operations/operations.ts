@@ -6,8 +6,11 @@ import { HeraSqlError, type SyncEffect } from "../types.js"
 import { type AttemptDeps, runAttempt } from "./attempt.js"
 import { canonicalJson } from "./canonical-json.js"
 import { decodeStored } from "./codec.js"
+import { isSameInput, toOperationInput } from "./input.js"
+import { renewOnWake, toDeployVersion } from "./renewal.js"
+import { deleteExpired, deleteSettledBefore, restartRetention } from "./retention.js"
 import { DEFAULT_OPERATION_CHANNEL } from "./schema.js"
-import { deleteSettledBefore, insertOperation, readDueOperations, readOperation, toHandle } from "./store.js"
+import { insertOperation, readDueOperations, readOperation, toHandle } from "./store.js"
 import {
   type HeraOperationDefinition,
   type HeraEnqueueOperation,
@@ -29,7 +32,7 @@ export interface OperationsRuntime {
   readonly operations: HeraOperations
   /** Writes inside the caller's transaction, on storage the caller initialised. */
   readonly enqueue: HeraEnqueueOperation
-  /** One pass over the operations due at `nowMs`; a storage failure is its only failure. */
+  /** One pass over the operations due at `nowMs`, then the expired ones; a storage failure is its only failure. */
   readonly runDue: (nowMs: number) => Effect.Effect<void, HeraSqlError, never>
 }
 
@@ -40,7 +43,9 @@ function requireName(field: "channel" | "id", value: unknown): string {
   return value
 }
 
-export function createOperations(deps: OperationsDeps): OperationsRuntime {
+/** Built once per instance, as the object wakes: operations another deploy version left exhausted are renewed here. */
+export function createOperations(options: OperationsDeps): OperationsRuntime {
+  const deps: OperationsDeps = { ...options, deployVersion: toDeployVersion(options.deployVersion) }
   const { sql } = deps.storage
 
   const definitionOf = (operation: string, op: string): HeraOperationDefinition<any, any> => {
@@ -58,15 +63,19 @@ export function createOperations(deps: OperationsDeps): OperationsRuntime {
         const id = requireName("id", input.id)
         const { op } = input
         const definition = definitionOf("enqueueOperation", op)
-        const payloadJson = canonicalJson(input.payload)
-        decodeStored("enqueueOperation", "The payload", definition.payload, payloadJson)
+        const text = canonicalJson(input.payload)
+        decodeStored("enqueueOperation", "The payload", definition.payload, text)
+        const payload = toOperationInput(text)
         const existing = readOperation(sql, channel, id)
         if (existing === null) {
-          return toHandle(insertOperation(sql, { channel, id, op, payloadJson }, deps.now()), true)
+          const row = { channel, id, op, input: payload, deployVersion: deps.deployVersion }
+          // Its own savepoint: a caller may catch the failure and commit, and the input must not outlive its row.
+          return toHandle(deps.storage.transactionSync(() => insertOperation(sql, row, deps.now())), true)
         }
-        if (existing.op !== op || existing.payloadJson !== payloadJson) {
+        if (existing.op !== op || !isSameInput(existing, payload)) {
           throw new HeraOperationConflictError({ channel, id, op, conflict: existing.op === op ? "payload" : "op" })
         }
+        restartRetention(sql, existing, deps.now(), definition.retentionMs)
         return toHandle(existing, false)
       },
       catch: (err) =>
@@ -113,10 +122,20 @@ export function createOperations(deps: OperationsDeps): OperationsRuntime {
         if (!Number.isFinite(cutoffMs)) {
           throw new HeraSqlError({ operation: "purgeOperationsBefore", reason: "The cutoff must be a finite number" })
         }
-        return deps.isInitialized() ? deleteSettledBefore(sql, channel, cutoffMs) : 0
+        return deps.isInitialized() ? deleteSettledBefore(deps.storage, channel, cutoffMs) : 0
       },
       catch: wrapSqlError("purgeOperationsBefore", "Failed to purge operations"),
     })
+
+  const expire = (nowMs: number): Effect.Effect<void, HeraSqlError> =>
+    Effect.try({
+      try: () => {
+        if (deps.isInitialized()) deleteExpired(deps.storage, nowMs)
+      },
+      catch: wrapSqlError("operations.expire", "Operation storage failed"),
+    })
+
+  renewOnWake(deps)
 
   return {
     operations: { getOperationResult, purgeOperationsBefore } as HeraOperations,
@@ -130,7 +149,7 @@ export function createOperations(deps: OperationsDeps): OperationsRuntime {
                 catch: wrapSqlError("operations.run", "Operation storage failed"),
               }),
               (due) => runDueRows({ ...deps, due, run: (row) => runAttempt(deps, row) })
-            )
+            ).pipe(Effect.andThen(expire(nowMs)))
           : Effect.void
       ),
   }

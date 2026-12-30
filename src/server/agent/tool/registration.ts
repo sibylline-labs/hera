@@ -9,7 +9,7 @@ import { wireSchema } from "../../../core/schema/json-schema/wire-ast.js"
 import { AgentToolInputInvalidError } from "../errors.js"
 import type { HeraAgentOperationResolver } from "../host/operation-resolver.js"
 import { recordToolContent } from "../telemetry/content-recorder.js"
-import type { HeraAgentTool, HeraAgentToolOutput } from "./agent-tool.js"
+import type { HeraAgentTool, HeraAgentToolContext, HeraAgentToolHandler, HeraAgentToolOutput } from "./agent-tool.js"
 
 /**
  * The tool's JSON Schema as Pi's `parameters` (a draft 2020-12 document; `$defs` kept).
@@ -44,6 +44,19 @@ function failureResult(cause: Cause.Cause<unknown>): ToolExecutionResult {
   return { output: [{ type: "text", text: `tool failed: ${tag}${suffix}` }], isError: true }
 }
 
+/** Decodes `args` with the tool's schema, runs `handler` on them and maps its exit to Pi's result. */
+export async function runToolHandler(
+  tool: HeraAgentTool,
+  handler: HeraAgentToolHandler,
+  args: unknown,
+  context: HeraAgentToolContext
+): Promise<ToolExecutionResult> {
+  const program = Effect.flatMap(Schema.decodeUnknownEffect(tool.input)(args), (input) => handler(input, context))
+  // The Pi tool boundary: a Promise API with no Hera runtime around it (rule ignores this file).
+  const exit = await Effect.runPromiseExit(program)
+  return Exit.isSuccess(exit) ? asResult(exit.value) : failureResult(exit.cause)
+}
+
 /**
  * Pi's registration for a Hera tool. This module and its siblings under
  * `src/server/agent/` are the only place a raw `ToolRegistration` is built.
@@ -73,10 +86,7 @@ export function toRegistration(tool: HeraAgentTool, resolver?: HeraAgentOperatio
     async execute(args: unknown, api: ToolExecutionApi, invocation?: { readonly telemetry?: TelemetrySpan }): Promise<ToolExecutionResult> {
       const operation = await resolver?.forConversation(api.conversationId)
       const context = { callId: api.callId, session: String(api.conversationId), operationId: operation?.operationId }
-      const program = Effect.flatMap(Schema.decodeUnknownEffect(tool.input)(args), (input) => tool.execute(input, context))
-      // The Pi tool boundary: a Promise API with no Hera runtime around it (rule ignores this file).
-      const exit = await Effect.runPromiseExit(program)
-      const result = Exit.isSuccess(exit) ? asResult(exit.value) : failureResult(exit.cause)
+      const result = await runToolHandler(tool, tool.execute, args, context)
       recordToolContent(invocation?.telemetry, args, result)
       return result
     },

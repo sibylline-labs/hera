@@ -190,6 +190,8 @@ export function createHeraSqlClient(options: {
         // Opened before the transaction and closed on both exits below, so the frame never strands.
         const closeFrame = meter.openFrame()
         const stagedBefore = staged
+        // The transaction rolls back on a throw, so its signal is caught here, around the frame.
+        // @effect-diagnostics-next-line tryCatchInEffectGen:off
         try {
           options.storage.transactionSync(() => {
             // Read inside the transaction: no event between a caller's check and the write slips past.
@@ -197,7 +199,7 @@ export function createHeraSqlClient(options: {
             storageInit.ensureInline()
             const eff = resolveSyncTxEffect<A, E>(input, txHandle)
             // hera-allow: raw-effect-run
-            const exit = Effect.runSyncExit(Effect.provideContext(eff, carried))
+            const exit = Effect.runSyncExitWith(carried)(eff)
             if (exit._tag === "Failure") {
               throw new SyncTxRollbackSignal(exit.cause)
             }

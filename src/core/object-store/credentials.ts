@@ -6,7 +6,7 @@ import { fn } from "../fn/index.js"
 import { request } from "../http/index.js"
 import { toStoreError } from "./errors.js"
 import { invalidRequest } from "./metadata.js"
-import { sha256Hex } from "../crypto/token-hash.js"
+import { digestSha256Hex } from "../crypto/hera-crypto.js"
 import type { HeraS3Credentials } from "./sigv4.js"
 
 export interface HeraR2TokenCredentialsOptions {
@@ -66,7 +66,7 @@ export const credentialsFromApiToken: (
   } else {
     return yield* Effect.fail(toStoreError("credentials", "", user.failure))
   }
-  const secret = yield* Effect.promise(() => sha256Hex(Redacted.value(options.apiToken)))
+  const secret = yield* digestSha256Hex(Redacted.value(options.apiToken))
   return {
     accessKeyId: Redacted.make(id),
     secretAccessKey: Redacted.make(secret),

@@ -9,6 +9,7 @@ export {
   HeraOperationFatalError,
   type HeraOperationHandle,
   type HeraOperationInput,
+  type HeraOperationOptions,
   type HeraOperationRegistry,
   type HeraOperationResult,
   type HeraOperations,

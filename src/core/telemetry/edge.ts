@@ -1,3 +1,4 @@
+import { randomHexId } from "../crypto/random-id.js"
 import { parseTraceparent } from "./traceparent.js"
 import { DEFAULT_HEAD_RATE, type HeraTelemetrySource } from "./types.js"
 
@@ -9,16 +10,6 @@ export interface HeraEdgeTraceContext {
   readonly sampled: boolean
   /** The trusted caller's span; absent for a fresh root. Its sampled flag is left out on purpose. */
   readonly parent?: { readonly traceId: string; readonly spanId: string } | undefined
-}
-
-/** `bytes` random bytes as lowercase hex, drawn again when all zero: W3C calls such an id invalid. */
-function randomHex(bytes: number): string {
-  for (;;) {
-    const drawn = crypto.getRandomValues(new Uint8Array(bytes))
-    if (drawn.some((byte) => byte !== 0)) {
-      return Array.from(drawn, (byte) => byte.toString(16).padStart(2, "0")).join("")
-    }
-  }
 }
 
 /**
@@ -38,8 +29,8 @@ export function resolveEdgeTraceContext(options: {
 }): HeraEdgeTraceContext {
   const parent = options.source === "internal" ? parseTraceparent(options.traceparent) : undefined
   return {
-    traceId: parent?.traceId ?? randomHex(16),
-    spanId: randomHex(8),
+    traceId: parent?.traceId ?? randomHexId(16),
+    spanId: randomHexId(8),
     sampled: (options.random ?? Math.random)() < (options.headRate ?? DEFAULT_HEAD_RATE),
     ...(parent !== undefined ? { parent: { traceId: parent.traceId, spanId: parent.spanId } } : {}),
   }

@@ -21,7 +21,7 @@ src/
 │   ├── cache/               # HeraCache: settled answers per isolate, TTL + negative TTL, stale windows (staleMs, staleIfErrorMs), LRU cap, optional store
 │   ├── telemetry/           # HeraTelemetry: per-invocation Effect Tracer + Logger, 48/32 ring, tail promotion, OTLP/JSON via waitUntil, scrubExceptionStack + fingerprint
 │   ├── object-store/        # HeraObjectStore: R2 over S3 (SigV4), etags, If-Match / If-None-Match, customMetadata
-│   ├── jws/                 # HeraJws: compact ES256 JWS under a keyring's current version, public JWK set, WebCrypto only
+│   ├── jws/                 # HeraJws: compact ES256 JWS under a keyring's current version, public JWK set, WebCrypto only; es256.ts is the only door to `effect/jose`
 │   ├── crypto/              # sha256Hex, constantTimeEqual: hash a token for storage and check a presented one (root and /core exports)
 │   ├── openapi/             # HeraOpenApi.document: OpenAPI 3.1.0 from Effect schemas (deterministic, one components pool)
 │   ├── hal/                 # HeraHal: HAL `_links` steering contract, LinksMode budgets (full/next/none), pure shapeHalResponse / shapeHalLinks, resolveNext (a chooser picks `next` from hydrated candidates, by key only)
@@ -29,7 +29,7 @@ src/
 │   ├── v1/                  # @sibylline-labs/hera/v1/descriptors: zero-overhead SRNs (`srn:wire:`), brands, (d)=>d descriptors
 │   └── http/                # HeraHttp whole-exchange timeout client, body-reader, retry-after, problem-response, graphql, oauth2/ (HeraOAuth2)
 ├── server/                  # Plane 2: Cloudflare Worker & Durable Object plane
-│   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool, HeraAgentEgress (AI Gateway allowlist + meter), HeraModelTiers
+│   ├── agent/               # @sibylline-labs/hera/agent: Hera.agent (Pi Durable host), Hera.agentTool (`recover`), capabilities (prompt slots, tool plans over an insert-only ledger), HeraAgentEgress (AI Gateway allowlist + meter), HeraModelTiers
 │   ├── agent/models/        # @sibylline-labs/hera/agent/models: HeraModelTiers (flash / general / frontier over `agents_model_tiers`), model ids and HeraAgentModelDial, the per-agent model dial (tiers.ts, model-id.ts and dial.ts import no Pi package)
 │   ├── agent/telemetry/     # @sibylline-labs/hera/agent/telemetry: HeraAgentTelemetry: Pi adapter, span records, scrub/GenAI-filter/export pipeline on core telemetry (subpath only, never in a barrel)
 │   ├── workflow/            # @sibylline-labs/hera/workflow: Hera.workflow (WorkflowEntrypoint class from Effects), Hera.nonRetryable, 1 MiB and event-type guards; the only importer of `cloudflare:workflows`, so never in a barrel
@@ -76,7 +76,7 @@ src/
    - `src/cli/**` must **never** import from `src/server/**` or `src/testing/**` (nor `cloudflare:workers`).
    - `src/index.ts` must **never** re-export `src/cli/**` or `src/testing/**`.
 3. **AST-Grep Guardrails (`rules/ast-grep/`)**:
-   - `hera-no-raw-effect-run`: `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/server/workflow/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
+   - `hera-no-raw-effect-run`: `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/server/workflow/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/crypto/token-hash.ts` (`sha256Hex` answers a Promise by contract), `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
    - `hera-agent-tool-via-hera`: Pi tool registrations (`ToolRegistration`, `defineTool`, `defineExtension`, `createRegistry`, raw `parameters` + `execute` literals) are built only in `src/server/agent/`; elsewhere use `Hera.agentTool`.
    - `hera-agent-sql-metered`: `storage.sql` is forbidden in `src/server/agent/` (the `LifecycleAlarmDriver` argument aside); pass `this.meteredSql`, so the SQL cost meter samples the statement.
    - `hera-no-effect-v3`: Legacy Effect v3 APIs (`Context.GenericTag`, `Effect.Service`, `Data.TaggedError`, `Schema.struct`, `@effect/schema`) are forbidden.
@@ -85,14 +85,19 @@ src/
    - `hera-cli-manifest-pure`: `src/cli/manifest/` imports only its own siblings, so `--help` and completion load no handler and no `effect`.
    - `hera-no-global-fetch-mutation`: no assignment to `globalThis.fetch` / `global.fetch` / `window.fetch` / `self.fetch` (or `Object.assign` / `Object.defineProperty` onto the global) in production code; thread payload changes through `HeraCli.hookPoint` + `HeraCli.hook`.
    - `hera-alarm-via-driver`: `setAlarm` / `getAlarm` / `deleteAlarm` (any literal spelling) are forbidden in `src/` outside `src/server/durable-object/alarm-driver.ts` and `src/testing/`; every alarm arm, read and clear goes through the object's `AlarmDriver`.
+   - `hera-no-span-private-events`: no read of a span's private `_events` field in `src/`; read `span.events` on a `Tracer.NativeSpan`.
    - `hera-no-isolate-state`: no module-scope `let` / `var` or empty `Map` / `Set` / `WeakMap` / `WeakSet` accumulator in `src/core/**`; hold state in the object a factory returns.
    - `hera-no-hand-rolled-ctx`: Do not construct manual `Layer.succeed(HeraCtx, ...)` mocks in tests; use `HeraTest.layer(...)`.
    - `hera-is-pattern-needs-u-flag`: `Schema.isPattern` regex literals need the `u` flag (flags must match `/^[dg]*uy?$/`), or effect drops the pattern from the exported JSON Schema.
    - `hera-callback-answer-via-helper`: no `Effect.isEffect` (any spelling) or `instanceof Promise` in `src/` outside `src/core/fn/callback-result.ts`; a Workers RPC promise answers true to the first and false to the second, so sort a callback's answer with `isThenable` / `isEffectResult` / `liftCallbackResult`.
-4. **Documentation Parity**:
+4. **Effect Lint Policy (`tsconfig.effect.json`)**:
+   - `bun run lint:effect` runs the `@effect/tsgo` rules over `src/`. The policy names every rule the installed version ships as `error`, `warning` or `off` (both `error` and `warning` fail); `scripts/effect-lint-policy.ts` fails on a missing, unknown or softer entry, so an upgrade answers for its new rules.
+   - `apiStabilityLeak`: no exported type exposes an `@stability unstable` or `experimental` Effect type. A deliberate internal use is named in `allowedUnstableApis`, under `overrides` for the paths that wrap it: `effect/crypto` in `src/core/crypto/` and `src/core/jws/`, `effect/jose` in `src/core/jws/`. Import the Hera wrapper anywhere else.
+   - An exception in source is `// @effect-diagnostics-next-line <rule>:off` under a line giving its reason.
+5. **Documentation Parity**:
    - Any new public export or subpath must update `README.md`, `docs/README.md`, and the corresponding guide under `docs/guides/`.
    - `test/hygiene/repo-layout.test.ts` verifies that all required docs exist and every relative markdown link resolves.
-5. **Public Tree**:
+6. **Public Tree**:
    - The public tree is `git archive <ref>`: every tracked file except the `export-ignore` paths in `.gitattributes` (write them in the `/dir/**` form). Shipped files carry no tracker key (`ABC-123` shape outside public standards), no private register label (`PRD-…`, `NFR-…`), no private-org URL and no internal product name. Provenance belongs in the tracker and the PR, not in code prose.
    - `test/hygiene/public-tree.test.ts` scans every shipped file and prints `path:line [rule]`. Internal names and private tracker prefixes are held as SHA-256 digests; add one with `printf '%s' <name> | shasum -a 256`.
    - `.gitleaks.toml` is the default rules with no allowlist: every scanner-shaped test fixture is assembled at run time (`test/fixtures/provider-tokens.ts` or a `join`), so no source line holds a whole token; CI runs gitleaks over the archived tree.
@@ -103,6 +108,6 @@ Always run all three gates before committing or opening a PR:
 
 ```bash
 bun run typecheck   # tsc --noEmit
-bun run lint        # tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests
+bun run lint        # tsc --noEmit, lint:effect (tsconfig.effect.json), ast-grep scan and ast-grep test
 bun run test        # vitest run
 ```

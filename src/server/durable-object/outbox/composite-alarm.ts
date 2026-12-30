@@ -5,7 +5,7 @@ import { summarizeRedactedReason } from "../sql/storage-adapter.js"
 import { HeraSqlError, type SyncEffect } from "../types.js"
 import { type HeraOutboxDrainResult, type HeraOutboxOrdering } from "./types.js"
 import { clampAlarmAt, computeCompositeAlarmAt } from "./alarm-slot.js"
-import { liftCallbackResult } from "../../../core/fn/callback-result.js"
+import { runCallback } from "../../../core/fn/callback-result.js"
 import { clearDomainAlarmMeta, readDomainAlarmAt } from "./store.js"
 
 /**
@@ -70,12 +70,7 @@ export function runCompositeAlarmEffect(options: {
     const domainDueAt = readDomainAlarmAt(storage.sql)
     if (domainDueAt !== null && domainDueAt <= nowMs) {
       clearDomainAlarmMeta(storage)
-      const hookExit = yield* Effect.exit(
-        Effect.try({
-          try: () => options.onDomainAlarm(nowMs),
-          catch: (err) => err,
-        }).pipe(Effect.flatMap((res) => liftCallbackResult(res)))
-      )
+      const hookExit = yield* Effect.exit(runCallback(() => options.onDomainAlarm(nowMs)))
       if (!options.isInitialized()) {
         return
       }
@@ -127,7 +122,7 @@ export function runCompositeAlarmEffect(options: {
         yield* Effect.tryPromise({
           try: () => options.arm(recoveryAt),
           catch: () => undefined,
-        }).pipe(Effect.catch(() => Effect.void))
+        }).pipe(Effect.ignore)
       })
     )
   )

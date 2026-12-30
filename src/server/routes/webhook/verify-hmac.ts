@@ -2,10 +2,10 @@
  * `HeraWebhook.verifyHmac`: verify a signed webhook delivery and hand back its raw body.
  *
  * Invariants:
- *  - Digests are compared only by `crypto.subtle.verify`, which is constant time. Never `===`,
- *    a byte loop or any other compare of two digests: a caller that learns how many leading bytes
- *    matched can forge a signature one byte at a time. Every key is verified (no early exit), so
- *    the timing does not say which key matched.
+ *  - Digests are compared only by `hmacVerifyEach` (`crypto.subtle.verify`), which is constant time.
+ *    Never `===`, a byte loop or any other compare of two digests: a caller that learns how many
+ *    leading bytes matched can forge a signature one byte at a time. Every key is verified (no early
+ *    exit), so the timing does not say which key matched.
  *  - Order is cost order: body cap, then the signature's shape (before any key import), then the
  *    key set, then the HMAC, then the timestamp. A body `read` runs only on a verified body.
  *  - A header timestamp (its own header, or the one `parse` read from the signature header) is
@@ -21,6 +21,7 @@
  */
 import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
+import { hmacVerifyEach } from "../../../core/crypto/hera-crypto.js"
 import { HeraError } from "../../../core/errors/index.js"
 import { fn } from "../../../core/fn/index.js"
 import { readBytesBounded } from "../../../core/http/index.js"
@@ -80,25 +81,6 @@ function assertOptions(options: HeraWebhookOptions): void {
       throw new Error("HeraWebhook.verifyHmac: timestamp.signed needs timestamp.payload, so the HMAC covers it")
     }
   }
-}
-
-async function verifyAny(
-  keys: ReadonlyArray<Uint8Array<ArrayBuffer>>,
-  hash: string,
-  signatures: ReadonlyArray<Uint8Array<ArrayBuffer>>,
-  body: Uint8Array<ArrayBuffer>
-): Promise<boolean> {
-  const results = await Promise.all(
-    keys.map(async (keyBytes) => {
-      const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash }, false, [
-        "verify",
-      ])
-      return Promise.all(
-        signatures.map((signature) => crypto.subtle.verify("HMAC", key, signature, body))
-      )
-    })
-  )
-  return results.flat().includes(true)
 }
 
 /**
@@ -167,11 +149,10 @@ export function verifyHmac(
       })
     }
 
-    const verified = yield* Effect.tryPromise({
-      try: () => verifyAny(keys, algo, signatures, signed),
-      catch: () => refuse("bad_signature"),
-    })
-    if (!verified) return yield* Effect.fail(refuse("bad_signature"))
+    const verdicts = yield* Effect.forEach(keys, (key) =>
+      hmacVerifyEach({ hash: algo, key, tags: signatures, data: signed }, () => refuse("bad_signature"))
+    )
+    if (!verdicts.flat().includes(true)) return yield* Effect.fail(refuse("bad_signature"))
 
     if (timestamp !== undefined) {
       const unit = timestamp.unit ?? "ms"

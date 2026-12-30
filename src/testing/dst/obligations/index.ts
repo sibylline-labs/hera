@@ -43,5 +43,6 @@ export {
 } from "./value-conservation/index.js";
 export { type DstAttestationV1, type ObligationKind, type ObligationRunOptions } from "./shared/attestation.js";
 export { sha256HexSync } from "./shared/sha256.js";
-export { DST_OBLIGATION_SUITES, type DstEntryAttestation, type DstObligationEntry } from "./registry.js";
+export { checkDstMutants } from "./mutants.js";
+export { DST_OBLIGATION_SUITES, type DstEntryAttestation, type DstMutant, type DstObligationEntry } from "./registry.js";
 export { type DstRegressionCorpus, type DstRegressionSeed, dstRegressionSeeds, parseDstRegressions } from "./regressions.js";

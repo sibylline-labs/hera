@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { inspect } from "node:util"
+import { describe, expect, it, vi } from "vitest"
 import { constantTimeEqual, sha256Hex } from "@sibylline-labs/hera/core"
 
 describe("sha256Hex", () => {
@@ -8,6 +9,15 @@ describe("sha256Hex", () => {
     const abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     expect(await sha256Hex("abc")).toBe(abc)
     expect(await sha256Hex(new Uint8Array([0x61, 0x62, 0x63]))).toBe(abc)
+  })
+
+  // admits: boundary-io: the digest runs over a secret, and a runtime's own error text may describe its input
+  it("rejects without the runtime's own error", async () => {
+    const digest = vi.spyOn(crypto.subtle, "digest").mockRejectedValue(new TypeError("runtime-detail"))
+    const failure = await sha256Hex("token").then(() => undefined, (error: unknown) => error)
+    digest.mockRestore()
+    expect(failure).toBeInstanceOf(Error)
+    expect(inspect(failure, { depth: 10, showHidden: true })).not.toContain("runtime-detail")
   })
 })
 

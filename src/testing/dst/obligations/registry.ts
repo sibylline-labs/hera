@@ -12,6 +12,19 @@ export type DstEntryAttestation = Omit<DstAttestationV1, "results"> & {
   readonly results: ReadonlyArray<Omit<DstAttestationV1["results"][number], "kind"> & { readonly kind: string }>;
 };
 
+/** A named defect of a suite, and the invariant that has to catch it. */
+export interface DstMutant {
+  readonly name: string;
+  readonly invariant: string;
+  readonly report: (options: ObligationRunOptions) => DstReport<DstMessage>;
+}
+
+const mutant = <M extends DstMessage>(name: string, invariant: string, run: (options: ObligationRunOptions) => DstReport<M>): DstMutant => ({
+  name,
+  invariant,
+  report: run as DstMutant["report"],
+});
+
 /** One obligation suite in the mode that must pass, runnable the same way whatever it checks. */
 export interface DstObligationEntry {
   /** The key of the suite in `dst-regressions.json`. */
@@ -24,6 +37,8 @@ export interface DstObligationEntry {
   readonly report: (options: ObligationRunOptions) => DstReport<DstMessage>;
   /** The same run, as an attestation. */
   readonly attest: (options: ObligationRunOptions) => DstEntryAttestation;
+  /** Broken variants of the suite. Each must fail on its invariant, so the suite is known to be able to fail. */
+  readonly mutants: ReadonlyArray<DstMutant>;
 }
 
 /** Every suite this directory holds, each in its passing mode. */
@@ -34,6 +49,9 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mode: "caller-projection",
     report: (o) => runPrivateFieldReport({ ...o, mode: "caller-projection" } satisfies PrivateFieldDstOptions) as DstReport<DstMessage>,
     attest: (o) => runPrivateFieldDst({ ...o, mode: "caller-projection" }),
+    mutants: [
+      mutant("vulnerable-post-filter", "response-independent-of-private-fields", (o) => runPrivateFieldReport({ ...o, mode: "vulnerable-post-filter" })),
+    ],
   },
   {
     name: "custody",
@@ -41,6 +59,9 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mode: "contained-pipeline",
     report: (o) => runCustodyReport({ ...o, mode: "contained-pipeline" } satisfies CustodyDstOptions) as DstReport<DstMessage>,
     attest: (o) => runCustodyDst({ ...o, mode: "contained-pipeline" }),
+    mutants: [
+      mutant("vulnerable-pipeline", "no-canary-in-prompt", (o) => runCustodyReport({ ...o, mode: "vulnerable-pipeline" })),
+    ],
   },
   {
     name: "value-conservation",
@@ -48,6 +69,11 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mode: "hardened-ledger",
     report: (o) => runValueConservationReport({ ...o, mode: "hardened-ledger" } satisfies ValueConservationDstOptions) as DstReport<DstMessage>,
     attest: (o) => runValueConservationDst({ ...o, mode: "hardened-ledger" }),
+    mutants: [
+      mutant("rounding-bug", "entries-balance", (o) => runValueConservationReport({ ...o, mode: "rounding-bug" })),
+      mutant("double-release-bug", "no-negative-balance", (o) => runValueConservationReport({ ...o, mode: "double-release-bug" })),
+      mutant("missing-reconcile-key-bug", "no-negative-balance", (o) => runValueConservationReport({ ...o, mode: "missing-reconcile-key-bug" })),
+    ],
   },
   {
     name: "actor-turn-fencing",
@@ -55,6 +81,10 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mode: "hardened-fence",
     report: (o) => runActorTurnFencingReport({ ...o, mode: "hardened-fence" } satisfies ActorTurnFencingDstOptions) as DstReport<DstMessage>,
     attest: (o) => runActorTurnFencingDst({ ...o, mode: "hardened-fence" }),
+    mutants: [
+      mutant("input-gate-reentry-bug", "no-stale-turn-reaches-rail", (o) => runActorTurnFencingReport({ ...o, mode: "input-gate-reentry-bug" })),
+      mutant("unkeyed-rail-bug", "at-most-one-mutation-per-intent", (o) => runActorTurnFencingReport({ ...o, mode: "unkeyed-rail-bug" })),
+    ],
   },
   {
     name: "errand-crash-recovery",
@@ -62,5 +92,9 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mode: "hardened-workflow",
     report: (o) => runErrandCrashRecoveryReport({ ...o, mode: "hardened-workflow" } satisfies ErrandCrashRecoveryDstOptions) as DstReport<DstMessage>,
     attest: (o) => runErrandCrashRecoveryDst({ ...o, mode: "hardened-workflow" }),
+    mutants: [
+      mutant("missing-reconcile-key-bug", "no-double-charge", (o) => runErrandCrashRecoveryReport({ ...o, mode: "missing-reconcile-key-bug" })),
+      mutant("orphaned-hold-bug", "converges-to-a-terminal-state", (o) => runErrandCrashRecoveryReport({ ...o, mode: "orphaned-hold-bug" })),
+    ],
   },
 ];

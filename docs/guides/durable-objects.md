@@ -239,7 +239,7 @@ a number already sent.
 
 ## 4. The Composite Alarm
 
-`TenantDurableObject` and `KeyedDurableObject` multiplex five schedules into Cloudflare's single alarm slot: the outbox, the state outbox (`tx.stageState`, below), the domain alarm (`scheduleDomainAlarm(atMs)`, `cancelDomainAlarm()`, `protected onDomainAlarm(nowMs)`), the named jobs (§7) and the durable operations (§12). Each `alarm()` pass drains the outbox, then the state outbox, runs `onDomainAlarm` when its slot is due, runs the jobs and then the operations that are due, and re-arms the slot for the earliest next time. A failing `onDomainAlarm` does not stop the due jobs and operations from running in the same pass.
+`TenantDurableObject` and `KeyedDurableObject` multiplex five schedules into Cloudflare's single alarm slot: the outbox, the state outbox (`tx.stageState`, below), the domain alarm (`scheduleDomainAlarm(atMs)`, `cancelDomainAlarm()`, `protected onDomainAlarm(nowMs)`), the named jobs (§7) and the durable operations (§12). Each `alarm()` pass drains the outbox, then the state outbox, runs `onDomainAlarm` when its slot is due, runs the jobs and then the operations that are due, deletes the operations whose retention ended, and re-arms the slot for the earliest next time. A failing `onDomainAlarm` does not stop the due jobs and operations from running in the same pass.
 
 - **The outbox drains in order by default.** With `outboxOrdering: "strict"` (the default), a pass sends only the due prefix of `_hera_outbox` in `(created_at, id)` order. A backed-off row holds back every row written after it, so a stream is delivered in the order it was written. `getNextOutboxRetryAt()` reports the head row's time, since nothing behind it can go first.
 - **Independent records.** With `outboxOrdering: "independent"`, a pass sends every due row, still oldest first, so a backed-off row holds nothing behind it, and `getNextOutboxRetryAt()` reports the earliest row's time. Use it when no sink depends on the order the records were written in.
@@ -951,18 +951,44 @@ export class OrgDO extends TenantDurableObject.configure<Env>({
 }
 ```
 
-- **The id is an idempotency key.** `(channel, id)` names one operation; `channel` defaults to `default`. Registering it again with the same `op` and payload, in any key order, changes nothing and answers the stored operation with `created: false`, whether it is pending, completed or failed. Another `op` or payload fails with `HeraOperationConflictError` (`idempotency_conflict`, 409). An unregistered `op`, or a payload its schema refuses, fails with `HeraOperationError`.
-- **Steps run once.** `ctx.memoize(stepKey, schema, effect)` stores the value of a finished step, and a later attempt answers it without running the effect. Give each step its own key. The value is written after the effect ran, so an attempt cut off in between runs that step again: pass the external call an idempotency key, as above. Stored steps are deleted when the operation settles.
+- **The id is an idempotency key.** `(channel, id)` names one operation; `channel` defaults to `default`. Registering it again with the same `op` and payload, in any key order, runs nothing and answers the stored operation with `created: false`, whether it is pending, completed or failed. Another `op` or payload fails with `HeraOperationConflictError` (`idempotency_conflict`, 409). An unregistered `op`, or a payload its schema refuses, fails with `HeraOperationError`.
+- **Steps run once.** `ctx.memoize(stepKey, schema, effect)` stores the value of a finished step, and a later attempt answers it without running the effect. Give each step its own key. The value is written after the effect ran, so an attempt cut off in between runs that step again: pass the external call an idempotency key, as above. Stored steps are deleted when the operation settles, except that one a deploy may still renew (below) keeps them.
 - **An attempt has a lease and a timeout.** It is counted before the handler runs. After `attemptTimeoutMs` (default 60 seconds, at most 14 minutes) it fails, an `Effect` handler is interrupted and `ctx.signal` aborts. A promise is not stopped by that, so pass the signal to `fetch`. An attempt lost with its instance comes back when its lease ends.
-- **A late attempt changes nothing.** Every write carries the operation's generation and attempt. An attempt that finishes after a newer one started, or after its id was purged and used again, stores no result and no step, and its next `memoize` fails before running the effect. An attempt that timed out is late at once, while the operation still waits out its backoff: a step that finishes then fails its caller and is run again by the next attempt.
+- **A late attempt changes nothing.** Every write carries the operation's generation and attempt. An attempt that finishes after a newer one started, after its budget was renewed, or after its id was purged and used again, stores no result and no step, and its next `memoize` fails before running the effect. An attempt that timed out is late at once, while the operation still waits out its backoff: a step that finishes then fails its caller and is run again by the next attempt.
 - **Failures.** A failed attempt is retried on `backoff` (1 second doubling to 300 seconds), counted from when it failed, and logs `hera.operations.retrying` at warn. After `maxAttempts` (default 20) the operation settles `failed` and logs `hera.operations.failed` at error: alert on it. To give up sooner, fail with `new HeraOperationFatalError({ reason })`, or answer `false` from `isRetryable(error)`. A result or step value that its own schema refuses also fails for good, because the work behind it has already run.
+- **A deploy can renew a spent budget.** Give the object the version of its code, `deployVersion: env.CF_VERSION_METADATA?.id` with a version metadata binding, and an operation that failed only because `maxAttempts` ran out is tried again when that version changes. It gets a full budget and a new `ctx.generation`, keeps its finished steps, and logs `hera.operations.renewed` at warn. This happens on the object's next wake, or at once when the budget began under an earlier version. A restart under the same version renews nothing, so a crash loop stays bounded. A fatal or non-retryable failure is never renewed, and neither is one that ran out while no `deployVersion` was set. An operation still pending when you first set `deployVersion` counts as begun under an earlier version, so it gets one more budget. An object nothing calls does not wake for a deploy.
+- **A large payload is stored apart.** Below 2 KiB the canonical JSON (RFC 8785) sits in the operation's row. From 2 KiB the row holds its SHA-256 digest, and the bytes go in chunks of up to 1 MiB, so a payload may exceed SQLite's 2 MB limit on one value. A repeated id is then compared by digest. The digest is checked before each run, and a mismatch fails the operation without calling the handler. The chunks are deleted with the row and never before it.
 - **What is stored and logged.** The payload, result and step values are stored as JSON and never logged. A failure's reason is redacted, then stored and logged. The channel and id are logged, so keep secrets out of them.
 - **Results.** `this.operations.getOperationResult(op, id, channel?)` answers `{ status: "not_found" }`, `{ status: "pending", attempt, nextAttemptAt, lastError }`, `{ status: "completed", result }` or `{ status: "failed", error }`. An id held by another `op` is `not_found`. The `declare` line above types the names and results.
-- **Retention.** Settled operations stay until you purge them. `this.operations.purgeOperationsBefore(cutoffMs, channel?)` deletes one channel's operations that settled before the cutoff and answers how many; without a channel it purges `default`. A pending operation is never purged. Run it from a cron job (§7). A purged id can be registered again, which is also how a failed operation is run afresh.
+- **Retention.** A completed operation whose definition sets `retentionMs` deletes itself on the alarm once that long has passed since it completed or was last enqueued again, whichever is later. After that the same id runs anew, so set it longer than any caller keeps retrying. The window is written when the operation completes or is enqueued again, so adding, changing or removing `retentionMs` does not touch the rows already completed until then: purge an old backlog. Failed operations, and completed ones without `retentionMs`, stay until you purge them. `this.operations.purgeOperationsBefore(cutoffMs, channel?)` deletes one channel's operations that settled before the cutoff and answers how many; without a channel it purges `default`. A pending operation is never purged. Run it from a cron job (§7). A purged id can be registered again, which is also how a failed operation is run afresh.
 - **Order.** A pass runs operations last, longest due first, `alarmJobConcurrency` at a time and at most `outboxBatchSize` a pass.
 - **Use it inside `transactWithOutbox`,** which arms the alarm for it. An operation registered in a plain `transactSync` waits for the next arm or wake.
 
-An operation whose handler is missing (a rollback to an older build) is retried like any failure, so rolling forward completes it. An object that existed before this feature gains the tables on its next wake.
+An operation whose handler is missing (a rollback to an older build) is retried like any failure, so rolling forward completes it. An object that existed before this feature gains the tables on its next wake. A build from before payloads were split cannot read one of 2 KiB or more: its attempts fail without calling the handler until it settles `failed`, and rolling forward does not renew it. After such a rollback, purge those ids and register them again.
+
+```ts
+import * as Schema from "effect/Schema";
+import { HeraOperation, TenantDurableObject } from "@sibylline-labs/hera/durable-object";
+
+interface Env {
+  readonly CF_VERSION_METADATA?: { readonly id?: string };
+}
+
+export class ImportDO extends TenantDurableObject<Env> {
+  static readonly operations = {
+    importRows: HeraOperation.define({
+      payload: Schema.Array(Schema.String),
+      result: Schema.Number,
+      retentionMs: 7 * 86_400_000,
+      run: (rows) => rows.length,
+    }),
+  };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env, { service: "import-do", deployVersion: env.CF_VERSION_METADATA?.id });
+  }
+}
+```
 
 ## 13. Cached Values That Outlive the Isolate (`HeraDurableCache`)
 

@@ -89,7 +89,7 @@ src/
 │   │   ├── types.ts                          # HeraObjectStoreClient, HeraStoredObject, get/head/list results
 │   │   ├── r2-s3.ts                          # HeraObjectStore.r2S3: R2 over the S3 endpoint, on HeraHttp.requestBytes
 │   │   ├── credentials.ts                    # credentialsFromApiToken (token id + SHA-256 of the token)
-│   │   ├── sigv4.ts                          # signSigV4 over WebCrypto
+│   │   ├── sigv4.ts                          # signSigV4 (an Effect) over crypto/hera-crypto.ts
 │   │   ├── s3-xml.ts                         # ListObjectsV2 and <Error><Code> parsers
 │   │   ├── metadata.ts                       # key / customMetadata checks, x-amz-meta-* mapping, etag quoting
 │   │   └── errors.ts                         # upstream failures → precondition_failed / rate_limited / upstream_error
@@ -97,11 +97,12 @@ src/
 │   │   ├── index.ts                          # HeraJws namespace
 │   │   ├── types.ts                          # HeraJwsSigner, HeraJwsSignInput, HeraJwks, HeraJwsPublicJwk
 │   │   ├── signer.ts                         # HeraJws.signer: keyring status → kid, jwks, sign
-│   │   ├── keys.ts                           # P-256 PKCS#8 import: public JWK, non-extractable signing key
-│   │   └── compact.ts                        # Compact ES256 serialization over WebCrypto
+│   │   └── es256.ts                          # The door to effect/jose: P-256 PKCS#8 import, public JWK, compact ES256 signer
 │   ├── crypto/                               # Token hashing and compare, exported from the root and /core
 │   │   ├── index.ts                          # barrel: sha256Hex, constantTimeEqual
-│   │   └── token-hash.ts                     # sha256Hex over WebCrypto, constantTimeEqual, bytesToHex (internal)
+│   │   ├── hera-crypto.ts                    # The door to effect/crypto (internal): SHA-256, HMAC chain, HMAC verify, sealed()
+│   │   ├── random-id.ts                      # randomHexId (internal): a non-zero random trace or span id
+│   │   └── token-hash.ts                     # sha256Hex, constantTimeEqual
 │   ├── openapi/                              # HeraOpenApi
 │   │   ├── index.ts                          # HeraOpenApi namespace
 │   │   ├── types.ts                          # HeraOpenApiOperation, HeraOpenApiSpec, HeraOpenApiDocument
@@ -154,8 +155,9 @@ src/
 │   │   ├── errors.ts                         # agent_tool_input_invalid, agent_model_refused, agent_egress_host_denied, agent_egress_unconfigured
 │   │   ├── models/                           # @sibylline-labs/hera/agent/models (no Pi import): tiers (HeraModelTiers: the tier table, efforts), model-id (ids, levels, checks), dial (HeraAgentModelDial); catalog (the pi-ai rows, agent plane only)
 │   │   ├── egress/                           # config (gateway route, headers), allowlist, provider-chunk, metered-streams, thinking (level on the wire), sign-history (unsigned tool calls), meter, egress
+│   │   ├── capability/                       # types (HeraAgentCapability, prompt chunks, tool plans), compose (folds capabilities into tools, slots and planners)
 │   │   ├── tool/                             # agent-tool (Hera.agentTool, branded HeraAgentTool), registration (the only Pi ToolRegistration builder)
-│   │   ├── host/                             # agent-host (Hera.agent), agent-object (HeraAgentObject, the class it binds), types, run-models (_hera_agent_run_models), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
+│   │   ├── host/                             # agent-host (Hera.agent), agent-object (HeraAgentObject, the class it binds), types, build-harness (registry, hooks and models of one open), sealed-harness, run-models (_hera_agent_run_models), prompt-chunks (_hera_agent_prompt_chunks), plan-ledger (_hera_agent_tool_plans), tool-gate (beforeTool), after-tool (recover, cancelled waits), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
 │   │   └── telemetry/                        # @sibylline-labs/hera/agent/telemetry (not in the root barrel): types, span, content-keys, scrub-span, genai-filter, otlp, pipeline, genai-map, carrier, pi-adapter, agent-telemetry
 │   ├── workflow/
 │   │   ├── index.ts                          # @sibylline-labs/hera/workflow (not in the root barrel): Hera (fn, workflow, nonRetryable)
@@ -205,10 +207,14 @@ src/
 │   │   ├── operations/
 │   │   │   ├── index.ts                      # HeraOperation.define and the public types
 │   │   │   ├── types.ts                      # HeraOperationDefinition / Context / Result, HeraOperations, the three errors
-│   │   │   ├── schema.ts                     # _hera_operations, its memos and generation odometer DDL; defaults
+│   │   │   ├── schema.ts                     # _hera_operations, its memos, input chunks and generation odometer DDL; added columns; defaults
 │   │   │   ├── canonical-json.ts             # Key-sorted JSON a repeated enqueue is compared by
 │   │   │   ├── codec.ts                      # Values to and from stored JSON through a schema, value-stripped errors
-│   │   │   ├── store.ts                      # Rows: insert, due batch, claim, fenced settlement, purge
+│   │   │   ├── store.ts                      # Rows: insert, due batch, claim, fenced settlement
+│   │   │   ├── input.ts                      # A payload inline below 2 KiB, else its digest and chunks
+│   │   │   ├── sha256.ts                     # Synchronous SHA-256, for a digest inside a transaction
+│   │   │   ├── retention.ts                  # retentionMs expiry; deletes a row with its steps and input
+│   │   │   ├── renewal.ts                    # Fresh budget and generation when deployVersion changes
 │   │   │   ├── memo.ts                       # ctx.memoize: fenced step values
 │   │   │   ├── attempt.ts                    # One attempt: claim, timeout, settle, log lines
 │   │   │   └── operations.ts                 # The facade base-do.ts holds: enqueue, result, purge, the due pass
@@ -230,6 +236,7 @@ src/
 │   │   │   ├── send-chunks.ts                # Queue limits, UTF-8 sizing, pure sendBatch chunk planner
 │   │   │   └── drainer.ts                    # Outbox due-prefix drainer & default queue sink
 │   │   ├── sql/
+│   │   │   ├── ensure-columns.ts             # Adds the missing columns of a table created earlier
 │   │   │   ├── sql-cost.ts                   # SQL cost meter and meteredSql: raw storage.sql, sampled per statement
 │   │   │   ├── storage-adapter.ts            # Cloudflare SqlStorage cursor normalizer
 │   │   │   └── sync-tx.ts                    # SyncTx synchronous transaction token & async-yield guard

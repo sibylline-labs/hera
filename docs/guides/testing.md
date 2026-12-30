@@ -325,6 +325,18 @@ it("refuses a guarded route with 403 problem+json", async () => {
 });
 ```
 
+### Spies (`HeraTest.spy`)
+
+`HeraTest.spy` is [`effect/testing/Spy`](https://effect.website) (stability `unstable`). `HeraTest.spy.make(fn)` records a function's calls; `HeraTest.spy.effect(fn)` also records every run of the Effects it returns. Read them back with `calls`, `args` and `runs`. Create a spy inside the test, or inside `Layer.sync`, so tests never share a history.
+
+```ts
+import { HeraTest } from "@sibylline-labs/hera/testing";
+
+const double = HeraTest.spy.make((n: number) => n * 2);
+double(2);
+HeraTest.spy.args(double); // [[2]]
+```
+
 ## 5. Capturing Telemetry (`HeraTest.telemetry`)
 
 `HeraTest.telemetry(options?)` (`makeTestTelemetry`) builds a real `HeraTelemetry` wired to an in-memory OTLP host. Everything a production export runs still runs: scrubbing, tail-promotion, OTLP encoding and the POST through `HeraHttp`; only the network is replaced, so a test needs no fetch mock. It returns `{ telemetry, sink, fetch, waitUntil, hook, reports, posts, spans(), logs(), settle() }`. `spans()` and `logs()` decode what was posted, with attributes and the batch's `resource` as plain records. Defaults are `environment: "test"` and `sampling.headRate: 1`; pass `sampling: { headRate: 0 }` to see only what tail-promotion keeps. Any other `HeraTelemetryConfig` field overrides. Pass `hook` to a Hera boundary, or `sink`, `fetch` and `waitUntil` to `HeraAgentTelemetry.make` to capture agent spans through the same host.
@@ -433,6 +445,20 @@ A step carries at most one fault, and a quarter of them carry one. Set `faults: 
 
 **Options.** `runDst(suite, { seeds: { start, count }, regressionSeeds, reproCommand })` runs 250 seeds from 1 by default, after any `regressionSeeds`. The report has `status`, `seedsRun`, `seedRange`, `regressionSeedsPassed`, `durationMs` and `shrunkCounterexample`.
 
+**Drawn trajectories.** `context.generate(arbitrary)` draws a value inside a handler, such as the tool calls a model asks for. The draws are recorded as a choice stream in `run.choices`, replayed by `replayDstPlan` from `plan.choices`, and shrunk towards 0 after the steps and faults. Build arbitraries with `DstArb` (`int`, `boolean`, `element`, `oneOf`, `array`, `record`, `map`) and put the simplest option first.
+
+```ts
+import { DstArb } from "@sibylline-labs/hera/testing/dst";
+
+export const toolCalls = DstArb.array(
+  DstArb.record({ tool: DstArb.element(["read", "pay"]), amount: DstArb.int(0, 1_000) }),
+  { maxLength: 6 },
+);
+// in a handler: for (const call of context.generate(toolCalls)) { ... }
+```
+
+**Step limits.** A run still going after 20,000 slices violates `quiesces`. A suite whose workload never rests sets `maxSlices`: a run that reaches it stops with `bounded: true`, `settled` is not checked, and the report's `status` is `"bounded"` with the seeds in `boundedSeeds`. That is not a pass: `assertDstPassed` throws unless given `{ allowBounded: true }`, and an attestation reads `fail`.
+
 ### Over a Durable Object's storage, or in a browser
 
 The subpath imports nothing from `node:*`, `cloudflare:workers` or effect, so a suite that runs in CI also runs in a page. Storage is the `DoStorage` interface: `makeMemoryDoStorage()` by default, or `makeSqlDoStorage(state.storage)` over a Durable Object's SQLite. Both hold JSON values only. A suite that waits on promises runs with `runDstAsync`; an Effect is one, through `runTest`.
@@ -488,6 +514,8 @@ console.log(leaks.results[0]?.status, held.results[0]?.status, ledger.results[0]
 A `mode` is a fixture, not a deployment: the obligations prove the fuzzer finds each leak class and stays quiet on the hardened shape, so a verifier can trust a pass.
 
 Every runner also takes `regressionSeeds`: seeds that failed before. They run ahead of the fresh seeds, and each one that passes lands in `regressionSeedsPassed` of the attestation. `DST_OBLIGATION_SUITES` lists the five suites in the mode that must pass (`name`, `kind`, `mode`, `report`, `attest`), so a caller runs them all the same way.
+
+**Mutants.** Every entry of `DST_OBLIGATION_SUITES` names `mutants`: broken variants, each with the invariant that must catch it. `bun run dst:regressions` runs them through `checkDstMutants` and fails when a suite names none, a mutant passes, or it trips another invariant. Add one with each new suite.
 
 **The regression corpus and the nightly deep fuzz.** `dst-regressions.json` at the repository root is `dst-regressions@1`: per suite name, the seeds that exposed a bug (`{ seed, invariant }`), checked in. `parseDstRegressions` validates one (a repeated seed, a negative seed or a missing invariant throws) and `dstRegressionSeeds(corpus, suite)` lists a suite's seeds; both are pure, so the caller reads the file. `bun run dst:regressions` runs every suite with its corpus seeds first and fails unless each seed passed, and CI runs it before typecheck, lint and tests. `.github/workflows/dst-nightly.yml` runs 10,000 fresh seeds per suite each night, starting at a different seed each day, with the corpus first. A failure prints the shrunk trace and writes the `[DST]` issue payload (title `[DST] <suite>:<invariant>`, the repro `DST_SEED=<n> bun test --dst-seed=<n>`, the trace, the corpus line to add) to the `dst-failures-<suite>` artifact. `bun scripts/dst.ts file --from <file>` files it with `LINEAR_API_KEY` and `LINEAR_TEAM_ID`, or adds the seed as a comment on the open issue with the same title; `--dry-run` sends nothing, and `bun scripts/dst.ts file-dry-run` proves the path on a fixture that fails.
 

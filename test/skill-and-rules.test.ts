@@ -7,7 +7,7 @@ const repoRoot = resolve(import.meta.dirname, "..");
 
 describe("Dune ast-grep ruleset & hera-sdk skill", () => {
   // admits: boundary-io: a rule file or its rule-tests missing from rules/ast-grep, which the scan would skip silently.
-  it("declares sgconfig.yml and all 7 canonical ast-grep rules + rule-tests", () => {
+  it("declares sgconfig.yml and all canonical ast-grep rules + rule-tests", () => {
     const sgConfigPath = resolve(repoRoot, "sgconfig.yml");
     expect(existsSync(sgConfigPath)).toBe(true);
     const sgConfig = readFileSync(sgConfigPath, "utf8");
@@ -29,6 +29,7 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       "hera-is-pattern-needs-u-flag",
       "hera-agent-sql-metered",
       "hera-callback-answer-via-helper",
+      "hera-no-span-private-events",
     ] as const;
 
     for (const ruleId of expectedRules) {
@@ -58,7 +59,7 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       cwd: repoRoot,
       encoding: "utf8",
     });
-    expect(testOut).toContain("14 passed; 0 failed");
+    expect(testOut).toContain("15 passed; 0 failed");
   });
 
   it("ships skills/hera-sdk/SKILL.md with YAML frontmatter, # WRONG / # RIGHT pairs for all 6 surfaces, and migration guide", () => {

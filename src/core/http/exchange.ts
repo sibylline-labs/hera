@@ -103,6 +103,8 @@ export function exchange<A>(
     Effect.sync(() => {
       const controller = new AbortController()
       let timedOut = false
+      // Aborts the fetch from outside the fiber; `cleanup` clears it.
+      // @effect-diagnostics-next-line globalTimersInEffect:off
       const timer = setTimeout(() => {
         timedOut = true
         controller.abort(TIMEOUT_REASON)

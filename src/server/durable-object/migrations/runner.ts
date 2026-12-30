@@ -1,5 +1,6 @@
 import { HERA_INTERNAL_DDL } from "../outbox/schema.js"
 import { ensureOutboxTraceColumns } from "../outbox/trace-column.js"
+import { ensureOperationColumns } from "../operations/schema.js"
 import { hasSqlTable, summarizeRedactedReason } from "../sql/storage-adapter.js"
 import {
   type HeraAppliedMigration,
@@ -59,6 +60,7 @@ export function applyStorageInitialization(
     ctx.storage.sql.exec(ddl).toArray()
   }
   ensureOutboxTraceColumns(ctx.storage.sql)
+  ensureOperationColumns(ctx.storage.sql)
 
   const appliedAt = now()
   if (ledgerIsNew) {

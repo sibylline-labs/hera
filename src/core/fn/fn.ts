@@ -15,6 +15,7 @@ export type HeraFnHandler<Args extends ReadonlyArray<unknown>, A, E, R> = (
  *
  * Supports both curried `Hera.fn("Service.op")(function*(...) { ... })` /
  * `Hera.fn("Service.op")((...) => Effect)` and direct `Hera.fn("Service.op", (...) => Effect)`.
+ * The curried form takes `captureStackTrace: false` to skip the call-site capture on a hot path.
  */
 export function fn<Args extends ReadonlyArray<unknown>, A, E, R>(
   name: string,
@@ -22,7 +23,7 @@ export function fn<Args extends ReadonlyArray<unknown>, A, E, R>(
 ): (...args: Args) => Effect.Effect<A, E, R>
 export function fn(
   name: string,
-  options?: SpanOptionsNoTrace
+  options?: SpanOptionsNoTrace & { readonly captureStackTrace?: boolean | undefined }
 ): Effect.fn.Traced
 export function fn(
   name: string,
@@ -30,7 +31,7 @@ export function fn(
     | ((
         ...args: ReadonlyArray<never>
       ) => Effect.Effect<unknown, unknown, unknown>)
-    | SpanOptionsNoTrace
+    | (SpanOptionsNoTrace & { readonly captureStackTrace?: boolean | undefined })
 ): unknown {
   if (typeof bodyOrOptions === "function") {
     return (...args: ReadonlyArray<never>) =>

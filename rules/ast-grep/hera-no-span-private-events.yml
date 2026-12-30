@@ -1,0 +1,32 @@
+id: hera-no-span-private-events
+language: TypeScript
+severity: error
+message: >-
+  Do not read a span's private `_events` field. Hera builds its spans as `Tracer.NativeSpan`;
+  read the public `span.events`.
+note: >-
+  Matches `_events` in any literal spelling: member access, string or template subscripts,
+  destructuring patterns and exact string literals. A key built at runtime is not caught.
+files:
+  - "src/**/*.ts"
+rule:
+  any:
+    - kind: member_expression
+      has:
+        field: property
+        kind: property_identifier
+        regex: ^_events$
+    - kind: shorthand_property_identifier_pattern
+      regex: ^_events$
+    - kind: pair_pattern
+      has:
+        field: key
+        regex: ^["']?_events["']?$
+    - kind: object_assignment_pattern
+      has:
+        kind: shorthand_property_identifier_pattern
+        regex: ^_events$
+    - kind: string
+      regex: ^["']_events["']$
+    - kind: template_string
+      regex: ^`_events`$

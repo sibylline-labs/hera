@@ -1,3 +1,4 @@
+import * as Spy from "effect/testing/Spy";
 import {
   makeTestCtx,
   makeTestCtxLayer,
@@ -57,6 +58,7 @@ export const HeraTest = {
   objectStore: makeTestObjectStore,
   makeTestObjectStore,
   flags: makeTestFlags,
+  spy: Spy,
   telemetry: makeTestTelemetry,
   makeTestTelemetry,
   makeTestFlags,

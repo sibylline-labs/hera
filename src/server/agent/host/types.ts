@@ -1,6 +1,7 @@
 import type { HeraManagedVariables } from "../../../core/config/managed-variables.js"
 import type { TenantDurableObject } from "../../durable-object/tenant-do.js"
 import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
+import type { HeraAgentCapability, HeraAgentToolDecision, HeraAgentWaitingTool } from "../capability/types.js"
 import type { HeraAgentEgressConfig } from "../egress/config.js"
 import type { HeraAgentModelDial } from "../models/dial.js"
 import type { HeraAgentRunModel } from "../models/model-id.js"
@@ -20,6 +21,8 @@ export interface HeraAgentDef<Env> {
   readonly instructions: string
   /** The tools, built once per open. Only `Hera.agentTool` builds a `HeraAgentTool`. */
   readonly tools: (host: HeraAgentHost<Env>) => ReadonlyArray<HeraAgentTool>
+  /** Tools, prompt slots and tool plans composed in order, built once per open. */
+  readonly capabilities?: ((host: HeraAgentHost<Env>) => ReadonlyArray<HeraAgentCapability>) | undefined
   /**
    * The managed-variable reader (`HeraConfig.dialReaders().reader(...)`) each new run's model is read
    * through. Omitted, every run uses the session's model, which starts as `model`.
@@ -71,5 +74,12 @@ export interface HeraAgentSubmit {
 export interface HeraAgentHost<Env> extends TenantDurableObject<Env> {
   submit(input: HeraAgentSubmit): Promise<HeraAgentReceipt>
   cancel(input: { readonly operationId: string; readonly session?: string | undefined }): Promise<{ readonly cancelled: boolean }>
+  /** The calls a `waiting` plan holds, oldest first. */
+  waitingTools(): Promise<ReadonlyArray<HeraAgentWaitingTool>>
+  /**
+   * Answers a held call and wakes its run. The first decision stands: `accepted` is `false` for a call
+   * that has one or is not waiting. It checks no caller; the door that exposes it does.
+   */
+  decideTool(decision: HeraAgentToolDecision): Promise<{ readonly accepted: boolean }>
   dispose(): Promise<void>
 }

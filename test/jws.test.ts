@@ -1,11 +1,15 @@
 import { inspect } from "node:util"
 import * as Effect from "effect/Effect"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { HeraConfig, HeraError, HeraJws } from "../src/index.js"
-import { freshKey, verifyWithNode } from "./fixtures/p256-keyring.js"
+import { freshKey, freshKeyWithoutPoint, verifyWithNode } from "./fixtures/p256-keyring.js"
 
 const KEY = "ISSUER_KEYRING"
 const signerOf = (ring: string | undefined) => HeraJws.signer(HeraConfig.keyring({ [KEY]: ring }, KEY))
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe("HeraJws.signer", () => {
   // admits: algorithmic: signing under the first or last listed key, or a kid that names another one, breaks every
@@ -39,6 +43,30 @@ describe("HeraJws.signer", () => {
       expect(verified?.payload === payload).toBe(true)
       expect(verified?.header).toEqual({ alg: "ES256", kid: "v1", typ: "example+jws" })
     }
+  })
+
+  // admits: boundary-io: a key parser in front of WebCrypto can refuse a key every runtime imports, which takes a
+  // working issuer down on upgrade
+  it("signs with a key whose PKCS#8 omits the public point", async () => {
+    const key = freshKeyWithoutPoint()
+    const signer = await Effect.runPromise(signerOf(`v1:${key.hex}`))
+    const jws = await Effect.runPromise(signer.sign({ payload: "{}", typ: "JWT" }))
+    expect(verifyWithNode(jws, key.publicKey)).toBeDefined()
+    expect(verifyWithNode(jws, signer.jwks.keys[0]!)).toBeDefined()
+  })
+
+  // admits: boundary-io: Effect rethrows a runtime error whose name it does not know as a defect that holds it, past
+  // any typed error mapping; only running it shows that
+  it.each(["importKey", "exportKey", "sign"] as const)("drops an unfamiliar runtime error from %s", async (method) => {
+    const ring = `v1:${freshKey().hex}`
+    const fault = () => Promise.reject(new TypeError("runtime-detail"))
+    const program = Effect.flatMap(signerOf(ring), (signer) => signer.sign({ payload: "{}", typ: "JWT" }))
+    vi.spyOn(crypto.subtle, method).mockImplementation(fault)
+    const exit = await Effect.runPromiseExit(program)
+    expect(inspect(exit, { depth: 20, showHidden: true })).not.toContain("runtime-detail")
+    const error = await Effect.runPromise(Effect.flip(program))
+    expect(error).toMatchObject({ _tag: "HeraConfigError", status: "invalid", envKey: KEY })
+    expect(error.cause).toBeUndefined()
   })
 
   // admits: boundary-io: WebCrypto exports the private `d` beside x and y, and the keys come from it at run time

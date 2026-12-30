@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { readEventDescriptors } from "@sibylline-labs/pragma/static"
+import { readEventDescriptors } from "pragma-v0/static"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import { describe, expect, it } from "vitest"

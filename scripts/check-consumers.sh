@@ -45,19 +45,32 @@ if (seen.some((t) => t !== "function")) throw new Error(`a subpath did not resol
 console.log(`bun ${Bun.version}: 5 subpaths load`);
 '
 
+# The lowest effect the manifest accepts, so both installs prove the floor.
+effect_floor="$(node -p 'require(process.argv[1]).dependencies.effect.replace(/^\^/, "")' "$repo/package.json")"
+
 echo "== npm: $(basename "$tarball")"
 app="$out/npm"
 mkdir -p "$app"
 cd "$app"
 echo '{"name":"consumer","private":true,"type":"module"}' > package.json
-npm install --no-audit --no-fund --ignore-scripts --loglevel=error "$tarball" effect@4.0.6
+npm install --no-audit --no-fund --ignore-scripts --loglevel=error "$tarball" "effect@$effect_floor"
 cp "$repo/test/consumers/node/check.mjs" check.mjs
 printf '%s' "$smoke" > smoke.ts
 node check.mjs
 node -e 'if (typeof require("@sibylline-labs/hera/schema").HeraSchema.decode !== "function") process.exit(1)'
 bun smoke.ts
 
-pinned agents @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable @earendil-works/pi-telemetry \
+# `agents` declares an older Pi range than the pinned one, so an npm consumer needs these overrides
+# (docs/guides/agent.md); bun installs the set as it is.
+node -e '
+const fs = require("node:fs");
+const pins = require(process.argv[1]).devDependencies;
+const app = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const pi = Object.entries(pins).filter(([name]) => name.startsWith("@earendil-works/"));
+app.overrides = { agents: Object.fromEntries(pi) };
+fs.writeFileSync("package.json", JSON.stringify(app, null, 2));
+' "$repo/package.json"
+pinned agents @earendil-works/chord @earendil-works/pi-ai @earendil-works/pi-durable @earendil-works/pi-schema @earendil-works/pi-telemetry \
   typescript @cloudflare/workers-types @types/node @total-typescript/ts-reset |
   xargs npm install --no-audit --no-fund --ignore-scripts --loglevel=error
 node check.mjs --peers
@@ -73,8 +86,8 @@ echo "== git: $(git -C "$repo" rev-parse HEAD)"
 app="$out/git"
 mkdir -p "$app"
 cd "$app"
-printf '{"name":"consumer","private":true,"type":"module","dependencies":{"@sibylline-labs/hera":"git+file://%s#%s","effect":"4.0.6"}}\n' \
-  "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)" "$(git -C "$repo" rev-parse HEAD)" > package.json
+printf '{"name":"consumer","private":true,"type":"module","dependencies":{"@sibylline-labs/hera":"git+file://%s#%s","effect":"%s"}}\n' \
+  "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)" "$(git -C "$repo" rev-parse HEAD)" "$effect_floor" > package.json
 bun install
 printf '%s' "$smoke" > smoke.ts
 bun smoke.ts

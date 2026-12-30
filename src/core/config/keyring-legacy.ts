@@ -3,6 +3,8 @@
  * key, read as a one-entry keyring while the keyring secret is unset.
  */
 
+import { Base64 } from "effect/encoding";
+import * as Result from "effect/Result";
 import { makeSingleIssueInvalid, readRawSecret } from "./env-reader.js";
 import type {
   EnvSource,
@@ -30,7 +32,7 @@ function standardBase64Length(byteLength: number): number {
 
 /**
  * Decodes padded standard base64 (`A-Za-z0-9+/`, `=` padding) of exactly `byteLength` bytes, or
- * returns `undefined`. Unused low bits in the final character are accepted, as `atob` accepts them.
+ * returns `undefined`. Unused low bits in the final character are accepted, as RFC 4648 decoders commonly do.
  */
 export function decodeStandardBase64(
   text: string,
@@ -41,11 +43,8 @@ export function decodeStandardBase64(
   const body = text.slice(0, text.length - padLength);
   if (text.slice(body.length) !== "=".repeat(padLength)) return undefined;
   if (!BASE64_BODY_PATTERN.test(body)) return undefined;
-  const binary = atob(text);
-  if (binary.length !== byteLength) return undefined;
-  const bytes = new Uint8Array(byteLength);
-  for (let i = 0; i < byteLength; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  const bytes = Result.getOrUndefined(Base64.decode(text));
+  return bytes?.byteLength === byteLength ? bytes : undefined;
 }
 
 /**

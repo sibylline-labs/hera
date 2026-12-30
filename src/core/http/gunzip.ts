@@ -1,3 +1,5 @@
+import { Base64 } from "effect/encoding"
+import * as Result from "effect/Result"
 import { readBytesBounded } from "./body-reader.js"
 
 function assertLimit(limit: number): void {
@@ -28,13 +30,16 @@ export async function gunzipBounded(
 }
 
 /**
- * Standard (padded, `atob`) base64 of gzip, decoded as `gunzipBounded`: the `gzip+base64`
- * encoding an eris artifact copy carries. Invalid base64 rejects.
+ * Standard padded base64 of gzip, decoded as `gunzipBounded`: the `gzip+base64` encoding an eris
+ * artifact copy carries. Invalid base64 rejects, including unpadded or space-separated text.
  */
 export async function gunzipBase64Bounded(
   base64: string,
   limit: number
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   assertLimit(limit)
-  return gunzipBounded(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), limit)
+  const decoded = Base64.decode(base64)
+  // The decoder's own error carries the whole input, so it is never thrown.
+  if (Result.isFailure(decoded)) throw new TypeError("gunzip input is not standard padded base64")
+  return gunzipBounded(decoded.success, limit)
 }

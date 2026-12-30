@@ -42,7 +42,7 @@ tag's commit (`--ref <tag>`), so one tag can never publish two different trees.
 
 1. **`plan`** runs only when the repository is public (`!github.event.repository.private`),
    validates the tag grammar and existing-tag commit binding, and resolves `prerelease`.
-2. **`verify`** checks out the commit, installs Bun `1.4.4`, Node `24`, and pinned
+2. **`verify`** checks out the commit, installs Bun `1.5.0`, Node `24`, and pinned
    `ast-grep` + `gitleaks` binaries (verified by SHA-256), then runs
    `bun install --frozen-lockfile`, `bun run typecheck`, `bun run lint`, `bun run test`,
    and `gitleaks dir` over `git archive HEAD`. Any failure blocks release and publish.

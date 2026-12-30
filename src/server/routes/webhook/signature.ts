@@ -10,7 +10,9 @@
  *    importable anyway).
  *  - A timestamp that is absent, not decimal digits, or not finite is never "within tolerance".
  */
+import { Base64, Hex } from "effect/encoding"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
 import { Keyring, stripTrailingNewline } from "../../../core/config/index.js"
 import type {
   HeraWebhookAlgo,
@@ -24,27 +26,20 @@ export const DIGEST_BYTES: Readonly<Record<HeraWebhookAlgo, number>> = {
   "SHA-512": 64,
 }
 
-const HEX = /^[0-9a-fA-F]+$/
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 const DECIMAL = /^[0-9]{1,16}$/
 
 function decodeHex(value: string): Uint8Array<ArrayBuffer> | undefined {
-  if (value.length % 2 !== 0 || !HEX.test(value)) return undefined
-  const bytes = new Uint8Array(value.length / 2)
-  for (let i = 0; i < bytes.length; i += 1) {
-    bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16)
-  }
-  return bytes
+  const bytes = Result.getOrUndefined(Hex.decode(value))
+  return bytes === undefined ? undefined : new Uint8Array(bytes)
 }
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> | undefined {
-  if (value.length % 4 !== 0 || !BASE64.test(value)) return undefined
-  const binary = atob(value)
+  if (!BASE64.test(value)) return undefined
+  const bytes = Result.getOrUndefined(Base64.decode(value))
   // One MAC, one spelling: a value whose unused low bits differ decodes to the same bytes.
-  if (btoa(binary) !== value) return undefined
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-  return bytes
+  if (bytes === undefined || Base64.encode(bytes) !== value) return undefined
+  return new Uint8Array(bytes)
 }
 
 /**
