@@ -126,6 +126,19 @@ the difference from `resolveTraceContext`, which follows a trusted parent's flag
 the same `source`: see
 [the request id at a public edge](workers-and-routes.md#the-request-id-at-a-public-edge-resolverequestid).
 
+## Stack capture on hot paths
+
+`Hera.fn` records the call site of each call for failure stacks. A hot Durable Object or Worker path can
+skip that capture with `captureStackTrace: false` on the curried form; the span and its attributes stay.
+
+```ts
+import { Hera } from "@sibylline-labs/hera"
+
+const sum = Hera.fn("Meter.sum", { captureStackTrace: false })(function* (a: number, b: number) {
+  return a + b
+})
+```
+
 ## Background work
 
 `forkInvocation(hook, name, effect)` runs work that outlives the response as its own invocation:

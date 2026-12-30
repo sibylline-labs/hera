@@ -1,5 +1,7 @@
+import * as Effect from "effect/Effect"
+import { Hex } from "effect/encoding"
 import * as Redacted from "effect/Redacted"
-import { bytesToHex, sha256Hex } from "../crypto/token-hash.js"
+import { digestSha256Hex, hmacSha256Chain } from "../crypto/hera-crypto.js"
 import { encodeRfc3986 } from "./metadata.js"
 
 /** An S3 key pair; neither half leaves `Redacted` except inside `signSigV4`. */
@@ -24,17 +26,6 @@ export interface SigV4Input {
 
 const encoder = new TextEncoder()
 
-async function hmac(key: Uint8Array | ArrayBuffer, data: string): Promise<ArrayBuffer> {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    key as ArrayBuffer,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"]
-  )
-  return crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(data))
-}
-
 /** `20130524T000000Z` from epoch ms. */
 export function amzDate(nowMs: number): string {
   return new Date(nowMs).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "")
@@ -53,7 +44,7 @@ function canonicalQuery(params: URLSearchParams): string {
  * headers to send: the input headers plus `x-amz-date`, `x-amz-content-sha256` and
  * `authorization`. Every returned header except `authorization` is signed, with `host`.
  */
-export async function signSigV4(input: SigV4Input): Promise<Record<string, string>> {
+export function signSigV4(input: SigV4Input): Effect.Effect<Record<string, string>> {
   const url = new URL(input.url)
   const date = amzDate(input.nowMs)
   const day = date.slice(0, 8)
@@ -75,19 +66,18 @@ export async function signSigV4(input: SigV4Input): Promise<Record<string, strin
     input.payloadSha256,
   ].join("\n")
   const scope = `${day}/${input.region}/${input.service}/aws4_request`
-  const stringToSign = [
-    "AWS4-HMAC-SHA256",
-    date,
-    scope,
-    await sha256Hex(canonicalRequest),
-  ].join("\n")
-  const secret = Redacted.value(input.credentials.secretAccessKey)
-  const kDate = await hmac(encoder.encode(`AWS4${secret}`), day)
-  const kRegion = await hmac(kDate, input.region)
-  const kService = await hmac(kRegion, input.service)
-  const kSigning = await hmac(kService, "aws4_request")
-  const signature = bytesToHex(await hmac(kSigning, stringToSign))
-  const accessKeyId = Redacted.value(input.credentials.accessKeyId)
-  headers.authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
-  return headers
+  // The first four parts derive the signing key; the last is what it signs.
+  const signature = Effect.flatMap(digestSha256Hex(canonicalRequest), (digest) =>
+    hmacSha256Chain(encoder.encode(`AWS4${Redacted.value(input.credentials.secretAccessKey)}`), [
+      day,
+      input.region,
+      input.service,
+      "aws4_request",
+      ["AWS4-HMAC-SHA256", date, scope, digest].join("\n"),
+    ])
+  )
+  return Effect.map(signature, (tag) => ({
+    ...headers,
+    authorization: `AWS4-HMAC-SHA256 Credential=${Redacted.value(input.credentials.accessKeyId)}/${scope}, SignedHeaders=${signedHeaders}, Signature=${Hex.encode(tag)}`,
+  }))
 }

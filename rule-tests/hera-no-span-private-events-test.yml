@@ -1,0 +1,37 @@
+id: hera-no-span-private-events
+valid:
+  - |
+    const t = "_hera_socket_events";
+  - |
+    const t = `${prefix}_events`;
+  - |
+    const events = span.events;
+  - |
+    const { events } = span;
+  - |
+    const name = span.my_events;
+invalid:
+  - |
+    Reflect.get(span, "_events");
+  - |
+    Reflect.get(span, '_events');
+  - |
+    span["_events"];
+  - |
+    span[`_events`];
+  - |
+    span._events;
+  - |
+    span?._events;
+  - |
+    (span as any)._events;
+  - |
+    const { _events } = span;
+  - |
+    const { _events: held } = span;
+  - |
+    const { _events = [] } = span;
+  - |
+    const KEY = "_events";
+  - |
+    const held = "_events" in span;

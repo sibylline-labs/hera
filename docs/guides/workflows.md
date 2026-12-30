@@ -85,6 +85,17 @@ When the failure is not handled, the instance ends `errored` with `[reason] deta
 
 A pause, restart or terminate is not a step failure: no handler in `run` sees it.
 
+## Replay and interrupt rules
+
+- **Race inside one step.** `Effect.raceAll` over several `step.do` calls can pick another winner on a replay, where every finished step answers at once. Race the effects inside one step, so the winner is stored.
+- **A wait does not unwind `run`.** `Effect.ensuring` and finalizers around `waitForEvent` run when the wait ends, not when it starts.
+- **`terminate({ rollback: true })`** runs the started steps' rollbacks. A plain `terminate()` does not.
+- **A step or rollback cannot start another step.** A rollback that must tell someone makes the call itself.
+- **A defect is retried** under the step's `config`, like a 5xx.
+- **A duplicate `create`** is refused in production with `instance.already_exists`, and ignored by the local engine.
+
+`test/workerd/workflow-conformance.test.ts` holds these on workerd, with 28 cases adapted from alchemy's `WorkflowEngine` suite.
+
 ## 3. What Hera refuses
 
 Cloudflare's local engine is more permissive than production. Hera makes these checks itself, so they fail the same way in both:

@@ -12,12 +12,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DST_MAX_SEED } from "../src/testing/dst/index.js";
-import { dstRegressionSeeds, runValueConservationReport } from "../src/testing/dst/obligations/index.js";
+import { checkDstMutants, dstRegressionSeeds, runValueConservationReport } from "../src/testing/dst/obligations/index.js";
 import { fileDstIssue } from "./dst/file-issue.js";
 import { assertDstIssuePayload, type DstFailure, type DstIssuePayload, dstIssuePayload } from "./dst/issue.js";
 import { loadSuites, readCorpus } from "./dst/suites.js";
 
 const DEFAULT_SEEDS = 10_000;
+/** Seeds each mutant gets to fail in. */
+const MUTANT_SEEDS = 500;
 const DAY_MS = 86_400_000;
 
 function flag(name: string): string | undefined {
@@ -49,6 +51,12 @@ async function regressions(): Promise<number> {
       console.log(`     repro: ${result?.shrunkCounterexample?.reproCommand ?? "no counterexample"} (${result?.shrunkCounterexample?.invariantViolated ?? "?"})`);
     }
   }
+  for (const suite of await loadSuites()) {
+    const failures = checkDstMutants(suite, { seed: 1, count: MUTANT_SEEDS, commitSha });
+    console.log(`${failures.length === 0 ? "ok  " : "FAIL"} ${suite.name}: ${suite.mutants.length} mutant(s)`);
+    for (const failure of failures) console.log(`     ${failure}`);
+    if (failures.length > 0) failed += 1;
+  }
   return failed === 0 ? 0 : 1;
 }
 
@@ -63,7 +71,7 @@ async function nightly(): Promise<number> {
   for (const suite of (await loadSuites()).filter(({ name }) => only === undefined || name === only)) {
     const report = suite.report({ seed: start, count, regressionSeeds: dstRegressionSeeds(corpus, suite.name) });
     const { shrunkCounterexample: found } = report;
-    console.log(`${found === undefined ? "ok  " : "FAIL"} ${suite.name}: ${report.seedsRun} seeds from ${start}, ${report.regressionSeedsPassed.length} regression seeds, ${Math.round(report.durationMs)}ms`);
+    console.log(`${found !== undefined ? "FAIL" : report.status === "bounded" ? "BOUND" : "ok  "} ${suite.name}: ${report.seedsRun} seeds from ${start}, ${report.regressionSeedsPassed.length} regression seeds, ${Math.round(report.durationMs)}ms`);
     if (found === undefined) continue;
     const failure: DstFailure = { suite: suite.name, kind: suite.kind, mode: suite.mode, commitSha, seedStart: start, seedCount: count, found, runUrl };
     const payload = dstIssuePayload(failure);

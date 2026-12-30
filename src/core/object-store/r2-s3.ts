@@ -22,7 +22,7 @@ import {
   unquoteEtag,
 } from "./metadata.js"
 import { parseListObjectsV2, parseS3ErrorCode } from "./s3-xml.js"
-import { sha256Hex } from "../crypto/token-hash.js"
+import { digestSha256Hex } from "../crypto/hera-crypto.js"
 import { type HeraS3Credentials, signSigV4 } from "./sigv4.js"
 import type {
   HeraObjectHeadResult,
@@ -95,18 +95,16 @@ export function r2S3(config: HeraR2S3Config): HeraObjectStoreClient {
     }
   ) {
     const nowMs = yield* Clock.currentTimeMillis
-    const headers = yield* Effect.promise(async () =>
-      signSigV4({
-        method: request.method,
-        url: request.url,
-        headers: request.headers ?? {},
-        payloadSha256: await sha256Hex(request.body ?? ""),
-        credentials: config.credentials,
-        region: "auto",
-        service: "s3",
-        nowMs,
-      })
-    )
+    const headers = yield* signSigV4({
+      method: request.method,
+      url: request.url,
+      headers: request.headers ?? {},
+      payloadSha256: yield* digestSha256Hex(request.body ?? ""),
+      credentials: config.credentials,
+      region: "auto",
+      service: "s3",
+      nowMs,
+    })
     const result = yield* Effect.result(
       requestBytes({
         url: request.url,

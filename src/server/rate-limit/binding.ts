@@ -58,15 +58,16 @@ export const binding: (
   key: string,
   options?: HeraRateLimitBindingOptions
 ) {
-  const outcome = yield* Effect.tryPromise(async () => {
+  const outcome = yield* Effect.tryPromise({
     // Inside the try: a missing binding throws here, and takes the same unavailable path.
-    return (await limiter!.limit({ key })).success
+    try: async () => (await limiter!.limit({ key })).success,
+    catch: (cause) => cause,
   }).pipe(Effect.result)
   if (outcome._tag === "Failure") {
     const event = options?.logEvent ?? HERA_RATE_LIMIT_BINDING_UNAVAILABLE
     const logger = yield* Effect.serviceOption(HeraLoggerService)
     if (Option.isSome(logger)) {
-      yield* logger.value.error(event, { error: outcome.failure.cause })
+      yield* logger.value.error(event, { error: outcome.failure })
     } else {
       yield* Effect.logError(event)
     }

@@ -1,4 +1,5 @@
 import { DEFAULT_TEST_TIME_MS } from "../fixtures/test-time.js";
+import { makeChoiceRecorder } from "./choices.js";
 import { type DstRandom, makeDstRandom } from "./prng.js";
 import { type DoStorage, makeMemoryDoStorage } from "./storage.js";
 import type {
@@ -57,6 +58,15 @@ export function* simulateDst<M extends DstMessage, Memory, Reply>(
   const queue: Array<Task<M, Reply>> = [];
   let nowMs = DEFAULT_TEST_TIME_MS;
   let violation: DstViolation | undefined;
+  const recorder = makeChoiceRecorder(plan.seed, plan.choices);
+  const { maxSlices } = suite;
+  if (maxSlices !== undefined && !(Number.isInteger(maxSlices) && maxSlices > 0)) {
+    throw new Error(`DST suite "${suite.name}" needs maxSlices to be a positive integer, got ${maxSlices}`);
+  }
+  const run = (extra: Pick<DstRun, "violation" | "bounded">): DstRun => {
+    const choices = recorder.drawn();
+    return { trace, ...extra, ...(choices === undefined ? {} : { choices }) };
+  };
 
   const hostOf = (name: string): Host<Memory> => {
     let host = hosts.get(name);
@@ -147,6 +157,7 @@ export function* simulateDst<M extends DstMessage, Memory, Reply>(
         attempt,
         now: () => nowMs + host.skewMs,
         random: task.random,
+        generate: recorder.generatorFor(planned.step, attempt, copy),
         peer: nodeOf,
       };
       task.running = suite.handle(context, planned.message);
@@ -200,7 +211,8 @@ export function* simulateDst<M extends DstMessage, Memory, Reply>(
       continue;
     }
     slices += 1;
-    if (slices > MAX_SLICES) {
+    if (maxSlices !== undefined && slices > maxSlices) return run({ bounded: true });
+    if (slices > MAX_SLICES && maxSlices === undefined) {
       violation = { invariant: "quiesces", detail: `still running after ${MAX_SLICES} slices` };
     } else {
       try {
@@ -212,9 +224,9 @@ export function* simulateDst<M extends DstMessage, Memory, Reply>(
     }
     if (violation !== undefined) {
       record("violation", task);
-      return { trace, violation };
+      return run({ violation });
     }
   }
   violation = suite.settled === undefined ? undefined : check(suite.settled);
-  return violation === undefined ? { trace } : { trace, violation };
+  return run(violation === undefined ? {} : { violation });
 }

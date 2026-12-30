@@ -89,6 +89,8 @@ describe("SDK repository layout & documentation hygiene", () => {
       "fs/promises",
       "node:os",
       "os",
+      "node:crypto",
+      "crypto",
     ]);
 
     for (const file of srcFiles) {

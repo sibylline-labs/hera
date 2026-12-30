@@ -1,5 +1,10 @@
+import type { SignalResult, SignalToken, TaskId } from "@earendil-works/pi-durable"
 import { PiHarness } from "agents/harness/pi"
 import { HeraSqlError } from "../../durable-object/types.js"
+
+type AbortResult = Awaited<ReturnType<PiHarness["abortConversation"]>>
+type AbortSession = { readonly session?: string; readonly operationId?: undefined }
+type AbortOperation = { readonly session?: string; readonly operationId: string }
 
 const PI_SEAL_REASON = "Storage is purging or disposed; refusing Pi access"
 
@@ -110,12 +115,25 @@ export class SealedPiHarness extends PiHarness {
     return this.#guarded("pi.submit", () => super.submit(...args))
   }
 
-  override abort(...args: Parameters<PiHarness["abort"]>): ReturnType<PiHarness["abort"]> {
-    return this.#guarded("pi.abort", () => super.abort(...args))
+  override abort(options?: AbortSession): Promise<AbortResult>
+  override abort(options: AbortOperation): Promise<boolean>
+  override abort(options: AbortSession | AbortOperation): Promise<AbortResult | boolean>
+  override abort(options?: AbortSession | AbortOperation): Promise<AbortResult | boolean> {
+    return this.#guarded("pi.abort", (): Promise<AbortResult | boolean> =>
+      options === undefined || options.operationId === undefined ? super.abort(options) : super.abort(options)
+    )
   }
 
-  override retry(...args: Parameters<PiHarness["retry"]>): ReturnType<PiHarness["retry"]> {
-    return this.#guarded("pi.retry", () => super.retry(...args))
+  override continue(...args: Parameters<PiHarness["continue"]>): ReturnType<PiHarness["continue"]> {
+    return this.#guarded("pi.continue", () => super.continue(...args))
+  }
+
+  override root(...args: Parameters<PiHarness["root"]>): ReturnType<PiHarness["root"]> {
+    return this.#guarded("pi.root", () => super.root(...args))
+  }
+
+  override signal<T>(taskId: TaskId, token: SignalToken<T>, key: string, value: T): Promise<SignalResult> {
+    return this.#guarded("pi.signal", () => super.signal(taskId, token, key, value))
   }
 
   override wait(...args: Parameters<PiHarness["wait"]>): ReturnType<PiHarness["wait"]> {
@@ -146,8 +164,16 @@ export class SealedPiHarness extends PiHarness {
     return this.#guarded("pi.enqueue", () => super.enqueue(...args))
   }
 
-  override retryParked(...args: Parameters<PiHarness["retryParked"]>): ReturnType<PiHarness["retryParked"]> {
-    return this.#guarded("pi.retryParked", () => super.retryParked(...args))
+  override enqueueContinue(...args: Parameters<PiHarness["enqueueContinue"]>): ReturnType<PiHarness["enqueueContinue"]> {
+    return this.#guarded("pi.enqueueContinue", () => super.enqueueContinue(...args))
+  }
+
+  override abortConversation(...args: Parameters<PiHarness["abortConversation"]>): ReturnType<PiHarness["abortConversation"]> {
+    return this.#guarded("pi.abortConversation", () => super.abortConversation(...args))
+  }
+
+  override resetConversation(...args: Parameters<PiHarness["resetConversation"]>): ReturnType<PiHarness["resetConversation"]> {
+    return this.#guarded("pi.resetConversation", () => super.resetConversation(...args))
   }
 
   override withdraw(...args: Parameters<PiHarness["withdraw"]>): ReturnType<PiHarness["withdraw"]> {

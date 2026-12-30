@@ -1,14 +1,17 @@
+import { type OperationInput, writeInputChunks } from "./input.js"
 import type { HeraOperationHandle, HeraOperationStatus } from "./types.js"
 
-const COLUMNS =
-  "channel, id, op_name, payload_json, generation, attempt, status, next_attempt_at, result_json, last_error"
+export const COLUMNS =
+  "channel, id, op_name, payload_json, payload_digest, generation, attempt, status, next_attempt_at, result_json, last_error, budget_version, expires_at"
 
 /** One stored operation. */
 export interface OperationRow {
   readonly channel: string
   readonly id: string
   readonly op: string
+  /** The canonical JSON, or empty when `payloadDigest` names the chunks that hold it. */
   readonly payloadJson: string
+  readonly payloadDigest: string | null
   readonly generation: number
   readonly attempt: number
   readonly status: HeraOperationStatus
@@ -16,24 +19,34 @@ export interface OperationRow {
   readonly nextAttemptAt: number | null
   readonly resultJson: string | null
   readonly lastError: string | null
+  /** The deploy version the current retry budget began under. */
+  readonly budgetVersion: string | null
+  /** When a completed operation deletes itself; `null` keeps it. */
+  readonly expiresAt: number | null
 }
 
 function rows(sql: SqlStorage, query: string, ...params: ReadonlyArray<unknown>) {
   return sql.exec(query, ...params).toArray() as Array<Record<string, unknown>>
 }
 
-function toOperationRow(row: Record<string, unknown>): OperationRow {
+const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null)
+const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null)
+
+export function toOperationRow(row: Record<string, unknown>): OperationRow {
   return {
     channel: String(row.channel),
     id: String(row.id),
     op: String(row.op_name),
     payloadJson: String(row.payload_json),
+    payloadDigest: textOrNull(row.payload_digest),
     generation: Number(row.generation),
     attempt: Number(row.attempt),
     status: row.status as HeraOperationStatus,
-    nextAttemptAt: typeof row.next_attempt_at === "number" ? row.next_attempt_at : null,
-    resultJson: typeof row.result_json === "string" ? row.result_json : null,
-    lastError: typeof row.last_error === "string" ? row.last_error : null,
+    nextAttemptAt: numberOrNull(row.next_attempt_at),
+    resultJson: textOrNull(row.result_json),
+    lastError: textOrNull(row.last_error),
+    budgetVersion: textOrNull(row.budget_version),
+    expiresAt: numberOrNull(row.expires_at),
   }
 }
 
@@ -48,7 +61,7 @@ export function readOperation(sql: SqlStorage, channel: string, id: string): Ope
 }
 
 /** Takes the object's next generation; the caller's transaction gives it back on a rollback. */
-function takeGeneration(sql: SqlStorage): number {
+export function takeGeneration(sql: SqlStorage): number {
   const [row] = rows(
     sql,
     `INSERT INTO _hera_operations_seq (id, seq) VALUES (1, 1)
@@ -66,18 +79,22 @@ function takeGeneration(sql: SqlStorage): number {
  */
 export function insertOperation(
   sql: SqlStorage,
-  input: Pick<OperationRow, "channel" | "id" | "op" | "payloadJson">,
+  operation: Pick<OperationRow, "channel" | "id" | "op"> & { readonly input: OperationInput; readonly deployVersion: string | undefined },
   nowMs: number
 ): OperationRow {
+  const { channel, deployVersion, id, input, op } = operation
+  if (input.split !== null) writeInputChunks(sql, channel, id, input.split.bytes)
   const [row] = rows(
     sql,
     `INSERT INTO _hera_operations
-       (channel, id, op_name, payload_json, generation, attempt, status, next_attempt_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?) RETURNING ${COLUMNS}`,
-    input.channel,
-    input.id,
-    input.op,
-    input.payloadJson,
+       (channel, id, op_name, payload_json, payload_digest, budget_version, generation, attempt, status, next_attempt_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?) RETURNING ${COLUMNS}`,
+    channel,
+    id,
+    op,
+    input.split === null ? input.text : "",
+    input.split?.digest ?? null,
+    deployVersion ?? null,
     takeGeneration(sql),
     nowMs,
     nowMs,
@@ -100,9 +117,14 @@ export function readDueOperations(sql: SqlStorage, nowMs: number, limit: number)
   ).map(toOperationRow)
 }
 
-/** When an operation is next due, or `null` when none is pending. */
+/** When a pending operation is next due or a completed one expires, whichever is first; `null` when neither is to come. */
 export function readNextOperationAt(sql: SqlStorage): number | null {
-  const at = rows(sql, "SELECT min(next_attempt_at) AS at FROM _hera_operations WHERE status = 'pending'")[0]?.at
+  const at = rows(
+    sql,
+    `SELECT min(at) AS at FROM (
+       SELECT min(next_attempt_at) AS at FROM _hera_operations WHERE status = 'pending'
+       UNION ALL SELECT min(expires_at) FROM _hera_operations WHERE expires_at IS NOT NULL)`
+  )[0]?.at
   return typeof at === "number" && Number.isFinite(at) ? at : null
 }
 
@@ -129,12 +151,13 @@ export function claimAttempt(sql: SqlStorage, due: OperationRow, nowMs: number, 
 
 /** How an attempt ended. `pending` is a failure with another attempt to come. */
 export type AttemptSettlement =
-  | { readonly status: "completed"; readonly resultJson: string }
-  | { readonly status: "failed"; readonly reason: string }
+  | { readonly status: "completed"; readonly resultJson: string; readonly expiresAt: number | null }
+  /** `exhausted`: only its retry budget ran out, so another deploy version may renew it. */
+  | { readonly status: "failed"; readonly reason: string; readonly exhausted: boolean }
   | { readonly status: "pending"; readonly reason: string; readonly nextAttemptAt: number }
 
 /**
- * Settles an attempt, and deletes the operation's memos when it is over, in one transaction.
+ * Settles an attempt, and deletes the operation's memos unless a renewal may need them, in one transaction.
  * Answers false, having written nothing, when the attempt is no longer the current one.
  */
 export function settleAttempt(
@@ -143,19 +166,23 @@ export function settleAttempt(
   settlement: AttemptSettlement,
   nowMs: number
 ): boolean {
+  const exhausted = settlement.status === "failed" && settlement.exhausted
   return storage.transactionSync(() => {
     const matched = rows(
       storage.sql,
-      `UPDATE _hera_operations SET status = ?, next_attempt_at = ?, result_json = ?, last_error = ?, updated_at = ?
+      `UPDATE _hera_operations SET status = ?, next_attempt_at = ?, result_json = ?, last_error = ?,
+         exhausted = ?, expires_at = ?, updated_at = ?
        WHERE ${CURRENT_ATTEMPT} RETURNING id`,
       settlement.status,
       settlement.status === "pending" ? settlement.nextAttemptAt : null,
       settlement.status === "completed" ? settlement.resultJson : null,
       settlement.status === "completed" ? null : settlement.reason,
+      exhausted ? 1 : 0,
+      settlement.status === "completed" ? settlement.expiresAt : null,
       nowMs,
       ...currentAttemptParams(claimed)
     )
-    if (matched.length > 0 && settlement.status !== "pending") {
+    if (matched.length > 0 && settlement.status !== "pending" && !exhausted) {
       rows(
         storage.sql,
         "DELETE FROM _hera_operation_memos WHERE channel = ? AND op_id = ? AND generation = ?",
@@ -166,14 +193,4 @@ export function settleAttempt(
     }
     return matched.length > 0
   })
-}
-
-/** Deletes one channel's operations settled before `cutoffMs`. Settling already deleted their memos. */
-export function deleteSettledBefore(sql: SqlStorage, channel: string, cutoffMs: number): number {
-  return rows(
-    sql,
-    "DELETE FROM _hera_operations WHERE channel = ? AND status <> 'pending' AND updated_at < ? RETURNING id",
-    channel,
-    cutoffMs
-  ).length
 }

@@ -228,6 +228,19 @@ describe("HeraWebhook.verifyHmac — refuses with one fixed 401", () => {
     expect(importKey).not.toHaveBeenCalled()
   })
 
+  // admits: boundary-io: a runtime error Effect does not recognise becomes a defect, so an outsider's delivery would
+  // answer 500 and log the runtime's text instead of the one 401.
+  it.each(["importKey", "verify"] as const)("answers the same 401 when the runtime's %s throws", async (method) => {
+    const sig = await sign(SECRET, BODY)
+    const spy = vi.spyOn(crypto.subtle, method).mockRejectedValue(new TypeError("runtime-detail"))
+    const logged: Logged = []
+    const error = await refusal(linear(SECRET), request(BODY, { "linear-signature": sig }), logged)
+    spy.mockRestore()
+    expect(error.toProblemDetails()).toEqual(FIXED_401)
+    expect(HeraWebhook.refusalReason(error)).toBe("bad_signature")
+    expect(`${String(error.stack)}${JSON.stringify(error)}${JSON.stringify(logged)}`).not.toContain("runtime-detail")
+  })
+
   // admits: caller code parsing an unsigned body; call order is runtime.
   it("never calls the body timestamp reader when the signature fails", async () => {
     const read = vi.fn(() => NOW_MS)

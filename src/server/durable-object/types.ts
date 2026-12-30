@@ -10,7 +10,7 @@ import { type HeraLogger, type LogSink } from "../../core/logger/index.js"
 import { type OrgId, type RequestId } from "../../core/schema/index.js"
 import type { HeraSqlCostOptions } from "./sql/sql-cost.js"
 import type { HeraStageState, HeraStateOutboxOptions } from "./outbox/state-types.js"
-import type { HeraEnqueueOperation } from "./operations/types.js"
+import type { HeraEnqueueOperation, HeraOperationOptions } from "./operations/types.js"
 import type { HeraStorageCreationOptions } from "./door-storage.js"
 import type {
   HeraOrderedOutboxEventInput,
@@ -253,7 +253,7 @@ export interface HeraLegacyMigrationLedger {
   readonly versionColumn?: string | undefined
 }
 
-export interface HeraTenantDurableObjectOptions extends HeraStateOutboxOptions, HeraStorageCreationOptions {
+export interface HeraTenantDurableObjectOptions extends HeraStateOutboxOptions, HeraStorageCreationOptions, HeraOperationOptions {
   readonly service?: string | undefined
   readonly migrations?: ReadonlyArray<HeraMigration> | undefined
   readonly legacyMigrationLedger?: HeraLegacyMigrationLedger | undefined

@@ -220,17 +220,20 @@
     "dst:regressions": "bun scripts/dst.ts regressions",
     "dst:nightly": "bun scripts/dst.ts nightly",
     "test": "vitest run",
-    "lint": "tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests"
+    "lint:effect": "bun scripts/effect-lint-policy.ts && effect-tsgo tsc --noEmit -p tsconfig.effect.json",
+    "lint": "tsc --noEmit && bun run lint:effect && ast-grep scan && ast-grep test --skip-snapshot-tests",
+    "ci": "bun scripts/ci.ts"
   },
   "dependencies": {
-    "effect": "^4.0.0"
+    "effect": "^4.2.2"
   },
   "peerDependencies": {
-    "@earendil-works/chord": "1.4.0",
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-durable": "1.4.0",
-    "@earendil-works/pi-telemetry": "1.4.0",
-    "agents": "0.30.1"
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@earendil-works/pi-telemetry": "1.12.0",
+    "agents": "0.38.1"
   },
   "peerDependenciesMeta": {
     "@earendil-works/chord": {
@@ -242,6 +245,9 @@
     "@earendil-works/pi-durable": {
       "optional": true
     },
+    "@earendil-works/pi-schema": {
+      "optional": true
+    },
     "@earendil-works/pi-telemetry": {
       "optional": true
     },
@@ -251,23 +257,25 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260329.0",
-    "@earendil-works/chord": "1.4.0",
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-durable": "1.4.0",
-    "@earendil-works/pi-telemetry": "1.4.0",
-    "@sibylline-labs/pragma": "0.8.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@earendil-works/pi-telemetry": "1.12.0",
+    "@effect/tsgo": "0.81.1",
+    "@sibylline-labs/pragma": "2.0.0-alpha6",
     "@total-typescript/ts-reset": "0.6.1",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "@types/node": "^22.13.0",
-    "agents": "0.30.1",
+    "agents": "0.38.1",
     "esbuild": "0.28.2",
     "fast-check": "^3.23.2",
     "miniflare": "^4.20260730.0",
-    "pragma-v2": "npm:@sibylline-labs/pragma@2.0.0-alpha2",
     "types-node-25-shadow": "npm:@types/node@25.0.6",
     "types-node-26": "npm:@types/node@26.6.6",
-    "typescript": "^5.8.2",
+    "typescript": "^5.9.3",
     "vitest": "^4.1.12",
-    "zod": "3.25.76"
+    "zod": "3.25.76",
+    "pragma-v0": "npm:@sibylline-labs/pragma@0.8.0"
   }
 }

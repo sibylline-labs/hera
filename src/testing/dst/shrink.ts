@@ -1,4 +1,5 @@
-import type { DstMessage, DstPlan } from "./types.js";
+import { simplerChoices } from "./choices.js";
+import type { DstChoices, DstMessage, DstPlan, DstRun } from "./types.js";
 
 /** One thing the shrinker can drop: a step, or only the fault on it. */
 interface Atom {
@@ -47,4 +48,33 @@ export function* shrinkDstPlan<M extends DstMessage>(
     if (size > 1) size = Math.ceil(size / 2);
     else if (!dropped) return keepAtoms(plan, atoms);
   }
+}
+
+/** Draw count, then their total: the order a shrunk choice stream goes down in. */
+function lighter(next: DstChoices | undefined, than: DstChoices | undefined): boolean {
+  const [a, b] = [next, than].map((choices) => Object.values(choices ?? {}).flat());
+  const total = (values: ReadonlyArray<number>) => values.reduce((sum, value) => sum + value, 0);
+  return a!.length < b!.length || (a!.length === b!.length && total(a!) < total(b!));
+}
+
+/**
+ * Shrinks the recorded draws of a failing plan. `attempt` answers the run of a candidate that still
+ * fails, else `undefined`. Each accepted run draws fewer values or a smaller total, so it ends.
+ */
+export function* shrinkDstChoices<M extends DstMessage>(
+  plan: DstPlan<M>,
+  run: DstRun,
+  attempt: (candidate: DstPlan<M>) => Generator<PromiseLike<unknown>, DstRun | undefined, unknown>,
+): Generator<PromiseLike<unknown>, { readonly plan: DstPlan<M>; readonly run: DstRun }, unknown> {
+  let best = { plan: { ...plan, choices: run.choices }, run };
+  search: while (best.run.choices !== undefined) {
+    for (const candidate of simplerChoices(best.plan)) {
+      const found = yield* attempt(candidate);
+      if (found === undefined || !lighter(found.choices, best.run.choices)) continue;
+      best = { plan: { ...plan, choices: found.choices ?? {} }, run: found };
+      continue search;
+    }
+    break;
+  }
+  return best;
 }

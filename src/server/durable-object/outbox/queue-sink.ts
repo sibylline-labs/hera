@@ -9,7 +9,7 @@ import {
   type OutboxQueueContentType,
 } from "../types.js"
 import { wrapTraceEnvelope } from "../../queue/trace-envelope.js"
-import { liftCallbackResult } from "../../../core/fn/callback-result.js"
+import { runCallback } from "../../../core/fn/callback-result.js"
 import {
   type HeraOutboxQueueLimits,
   planQueueSends,
@@ -95,11 +95,7 @@ function rejectOversize(
     if (onOversize === undefined) {
       return
     }
-    const hookExit = yield* Effect.exit(
-      Effect.try({ try: () => onOversize(rejection), catch: (err) => err }).pipe(
-        Effect.flatMap((res) => liftCallbackResult(res))
-      )
-    )
+    const hookExit = yield* Effect.exit(runCallback(() => onOversize(rejection)))
     if (hookExit._tag === "Failure") {
       yield* context.logger.error("hera.outbox.on_oversize_failed", {
         orgId: context.orgId,

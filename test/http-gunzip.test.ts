@@ -105,6 +105,13 @@ describe("gunzipBase64Bounded", () => {
     expect(await gunzipBase64Bounded(toBase64(bombGz), 1024)).toBeNull()
   })
 
+  // admits: boundary-io: a rejection that echoes the artifact content into whatever logs the error; only the thrown value shows it.
+  it("keeps the input out of the rejection", async () => {
+    const error: unknown = await gunzipBase64Bounded("c2VjcmV0!!!!", 1024).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(TypeError)
+    expect(`${String(error)} ${JSON.stringify(error)}`).not.toContain("c2VjcmV0")
+  })
+
   // admits: invalid base64 decoded to garbage instead of rejecting; runtime
   it("rejects invalid base64", async () => {
     await expect(gunzipBase64Bounded("!!not base64", 1024)).rejects.toThrow()

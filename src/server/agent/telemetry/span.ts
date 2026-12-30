@@ -1,3 +1,4 @@
+import { randomHexId } from "../../../core/crypto/random-id.js"
 import { describeException } from "../../../core/telemetry/exception.js"
 import type { DescribedException } from "../../../core/telemetry/types.js"
 import type { ScrubRules } from "../../../core/logger/types.js"
@@ -45,19 +46,6 @@ export interface EndedSpan {
   readonly droppedEvents: number
 }
 
-const ALL_ZERO = /^0+$/
-
-/** `bytes` random bytes as lowercase hex, never all zero (an invalid W3C id). */
-function randomHex(bytes: number): string {
-  const buffer = new Uint8Array(bytes)
-  let hex = ""
-  while (hex === "" || ALL_ZERO.test(hex)) {
-    crypto.getRandomValues(buffer)
-    hex = Array.from(buffer, (byte) => byte.toString(16).padStart(2, "0")).join("")
-  }
-  return hex
-}
-
 export interface StartSpanOptions {
   readonly name: string
   /** The trace to join and the span to parent under; absent, the span is a new trace's root, and with no `spanId` a root in that trace. */
@@ -88,8 +76,8 @@ export class AgentSpan {
   readonly #now: () => number
 
   constructor(options: StartSpanOptions, hooks: { readonly onEnd: (span: EndedSpan) => void; readonly now: () => number }) {
-    this.traceId = options.parent?.traceId ?? randomHex(16)
-    this.spanId = randomHex(8)
+    this.traceId = options.parent?.traceId ?? randomHexId(16)
+    this.spanId = randomHexId(8)
     this.parentSpanId = options.parent?.spanId
     this.#onEnd = hooks.onEnd
     this.#now = hooks.now

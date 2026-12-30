@@ -73,11 +73,14 @@ function message(model: Model<Api>, step: HeraAgentScriptStep, index: number): A
   }
 }
 
-/** The raw Gemini-shaped chunk the egress meter reads (`usageMetadata` + gateway log id header). */
-function providerChunk(step: HeraAgentScriptStep): unknown {
+/** The raw Gemini-shaped chunk the egress meter reads (usage, response metadata, gateway log id header). */
+function providerChunk(step: HeraAgentScriptStep, model: Model<Api>): unknown {
   const usage = step.usage ?? DEFAULT_USAGE
   const thoughts = usage.thoughtsTokens ?? 0
   return {
+    responseId: `resp-${crypto.randomUUID()}`,
+    modelVersion: model.id,
+    candidates: [{ finishReason: "STOP" }],
     usageMetadata: {
       promptTokenCount: usage.promptTokens,
       candidatesTokenCount: usage.candidatesTokens,
@@ -117,7 +120,7 @@ function reply(
       stream.push({ type: "error", reason: "aborted", error: aborted })
       return stream.end(aborted)
     }
-    if (step.kind !== "fail") await options?.onProviderStreamEvent?.(providerChunk(step), model)
+    if (step.kind !== "fail") await options?.onProviderStreamEvent?.(providerChunk(step, model), model)
     if (step.kind === "fail") {
       stream.push({ type: "error", reason: "error", error: final })
       return stream.end(final)

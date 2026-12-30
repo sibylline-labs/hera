@@ -8,15 +8,14 @@
  *    version would refuse tokens that version signed.
  *  - Keys import when the effect runs. The signing key is not extractable and never leaves the
  *    closure.
- *  - A failure names the secret and the version. The runtime's own error is dropped, not attached
- *    as a `cause`: its text is not ours to vouch for.
+ *  - A failure names the secret and the version. The runtime's and Effect's own errors are dropped,
+ *    not attached as a `cause`: their text is not ours to vouch for.
  */
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import { HeraConfigError, type Keyring, type SecretStatus, statusToEffect } from "../config/index.js"
 import { fn } from "../fn/index.js"
-import { signCompact } from "./compact.js"
-import { publicJwk, signingKey } from "./keys.js"
+import { compactSigner, publicJwk } from "./es256.js"
 import type { HeraJwsPublicJwk, HeraJwsSigner, HeraJwsSignInput } from "./types.js"
 
 const invalid = (envKey: string, detail: string) =>
@@ -37,23 +36,13 @@ export const signer: (status: SecretStatus<Keyring>) => Effect.Effect<HeraJwsSig
   const ring = Redacted.value(yield* statusToEffect(status))
   const keys: Array<HeraJwsPublicJwk> = []
   for (const { version, key } of ring.entries) {
-    const jwk = yield* Effect.tryPromise({
-      try: () => publicJwk(version, key),
-      catch: () => notP256(envKey, version),
-    })
-    if (jwk === undefined) return yield* Effect.fail(notP256(envKey, version))
-    keys.push(jwk)
+    keys.push(yield* publicJwk(version, key, () => notP256(envKey, version)))
   }
   const kid = ring.currentVersion
-  const current = yield* Effect.tryPromise({
-    try: () => signingKey(ring.currentKey),
-    catch: () => notP256(envKey, kid),
+  const signCompact = yield* compactSigner(kid, ring.currentKey, {
+    key: () => notP256(envKey, kid),
+    sign: () => invalid(envKey, `keyring entry ${kid} could not sign`),
   })
-  const sign = fn("HeraJws.sign")((input: HeraJwsSignInput) =>
-    Effect.tryPromise({
-      try: () => signCompact(current, kid, input),
-      catch: () => invalid(envKey, `keyring entry ${kid} could not sign`),
-    })
-  )
+  const sign = fn("HeraJws.sign")((input: HeraJwsSignInput) => signCompact(input))
   return { kid, jwks: { keys }, sign }
 })

@@ -8,6 +8,7 @@ import {
 } from "./run.js";
 import { makeMemoryDoStorage, makeSqlDoStorage } from "./storage.js";
 
+export { DstArb, type DstArbitrary, type DstChoose } from "./arbitrary.js";
 export { describeDstFault, makeDstPlan } from "./plan.js";
 export { DST_MAX_SEED, type DstRandom, makeDstRandom } from "./prng.js";
 export * from "./run.js";

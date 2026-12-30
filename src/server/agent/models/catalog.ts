@@ -19,7 +19,7 @@ const INPUT_LIMITS = {
 /**
  * `gemini-4-hydrogen` is on no tier and is selectable only by name. Its id, thinking levels (`low`..`xhigh`,
  * default `high`) and prices (input $1.50, output $7.50, cache read $0.075 per 1M tokens) were read from https://ai.google.dev/gemini-api/docs/models,
- * /pricing and /thinking on Nov-18-2026. `xhigh` is left unmapped: pi-ai@1.4.0 resolves Google levels
+ * /pricing and /thinking on Nov-18-2026. `xhigh` is left unmapped: pi-ai@1.12.0 resolves Google levels
  * only up to `high` and throws on `xhigh`.
  *
  * `gemini-helium` and `gemini-4-neon`: limits read from the Gemini API's `models/<id>`, and each thinking
@@ -28,7 +28,7 @@ const INPUT_LIMITS = {
  */
 
 /**
- * The catalog rows, copied from pi-ai@1.4.0 `providers/data/google.json` and pinned here so a Pi
+ * The catalog rows, copied from pi-ai@1.12.0 `providers/data/google.json` and pinned here so a Pi
  * bump cannot move a context window, cost or thinking map under a consumer (the pins check moves Pi
  * as one group; this table moves with it by hand).
  */

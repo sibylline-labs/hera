@@ -40,7 +40,7 @@ export type HeraOperationSchema<A> = Schema.Codec<A, any, never, never>
 export interface HeraOperationContext {
   readonly channel: string
   readonly id: string
-  /** Set when the operation was registered; an id reused after a purge has a greater one. */
+  /** Set when the operation was registered; an id reused after a purge, or a budget renewed by a deploy, has a greater one. */
   readonly generation: number
   /** This attempt, from 1. */
   readonly attempt: number
@@ -73,10 +73,27 @@ export interface HeraOperationDefinition<Payload, Result, Self = any> {
   readonly attemptTimeoutMs?: number | undefined
   /** Attempts before the operation settles `failed` (default 20). */
   readonly maxAttempts?: number | undefined
+  /**
+   * How long a completed operation stays after it completed or was last enqueued again, whichever is
+   * later; then the alarm deletes it, and the same id would run anew. Set it longer than any caller
+   * keeps retrying. Unset, negative or not finite keeps it until `purgeOperationsBefore`. A failed
+   * operation always stays. A change to this value reaches a completed operation when it is next enqueued again.
+   */
+  readonly retentionMs?: number | undefined
   /** Delay between attempts (default 1 s doubling to a 300 s cap). */
   readonly backoff?: HeraOutboxBackoffOptions | undefined
   /** Whether a failure is worth another attempt (default: always). Not asked about a timeout. */
   readonly isRetryable?: ((error: unknown) => boolean) | undefined
+}
+
+/** The object options that durable operations read. */
+export interface HeraOperationOptions {
+  /**
+   * The code version this object runs, e.g. `env.CF_VERSION_METADATA?.id`. An operation that failed
+   * only because `maxAttempts` was spent is retried with a fresh budget when this differs from the
+   * version its budget began under. Unset or blank renews nothing.
+   */
+  readonly deployVersion?: string | undefined
 }
 
 /** The operations a Durable Object class runs, declared as `static operations = { ... }`. */
@@ -110,7 +127,8 @@ export interface HeraOperationHandle {
 
 /**
  * Registers an operation in the current transaction, due at once. The same `(channel, id)`, `op` and
- * payload again (in any key order) changes nothing, whatever the operation's status.
+ * payload again (in any key order) runs nothing, whatever the operation's status; it only restarts
+ * the `retentionMs` window of a completed one.
  */
 export type HeraEnqueueOperation = <Payload = unknown>(
   input: HeraOperationInput<Payload>

@@ -2,21 +2,38 @@
 
 `@sibylline-labs/hera/agent` hosts a [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable) agent on a `TenantDurableObject`. The agent runs Gemini models through the Cloudflare AI Gateway, and every model request is metered. The subpath is separate from the root barrel, so Pi, pi-ai and `agents` stay out of a Worker that does not run agents.
 
-Five pieces make up the plane:
+Six pieces make up the plane:
 
 | Piece | What it is |
 |---|---|
-| `Hera.agent(def)` | an abstract `TenantDurableObject` class with `submit`, `cancel`, `dispose` and `purgeStorage` doors |
+| `Hera.agent(def)` | an abstract `TenantDurableObject` class with `submit`, `cancel`, `waitingTools`, `decideTool`, `dispose` and `purgeStorage` doors |
 | `Hera.agentTool({ name, description, input, execute })` | a tool over an Effect Schema input, decoded strictly from the model's raw arguments |
+| `HeraAgentCapability` | tools, prompt slots and a tool plan (budgets, approvals) composed into an agent as one unit |
 | `HeraAgentEgress` | the Gemini API route through the gateway, with a host allowlist and one meter row per request |
 | `HeraModelTiers`, `HeraAgentModelDial` | the tiers an agent asks for (`flash`, `general`, `frontier`) and the managed variables that decide which model each one is, without a deploy |
 | `HeraAgentTest` (`@sibylline-labs/hera/testing/agent`) | a scripted model served at the egress seam, so tests never import Pi |
 
-**Install the agent packages yourself.** `agents@0.30.1` and `@earendil-works/chord`, `pi-ai`, `pi-durable` and `pi-telemetry` at `1.4.0` are Hera's optional peer dependencies, not hard ones, so a consumer that only uses the CLI or core planes never downloads them. A consumer of `@sibylline-labs/hera/agent`, `/agent/telemetry` or `/testing/agent` adds them to its own `package.json` at exactly these versions:
+**Install the agent packages yourself.** `agents@0.38.1` and `@earendil-works/chord`, `pi-ai`, `pi-durable`, `pi-schema` and `pi-telemetry` at `1.12.0` are Hera's optional peer dependencies, not hard ones, so a consumer that only uses the CLI or core planes never downloads them. A consumer of `@sibylline-labs/hera/agent`, `/agent/telemetry` or `/testing/agent` adds them to its own `package.json` at exactly these versions:
 
 ```bash
-bun add agents@0.30.1 @earendil-works/chord@1.4.0 @earendil-works/pi-ai@1.4.0 @earendil-works/pi-durable@1.4.0 @earendil-works/pi-telemetry@1.4.0
+bun add agents@0.38.1 @earendil-works/chord@1.12.0 @earendil-works/pi-ai@1.12.0 @earendil-works/pi-durable@1.12.0 @earendil-works/pi-schema@1.12.0 @earendil-works/pi-telemetry@1.12.0
 ```
+
+**With npm, add overrides.** `agents@0.38.1` declares Pi `~1.11.0`, so npm refuses this set with `ERESOLVE`. Hera's tests run `agents@0.38.1` on Pi 1.12.0. Bun installs the set as it is.
+
+```json
+"overrides": {
+  "agents": {
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@earendil-works/pi-telemetry": "1.12.0"
+  }
+}
+```
+
+**Upgrading from Pi 1.4.0 cannot be undone.** The first open of an object migrates its `pi_*` tables. Finished runs stay readable and a run in flight resumes. A build on Pi 1.4.0 then refuses the object (`SQLite schema version 3 is newer than supported version 2`), so after the deploy, fix forward or purge the object.
 
 Hera's own dev install runs the same pins, and `test/hygiene/agent-pins.test.ts` moves them as one group.
 
@@ -97,9 +114,112 @@ Pi validates tool arguments with a coercing validator: `{key:3}` against a strin
 
 - The parameters the model sees are generated from `input` via `Schema.toJsonSchemaDocument` after normalizing wire-side `Undefined` (`Schema.optional`, `Schema.withDecodingDefault`, `Schema.OptionFromOptional`, `Schema.UndefinedOr`) as absent-or-`T` rather than nullable — matching `prepareArguments`, while `Schema.NullOr` (and `Schema.optional(Schema.NullOr(...))`) documents nullable fields. A `Schema.isPattern` regex whose flags effect cannot export (anything outside `/^[dg]*uy?$/`) throws a `TypeError` at declaration naming the tool and regex; add the `u` flag.
 - The handler's context is `{ callId, session, operationId }`. `operationId` is the id the running run was submitted under, so a tool on a host with several conversations at once attributes its work to the right run. It is `undefined` only outside a `Hera.agent` host (a hand-built Pi `Harness`, a bare `toRegistration`). A sub-conversation resolves through its owner. Two inputs steered into one running conversation share the earliest placed operation's id.
-- `replay` defaults to `"safe"`. Pi's own default is `"unsafe"`, under which an interrupted call never reruns. Pass `replay: "unsafe"` for a tool whose side effect cannot be keyed on `callId`.
+- `replay` defaults to `"safe"`. Pi's own default is `"unsafe"`, under which an interrupted call never reruns. Pass `replay: "unsafe"` for a tool whose side effect cannot be keyed on `callId`, or give it `recover`.
 - A typed failure reaches the model as `tool failed: <Tag> (<code>)`, never its message.
 - `HeraAgentTool` is branded, so `def.tools` accepts only `Hera.agentTool` output. The `hera-agent-tool-via-hera` lint flags a raw Pi `ToolRegistration`, `defineTool`, `defineExtension`, `createRegistry` and the like anywhere outside `src/server/agent/`.
+
+### A side effect that must not run twice: `recover`
+
+An interrupted `replay: "unsafe"` call ends as an error, and nobody learns whether the payment went through. Give the tool a `recover` handler and Hera asks it instead:
+
+```ts
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import { Hera } from "@sibylline-labs/hera/agent"
+
+declare const payments: {
+  readonly create: (order: string, key: string) => Effect.Effect<string>
+  readonly find: (key: string) => Effect.Effect<string | undefined>
+}
+
+export const pay = Hera.agentTool({
+  name: "pay",
+  description: "Pay an order.",
+  input: Schema.Struct({ order: Schema.String }),
+  execute: ({ order }, { callId }) => payments.create(order, callId),
+  recover: (_input, { callId }) =>
+    Effect.map(payments.find(callId), (id) =>
+      id === undefined ? { text: "The payment did not go through. Nothing was charged.", isError: true } : `Paid: ${id}`
+    ),
+})
+```
+
+- `recover` runs when an eviction cut `execute` off. It gets the same input, `callId`, `session` and `operationId`, and its answer is the call's result. `execute` never runs again for that call.
+- An eviction during `recover` runs `recover` again, so make it idempotent. After five interruptions in a row without progress, Pi ends the call with an error and asks nobody.
+- An eviction before `execute` began is not an interruption: the call simply starts.
+- `recover` implies `replay: "unsafe"`; `replay: "safe"` beside it does not compile. A cancelled run does not call it, and `contentExport` does not record its input or answer.
+
+### Capabilities: tools, prompt slots and tool plans together
+
+`capabilities` composes an agent from parts that each bring their own tools, prompt text and rules:
+
+```ts
+import * as Effect from "effect/Effect"
+import { Hera, type HeraAgentCapability, type HeraAgentEgressConfig } from "@sibylline-labs/hera/agent"
+
+interface Env {
+  readonly MODEL_EGRESS: HeraAgentEgressConfig
+}
+declare const refundLimit: (session: string) => Effect.Effect<number>
+declare const openIncident: () => Effect.Effect<string | null>
+
+const base: HeraAgentCapability = { name: "base", context: { policy: "Refund only unopened orders.", tone: "Be brief." } }
+
+const incidents: HeraAgentCapability = {
+  name: "incidents",
+  context: {
+    tone: null, // clears the slot `base` filled
+    incident: () => openIncident(), // asked once per operation; null leaves the slot out
+  },
+}
+
+const budget: HeraAgentCapability = {
+  name: "budget",
+  plan: ({ session, counted }) =>
+    Effect.map(refundLimit(session), (limit) =>
+      counted < limit ? { position: "ready", counted: true } : { position: "blocked", reason: `All ${limit} calls are spent.` }
+    ),
+}
+
+const approval: HeraAgentCapability = {
+  name: "approval",
+  plan: ({ tool }) =>
+    Effect.succeed(tool === "refund" ? { position: "waiting", reason: "A refund needs a person." } : { position: "ready", counted: false }),
+}
+
+export class SupportAgent extends Hera.agent<Env>({
+  service: "support-agents",
+  agent: "support",
+  instructions: "Help the customer.",
+  tools: () => [],
+  capabilities: () => [base, incidents, budget, approval],
+  egress: (env) => env.MODEL_EGRESS,
+}) {}
+```
+
+**Prompt slots.** Each slot is sent as `<name>…</name>` after `instructions`. A later capability replaces an earlier one's slot, and `null` clears it. An Effect slot is evaluated once per operation. Its text is stored in `_hera_agent_prompt_chunks` before the request goes out, so a run keeps its prompt through an eviction. The next operation evaluates it again, and only a changed slot is sent. The Effect has no error channel, so it must decide what the prompt says when a lookup fails. If it dies, the model keeps the text it already has, `hera.agent.prompt_chunk_failed` is logged and the next request tries again. Names match `[a-z][a-z0-9_-]*`; `preamble` and `instructions` are taken.
+
+**Tool plans.** A plan decides every tool call of the agent before it runs:
+
+| Answer | What happens |
+|---|---|
+| `{ position: "ready", counted }` | the call runs; `counted: true` adds one to the run's `counted` |
+| `{ position: "blocked", reason }` | the model gets an error result with `reason`, and the tool does not run |
+| `{ position: "waiting", reason }` | the call is held, through evictions, until `decideTool` answers it |
+
+- **Order.** Plans run in capability order and stop at the first `blocked`; else any `waiting` holds the call. Put a budget before an approval, so nobody is asked about a call that cannot run.
+- **An answer is final.** It is stored in `_hera_agent_tool_plans` under the call's own task and never updated. Raising a limit admits the next call the model makes, not one it was already refused, also after an eviction.
+- **Counting.** `counted` is the number of counted calls admitted for the operation so far. Two calls of one round cannot both take the last unit. An approved call counts, and its budget is checked when it is admitted, not when it was asked about.
+- **Deciding.** `waitingTools()` lists held calls as `{ session, operationId, callId, tool, reason, atMs }`. `decideTool({ session, callId, allowed, reason? })` answers one and wakes the run. The first decision stands, and a later one gets `accepted: false`. Neither method checks its caller, so check it in the Worker route that calls them.
+- **Deploys.** A held call stays held when a new version drops the plan that held it. If the new version drops the tool, the call ends with an error and stops being listed.
+- **Side effects.** A plan can be asked again before its answer is stored, so key a notification on `callId`. A plan that dies, or an answer that cannot be stored, blocks the call and logs `hera.agent.tool_plan_failed`.
+- Both tables hold a session's current operation, and any call still held, and `purgeStorage()` removes them.
+
+```ts no-check
+const agent = env.AGENTS.getByName(orgDoName(orgId))
+const [held] = await agent.waitingTools()
+if (held) await agent.decideTool({ session: held.session, callId: held.callId, allowed: true })
+```
 
 ## 3. Egress: the AI Gateway route, the allowlist and the meter
 
@@ -112,7 +232,7 @@ Model requests go to `https://gateway.ai.cloudflare.com/v1/<accountId>/<gateway>
 | `cf-aig-authorization: Bearer <token>` | only when `gatewayToken` is set (an Authenticated Gateway). There is no separate gateway token by default (Dan, Nov-07) |
 
 - **Allowlist.** A request whose `baseUrl` is not `https` on `HERA_AGENT_EGRESS_HOSTS` (`gateway.ai.cloudflare.com`, no port, no credentials) is refused before it leaves, with `agent_egress_host_denied`. A refusal never falls back to another model.
-- **Meter.** Each request writes one row to `_hera_agent_meter`: input, candidates, thoughts, cached and total tokens from the last `usageMetadata` chunk. The row is keyed by the gateway's `cf-aig-log-id` (the Gemini `responseId` when no gateway header is present), so a replayed response with a key already metered writes nothing. A response that reports usage with neither key is still metered, under a fresh `unkeyed-*` key. A failed request with no usage writes no row. Each row also carries the `operationId` of the run that issued the request (`undefined` for a row written before the column existed), so per-run usage and budgets stay separate when several conversations run at once. An existing table gains a nullable `operation_id` column on its next write; old rows are not backfilled. Read the rows with `host.agentMeter.rows()`.
+- **Meter.** Each request writes one row to `_hera_agent_meter`: input, candidates, thoughts, cached and total tokens from the last `usageMetadata` chunk. The row is keyed by the gateway's `cf-aig-log-id` (the Gemini `responseId` when no gateway header is present), so a replayed response with a key already metered writes nothing. A response that reports usage with neither key is still metered, under a fresh `unkeyed-*` key. A failed request with no usage writes no row. Each row also carries the `operationId` of the run that issued the request (`undefined` for a row written before the column existed), so per-run usage and budgets stay separate when several conversations run at once. The response's own metadata is on the row too: `responseId`, `responseModel` (the model the provider says answered), `finishReason` (its own word, such as `STOP`) and `respondedAtMs` (when the first chunk arrived; `atMs` is when the request settled). An existing table gains the nullable columns it lacks on its next write; old rows are not backfilled. Read the rows with `host.agentMeter.rows()`.
 - **Config.** A missing or malformed `accountId`, `gateway` or `apiKey` fails closed with `agent_egress_unconfigured`, which names the field and never the value.
 
 ## 4. Model tiers
@@ -249,7 +369,7 @@ Bundle with esbuild (the settings `cf`'s Vite build uses for workerd), not `bun 
 
 ## 6. Bundle size
 
-Reading from a deploy dry run (Nov-07, before the move to `cf`) on `test/workerd/fixture/agent-worker.ts` (one `Hera.agent`, one tool, the scripted model, `nodejs_compat`): **Total Upload 2749.52 KiB, gzip 482.94 KiB** (Nov-07). That is within the Workers 3 MiB (gzip) free-plan limit, with about 2.5 MiB to spare. pi-ai's Google adapter and `@google/genai` make up most of it.
+Reading from a deploy dry run (Nov-07, before the move to `cf`) on `test/workerd/fixture/agent-worker.ts` (one `Hera.agent`, one tool, the scripted model, `nodejs_compat`): **Total Upload 2749.52 KiB, gzip 482.94 KiB** (Nov-07). That is within the Workers 3 MiB (gzip) free-plan limit, with about 2.5 MiB to spare. pi-ai's Google adapter and `@google/genai` make up most of it. Moving from Pi 1.4.0 to 1.12.0 took the same fixture, minified with esbuild, from 315 KB to 359 KB gzip (Dec-29).
 
 ## 7. Errors
 

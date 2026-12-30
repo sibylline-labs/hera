@@ -141,7 +141,7 @@ export abstract class HeraDurableObjectBase<
     })
     const dueWork = { storage: this.ctx.storage, now: this.now, self: () => this, isInitialized: this.storageInit.isInitialized,
       concurrency: alarmSettings.jobConcurrency, logger: this.logger, logFields: { ...this.logFields, service: this.service } }
-    const operations = createOperations({ ...dueWork, registry: statics.operations ?? {}, batchSize: this.outbox.batchSize })
+    const operations = createOperations({ ...dueWork, registry: statics.operations ?? {}, batchSize: this.outbox.batchSize, deployVersion: options?.deployVersion })
     this.operations = operations.operations
     this.db = createHeraSqlClient({
       orgId: identity.orgId,

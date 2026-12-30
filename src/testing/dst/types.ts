@@ -1,3 +1,4 @@
+import type { DstArbitrary } from "./arbitrary.js";
 import type { DstRandom } from "./prng.js";
 import type { DoStorage } from "./storage.js";
 
@@ -48,7 +49,12 @@ export interface DstPlannedStep<M extends DstMessage> {
 export interface DstPlan<M extends DstMessage> {
   readonly seed: number;
   readonly steps: ReadonlyArray<DstPlannedStep<M>>;
+  /** When set, `context.generate` reads these draws instead of the seed's, and reads 0 past their end. */
+  readonly choices?: DstChoices | undefined;
 }
+
+/** The draws of each delivery that called `context.generate`, keyed `step:attempt:copy`. */
+export type DstChoices = Readonly<Record<string, ReadonlyArray<number>>>;
 
 export interface DstNode<Memory> {
   readonly name: string;
@@ -83,6 +89,11 @@ export interface DstContext<Memory> extends DstNode<Memory> {
   /** This node's clock, skew included. */
   readonly now: () => number;
   readonly random: DstRandom;
+  /**
+   * Draws a value whose choices are recorded with the run, replayed with its plan and shrunk towards 0.
+   * Use it for what a counterexample should make small, such as a model's tool calls.
+   */
+  readonly generate: <A>(arbitrary: DstArbitrary<A>) => A;
   /** Another node, read and written directly: no fault sits between the two. */
   readonly peer: (name: string) => DstNode<Memory>;
 }
@@ -116,6 +127,11 @@ export interface DstSuite<M extends DstMessage, Memory = undefined, Reply = unkn
   readonly storage?: ((node: string) => DoStorage) | undefined;
   /** Default: every kind, on a quarter of the steps. */
   readonly faults?: { readonly kinds?: ReadonlyArray<DstFaultKind> | undefined; readonly rate?: number | undefined } | undefined;
+  /**
+   * A step limit the suite means to reach, for a workload that never rests. A run that reaches it is
+   * `bounded`, not a violation. Without it, a run still going after 20,000 slices violates `quiesces`.
+   */
+  readonly maxSlices?: number | undefined;
   /** Called when virtual time moves; pass `HeraTest.setClockSync` to move the Durable Object harness with it. */
   readonly onClock?: ((nowMs: number) => void) | undefined;
 }
@@ -140,4 +156,8 @@ export interface DstViolation {
 export interface DstRun {
   readonly trace: ReadonlyArray<DstTraceEvent>;
   readonly violation?: DstViolation | undefined;
+  /** The run stopped at the suite's `maxSlices` with work left, so `settled` was not checked. */
+  readonly bounded?: true | undefined;
+  /** Present when a handler called `context.generate`. */
+  readonly choices?: DstChoices | undefined;
 }

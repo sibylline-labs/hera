@@ -34,16 +34,19 @@ describe("HeraAgentMeter operationId", () => {
     expect(meter.rows().map((r) => [r.logId, r.operationId])).toEqual([["a", "op-a"], ["b", undefined]])
   })
 
-  // admits: a deployed object's pre-existing table (no operation_id) refusing the new INSERT.
-  it("adds operation_id to a table created before the column and keeps its rows", () => {
+  // admits: a deployed object's pre-existing table (no operation_id or response columns) refusing the new INSERT.
+  it("adds operation_id and the response columns to a table created before them and keeps its rows", () => {
     const db = new DatabaseSync(":memory:")
     db.exec(`CREATE TABLE ${HERA_AGENT_METER_TABLE} (log_id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, model TEXT NOT NULL,
       input_tokens INTEGER NOT NULL, candidates_tokens INTEGER NOT NULL, thoughts_tokens INTEGER NOT NULL,
       cached_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL)`)
     db.exec(`INSERT INTO ${HERA_AGENT_METER_TABLE} VALUES ('old', 1, 'm', 1, 1, 0, 0, 2)`)
     const meter = HeraAgentMeter.sqlite(sqliteOf(db))
-    meter.record({ ...row, atMs: 2, logId: "new", operationId: "op-n" })
+    const response = { responseId: "resp-1", responseModel: "m-001", finishReason: "STOP", respondedAtMs: 1 }
+    meter.record({ ...row, atMs: 2, logId: "new", operationId: "op-n", ...response })
     expect(meter.rows().map((r) => [r.logId, r.operationId])).toEqual([["old", undefined], ["new", "op-n"]])
+    expect(meter.rows()[1]).toMatchObject(response)
+    expect(meter.rows()[0]?.finishReason).toBeUndefined()
   })
 })
 

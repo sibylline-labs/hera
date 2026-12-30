@@ -5,7 +5,7 @@ import { clampThinkingLevel } from "@earendil-works/pi-ai/models"
 export const takesThinkingBudget = (modelId: string): boolean => /^gemini-[12](?:$|[.-])/.test(modelId)
 
 /**
- * `payload` with pi-ai's token budget replaced by the discrete `level`. pi-ai 1.4.0 picks the wire
+ * `payload` with pi-ai's token budget replaced by the discrete `level`. pi-ai picks the wire
  * format from the version number in the model id, so an id without one (`gemini-helium`) would be
  * sent `thinkingBudget: -1` at every level.
  */

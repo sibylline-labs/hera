@@ -1,7 +1,7 @@
-import { describeDstFault, makeDstPlan } from "./plan.js";
+import { dstCounterexample } from "./counterexample.js";
+import { makeDstPlan } from "./plan.js";
 import { DST_MAX_SEED } from "./prng.js";
 import { defaultDstReproCommand, readPinnedDstSeed } from "./seed.js";
-import { shrinkDstPlan } from "./shrink.js";
 import { simulateDst } from "./simulate.js";
 import type { DstMessage, DstPlan, DstRun, DstSuite, DstTraceEvent } from "./types.js";
 
@@ -41,7 +41,10 @@ export interface DstCounterexample<M extends DstMessage> {
 
 export interface DstReport<M extends DstMessage> {
   readonly suite: string;
-  readonly status: "pass" | "fail";
+  /** `bounded`: no violation, but a seed stopped at the suite's `maxSlices`. It is not a pass. */
+  readonly status: "pass" | "fail" | "bounded";
+  /** The seeds that stopped at `maxSlices`, when there were any. */
+  readonly boundedSeeds?: ReadonlyArray<number>;
   /** Seeds of `seedRange` that ran, the failing one included. */
   readonly seedsRun: number;
   readonly seedRange: DstSeedRange;
@@ -73,43 +76,6 @@ async function driveAsync<A>(engine: Engine<A>): Promise<A> {
   return result.value;
 }
 
-function* counterexample<M extends DstMessage, Memory, Reply>(
-  suite: DstSuite<M, Memory, Reply>,
-  seed: number,
-  first: DstRun,
-  reproCommand: (seed: number) => string,
-): Engine<DstCounterexample<M>> {
-  const plan = makeDstPlan(suite, seed);
-  let run = yield* simulateDst(suite, plan);
-  if (JSON.stringify(run) !== JSON.stringify(first) || run.violation === undefined) {
-    throw new Error(
-      `DST suite "${suite.name}" is not deterministic: seed ${seed} ran differently the second time. ` +
-        "Take time from context.now() and randomness from the random it is given.",
-    );
-  }
-  const { invariant } = run.violation;
-  const minimal = yield* shrinkDstPlan(plan, function* (candidate) {
-    const attempt = yield* simulateDst(suite, candidate);
-    if (attempt.violation?.invariant !== invariant) return false;
-    run = attempt;
-    return true;
-  });
-  return {
-    seed,
-    invariantViolated: invariant,
-    detail: run.violation?.detail ?? "",
-    minimalSteps: minimal.steps.map(({ step, actor, message, fault }) => ({
-      step,
-      actor,
-      op: message.op,
-      ...(fault === undefined ? {} : { fault: describeDstFault(fault) }),
-    })),
-    reproCommand: reproCommand(seed),
-    plan: minimal,
-    trace: run.trace,
-  };
-}
-
 function assertSeedRange({ start, count }: DstSeedRange): void {
   const last = start + count - 1;
   if (!Number.isInteger(start) || !Number.isInteger(count) || start < 0 || count < 1 || last > DST_MAX_SEED) {
@@ -129,9 +95,11 @@ function* explore<M extends DstMessage, Memory, Reply>(
 
   const regressionSeedsPassed: Array<number> = [];
   let seedsRun = 0;
+  const boundedSeeds: Array<number> = [];
   const report = (shrunkCounterexample?: DstCounterexample<M>): DstReport<M> => ({
     suite: suite.name,
-    status: shrunkCounterexample === undefined ? "pass" : "fail",
+    status: shrunkCounterexample !== undefined ? "fail" : boundedSeeds.length > 0 ? "bounded" : "pass",
+    ...(boundedSeeds.length === 0 ? {} : { boundedSeeds }),
     seedsRun,
     seedRange,
     regressionSeedsPassed,
@@ -144,9 +112,10 @@ function* explore<M extends DstMessage, Memory, Reply>(
     if (regression === undefined) seedsRun += 1;
     const run = yield* simulateDst(suite, makeDstPlan(suite, seed));
     if (run.violation !== undefined) {
-      return report(yield* counterexample(suite, seed, run, options?.reproCommand ?? defaultDstReproCommand));
+      return report(yield* dstCounterexample(suite, seed, run, options?.reproCommand ?? defaultDstReproCommand));
     }
-    if (regression !== undefined) regressionSeedsPassed.push(regression);
+    if (run.bounded) boundedSeeds.push(seed);
+    else if (regression !== undefined) regressionSeedsPassed.push(regression);
   }
   return report();
 }
@@ -188,10 +157,19 @@ export function* dstAwait<A>(promise: PromiseLike<A>): Generator<PromiseLike<A>,
   return (yield promise) as A;
 }
 
-/** Throws the counterexample of a failed report, with its steps and its repro command. */
-export function assertDstPassed<M extends DstMessage>(report: DstReport<M>): void {
+/**
+ * Throws the counterexample of a failed report, with its steps and its repro command. A `bounded` report
+ * throws too, unless `allowBounded` says the suite means to stop at its limit.
+ */
+export function assertDstPassed<M extends DstMessage>(
+  report: DstReport<M>,
+  options?: { readonly allowBounded?: boolean | undefined },
+): void {
   const found = report.shrunkCounterexample;
-  if (found === undefined) return;
+  if (found === undefined) {
+    if (report.status !== "bounded" || options?.allowBounded === true) return;
+    throw new Error(`${report.suite}: bounded, seeds ${report.boundedSeeds?.join(", ")} stopped at maxSlices with work left`);
+  }
   const steps = found.minimalSteps.map(
     ({ step, actor, op, fault }) => `  #${step} ${actor} ${op}${fault === undefined ? "" : ` [${fault}]`}`,
   );

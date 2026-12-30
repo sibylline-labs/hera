@@ -1,6 +1,6 @@
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
-import { liftCallbackResult } from "../../../core/fn/callback-result.js"
+import { runCallback } from "../../../core/fn/callback-result.js"
 import { type HeraLogger } from "../../../core/logger/index.js"
 import { runDueRows } from "../run-due.js"
 import { summarizeRedactedReason, wrapSqlError } from "../sql/storage-adapter.js"
@@ -103,8 +103,7 @@ export function createJobRunner<Self>(deps: JobRunnerDeps<Self>): {
     Effect.gen(function* () {
       const refs: ReadonlyArray<JobRef> = keys === null ? [{ name, key: null }] : keys.map((key) => ({ name, key }))
       const exit = yield* Effect.exit(
-        Effect.try({ try: () => handler(nowMs, deps.self(), keys ?? []), catch: (err) => err }).pipe(
-          Effect.flatMap((res) => liftCallbackResult(res)),
+        runCallback(() => handler(nowMs, deps.self(), keys ?? [])).pipe(
           Effect.flatMap((next) =>
             next === null || Number.isFinite(next)
               ? Effect.succeed(next)

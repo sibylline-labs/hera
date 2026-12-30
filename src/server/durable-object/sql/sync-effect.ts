@@ -10,15 +10,12 @@ import {
 export function brandSyncEffect<A, E = never, R = never>(
   effect: Effect.Effect<A, E, R>
 ): SyncEffect<A, E, R> {
-  try {
-    Object.defineProperty(effect, SyncEffectTypeId, {
-      value: SyncEffectTypeId,
-      enumerable: false,
-      configurable: true,
-    })
-  } catch {
-    // Frozen Effect primitives still carry the compile-time SyncEffect brand.
-  }
+  // Answers false on a frozen Effect primitive, which still carries the compile-time SyncEffect brand.
+  Reflect.defineProperty(effect, SyncEffectTypeId, {
+    value: SyncEffectTypeId,
+    enumerable: false,
+    configurable: true,
+  })
   return effect as SyncEffect<A, E, R>
 }
 

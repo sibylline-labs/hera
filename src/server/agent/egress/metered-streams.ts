@@ -98,10 +98,12 @@ function issue(
     return { stream: refusedStream(model, `agent_egress_host_denied: ${denied}`), settle: () => {}, refused: true }
   }
   let reading: ChunkReading = EMPTY_READING
+  let respondedAtMs: number | undefined
   const observe = options?.onProviderStreamEvent
   const observed = {
     ...options,
     onProviderStreamEvent: async (chunk: unknown, m: Model<Api>) => {
+      respondedAtMs ??= deps.now()
       reading = foldReading(reading, readChunk(chunk))
       await observe?.(chunk, m)
     },
@@ -135,6 +137,10 @@ function issue(
         cachedTokens: usage.cachedTokens,
         totalTokens: usage.totalTokens,
         ...(operationId === undefined ? {} : { operationId }),
+        responseId: reading.responseId,
+        responseModel: reading.responseModel,
+        finishReason: reading.finishReason,
+        respondedAtMs,
       })
     if (operation === undefined) write(undefined)
     else void operation.then(write)

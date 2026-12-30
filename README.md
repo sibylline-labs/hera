@@ -20,7 +20,7 @@ Most TypeScript stacks accumulate the same boilerplate in every Worker and CLI: 
 
 - **One constrained Effect v4 surface** — Domain logic uses a single generator form, `Hera.fn("Service.op")(function* () { ... })`. Raw `Effect.run*` calls, Effect v3 APIs, and hand-rolled context mocks are banned by shipped [`ast-grep` rules](rules/ast-grep/).
 - **Auth and tenancy checked by the compiler** — Ambient context progresses from `HeraPublicCtx` to `HeraAuthedCtx` to `HeraTenantCtx` (plus an optional `HeraAuthorityVerifier` guard). A handler that yields `HeraTenantCtx` will not compile when wired to `Hera.publicRoute`.
-- **SQLite Durable Objects without the footguns** — `TenantDurableObject` and `KeyedDurableObject` create their tables on the first write, never on a read. Transactions are synchronous and can save outgoing messages with your data. One alarm runs every kind of scheduled work, and retries, durable operations, caching, WebSockets and SQL cost warnings are built in ([guide](docs/guides/durable-objects.md)).
+- **SQLite Durable Objects without the footguns** — `TenantDurableObject` and `KeyedDurableObject` create their tables on the first write, never on a read. Transactions are synchronous and can save outgoing messages with your data. One alarm runs every kind of scheduled work, and retries, durable operations (with retention and a retry after a deploy), caching, WebSockets and SQL cost warnings are built in ([guide](docs/guides/durable-objects.md)).
 - **Fail-closed defaults and zero secret leaks** — Value-stripping Schema decoders never echo rejected input, 3-state config readers distinguish `Unconfigured` / `Invalid` / `Valid` secrets and versioned keyrings, errors serialize as RFC 7807 `application/problem+json` (or deterministic CLI exit codes), and credential shapes are scrubbed across logs, CLI output, and OTLP spans.
 - **Edge Workers and compiled CLIs in one SDK, cleanly isolated** — Four strict planes (`core`, `server`, `cli`, `testing`) ensure Worker bundles never pull in Node builtins and `bun build --compile` binaries never pull in `cloudflare:workers`. Pure CLI manifests (`/cli/manifest`) and the zero-dependency TUI (`/tui`) keep `--help` and shell completion sub-50ms.
 
@@ -33,7 +33,7 @@ Build HTTP APIs, Worker-to-Worker RPC services (typed methods, or HTTP forwarded
 - **Start with:** [Worker Routes, Routers, Webhooks & RPC](docs/guides/workers-and-routes.md), [Multi-Tenant Durable Objects](docs/guides/durable-objects.md), [Schemas & 3-State Config](docs/guides/schema-and-config.md), [Telemetry](docs/guides/telemetry.md)
 
 ### Durable AI agents on Workers
-Host long-lived tool-calling agents on a `TenantDurableObject` (per-org or per-run) with Schema-validated tools, models switched from a Logfire managed variable, AI Gateway egress allowlisting and metering, scrubbed GenAI OTLP span export, and scripted model tests that never import the agent runtime.
+Host long-lived tool-calling agents on a `TenantDurableObject` (per-org or per-run) with Schema-validated tools, crash recovery for side effects that must not repeat, budgets and approvals that survive an eviction, models switched from a Logfire managed variable, AI Gateway egress allowlisting and metering, scrubbed GenAI OTLP span export, and scripted model tests that never import the agent runtime.
 - **Start with:** [Agents](docs/guides/agent.md), [Agent Telemetry](docs/guides/agent-telemetry.md) *(uses optional peer dependencies — see [docs/README.md](docs/README.md#optional-peer-dependencies))*
 
 ### Ambient agents that earn their autonomy
@@ -45,7 +45,7 @@ Declare each command's flags, operands, and lazy handler once (`HeraCli.program`
 - **Start with:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md), [Guided Step TUI](docs/guides/tui.md)
 
 ### Deterministic, workerd-free unit & integration testing
-Test routes, RPC fault paths, SQLite Durable Objects (including outbox draining and alarms), R2 object storage, feature flags, authority checks, and OTLP telemetry in memory with a controllable Effect clock — and run the same Worker code against real `miniflare` when needed. Find races and lost-reply bugs with seeded simulations that shrink a failure to a few steps ([`/testing/dst`](docs/guides/testing.md#7-deterministic-simulation-sibylline-labsheratestingdst)).
+Test routes, RPC fault paths, SQLite Durable Objects (including outbox draining and alarms), R2 object storage, feature flags, authority checks, and OTLP telemetry in memory with a controllable Effect clock — and run the same Worker code against real `miniflare` when needed. Find races and lost-reply bugs with seeded simulations that shrink a failure to a few steps ([`/testing/dst`](docs/guides/testing.md#7-deterministic-simulation-sibylline-labsheratestingdst)). `context.generate(DstArb…)` draws tool calls and other trajectories that replay and shrink with the failure. `HeraTest.spy` is `effect/testing/Spy` for recording calls.
 - **Start with:** [Testing with `HeraTest`](docs/guides/testing.md)
 
 ---
@@ -178,7 +178,7 @@ Pin an exact `0.x.y` version or a tilde range (`~0.x.y`) for explicit control ov
 
 ```bash
 bun run typecheck   # tsc --noEmit, 5 consumer-shape fixtures, and every ts snippet in README/docs/skills
-bun run lint        # tsc --noEmit && ast-grep scan && ast-grep test --skip-snapshot-tests
+bun run lint        # tsc --noEmit, lint:effect (tsconfig.effect.json), ast-grep scan and ast-grep test
 bun run test        # vitest run (unit, property, workerd, cold-start, and repo-layout hygiene suites)
 ```
 

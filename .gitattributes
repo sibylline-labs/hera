@@ -4,7 +4,8 @@
 /research/** export-ignore
 /.claude export-ignore
 /.claude/** export-ignore
-/eris.yaml export-ignore
+/eris.config.ts export-ignore
+/REVIEW.md export-ignore
 /scripts/public-cut.sh export-ignore
 /scripts/public-sync.sh export-ignore
 /test/hygiene/surfaces.test.ts export-ignore

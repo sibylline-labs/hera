@@ -68,7 +68,7 @@ export function attestObligation<M extends DstMessage>(
       {
         obligationId: identity.obligationId,
         kind: identity.kind,
-        status: report.status,
+        status: report.status === "pass" ? "pass" : "fail",
         seedsRun: report.seedsRun,
         seedRange: { start: report.seedRange.start, count: report.seedRange.count },
         regressionSeedsPassed: [...report.regressionSeedsPassed],

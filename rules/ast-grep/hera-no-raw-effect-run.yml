@@ -23,6 +23,8 @@ ignores:
   - "src/cli/**"
   # `waitUntil` takes a Promise: the OTLP POST and the Worker guard are Promise boundaries.
   - "src/core/telemetry/export.ts"
+  # `sha256Hex` answers a Promise by contract.
+  - "src/core/crypto/token-hash.ts"
   - "src/server/worker/**"
   # The agent plane's Promise boundaries: Pi's tool `execute` and the host's Lifecycle doors.
   - "src/server/agent/tool/registration.ts"

@@ -75,7 +75,10 @@ describe("HeraAgentEgress meter", () => {
     )
     await streams.streamSimple(gemma, context).result()
     expect(meter.rows()).toEqual([
-      { logId: "log-1", atMs: 1, model: "gemma-4-26b-a4b-it", inputTokens: 12, candidatesTokens: 3, thoughtsTokens: 7, cachedTokens: 0, totalTokens: 22 },
+      {
+        logId: "log-1", atMs: 1, model: "gemma-4-26b-a4b-it", inputTokens: 12, candidatesTokens: 3, thoughtsTokens: 7, cachedTokens: 0, totalTokens: 22,
+        responseId: expect.stringMatching(/^resp-/), responseModel: "gemma-4-26b-a4b-it", finishReason: "STOP", respondedAtMs: 1,
+      },
     ])
   })
 

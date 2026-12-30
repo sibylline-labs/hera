@@ -23,3 +23,16 @@ export function liftCallbackResult<A>(
   }
   return Effect.isEffect(result) ? (result as Effect.Effect<A, unknown, never>) : Effect.succeed(result as A)
 }
+
+/** Call a callback and lift its answer; a synchronous throw fails with what was thrown. */
+export function runCallback<A>(
+  run: () => Effect.Effect<A, unknown, never> | Promise<A> | A
+): Effect.Effect<A, unknown, never> {
+  return Effect.suspend(() => {
+    try {
+      return liftCallbackResult(run())
+    } catch (err) {
+      return Effect.fail(err)
+    }
+  })
+}

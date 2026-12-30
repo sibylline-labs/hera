@@ -4,7 +4,7 @@ Two paths. [Use Hera](#use-hera-in-a-project) if you are building a service or a
 
 ## Before you start
 
-You need [Bun](https://bun.sh). CI uses version 1.4.4. To work on Hera itself you also need Node 24 and [ast-grep](https://ast-grep.github.io), which runs the lint rules.
+You need [Bun](https://bun.sh). CI uses version 1.5.0. To work on Hera itself you also need Node 24 and [ast-grep](https://ast-grep.github.io), which runs the lint rules.
 
 ```bash
 bun --version

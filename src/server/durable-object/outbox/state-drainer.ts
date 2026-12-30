@@ -4,7 +4,7 @@ import type * as Exit from "effect/Exit"
 import type { HeraLogger } from "../../../core/logger/index.js"
 import { summarizeRedactedReason } from "../sql/storage-adapter.js"
 import type { HeraStateOutboxSettings } from "./options.js"
-import { liftCallbackResult } from "../../../core/fn/callback-result.js"
+import { runCallback } from "../../../core/fn/callback-result.js"
 import {
   countPendingStates,
   readDueStateBatch,
@@ -73,11 +73,7 @@ export function drainStateOutboxEffect(options: {
     if (batch.length === 0) {
       return answer(0, 0)
     }
-    const delivery = yield* Effect.exit(
-      Effect.try({ try: () => options.deliverBatch(batch), catch: (err) => err }).pipe(
-        Effect.flatMap((res) => liftCallbackResult(res))
-      )
-    )
+    const delivery = yield* Effect.exit(runCallback(() => options.deliverBatch(batch)))
     if (!options.isInitialized()) {
       return EMPTY_DRAIN
     }

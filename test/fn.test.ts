@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
+import * as References from "effect/References"
 import * as Tracer from "effect/Tracer"
 import { describe, expect, it } from "vitest"
 import { Hera, HeraCtx, HeraError, HeraTenantCtx } from "../src/index"
@@ -161,5 +162,17 @@ describe("Hera.fn — traced functions and generators", () => {
     expect(spans).toHaveLength(1)
     expect(spans[0]!.status._tag).toBe("Ended")
     expect(spans[0]!.attributes.get("orgId")).toBe(SAMPLE_IDS.orgId)
+  })
+})
+
+describe("Hera.fn captureStackTrace", () => {
+  // admits: integration: the option must reach Effect.fn through the wrapper; a type check cannot see it is forwarded.
+  it("false drops the call-site frame", async () => {
+    const callSite = function* () {
+      return (yield* References.CurrentStackFrame)?.parent?.stack()
+    }
+
+    expect(await Effect.runPromise(Hera.fn("Frames.on")(callSite)())).toBeDefined()
+    expect(await Effect.runPromise(Hera.fn("Frames.off", { captureStackTrace: false })(callSite)())).toBeUndefined()
   })
 })

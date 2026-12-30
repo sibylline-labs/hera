@@ -1,5 +1,5 @@
 // Compile-time checks of `createWorker` against the published pragma package, run by `tsc --noEmit`.
-// `pragma-v2` is an alias of `@sibylline-labs/pragma@2`; `/contracts` holds `defineService`.
+// `@sibylline-labs/pragma/contracts` holds `defineService`.
 import * as Effect from "effect/Effect"
 import {
   defineArchetype,
@@ -8,7 +8,7 @@ import {
   defineDurableObject,
   defineService,
   defineTenant,
-} from "pragma-v2/contracts"
+} from "@sibylline-labs/pragma/contracts"
 import {
   createWorker,
   HeraError,

@@ -1,7 +1,6 @@
-import { createRegistry, Harness } from "@earendil-works/pi-durable"
+import type { TaskId } from "@earendil-works/pi-durable"
 import type { PiHarness } from "agents/harness/pi"
 import { Lifecycle } from "agents/lifecycle"
-import type { ConversationId } from "@earendil-works/pi-durable"
 import type { TelemetryCarrier } from "@earendil-works/pi-telemetry"
 import * as Effect from "effect/Effect"
 import type { HeraDialSource } from "../../../core/config/dials.js"
@@ -10,17 +9,21 @@ import { fn } from "../../../core/fn/index.js"
 import type { AlarmDriver } from "../../durable-object/alarm-driver.js"
 import { TenantDurableObject } from "../../durable-object/tenant-do.js"
 import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
-import { HeraAgentEgress, type HeraAgentEgressModels, type HeraAgentUpstream } from "../egress/egress.js"
+import type { HeraAgentToolDecision, HeraAgentWaitingTool } from "../capability/types.js"
+import type { HeraAgentEgressModels, HeraAgentUpstream } from "../egress/egress.js"
 import { HeraAgentMeter } from "../egress/meter.js"
 import { HERA_AGENT_PROVIDER } from "../models/catalog.js"
 import type { HeraAgentRunModel } from "../models/model-id.js"
 import { HeraModelTiers } from "../models/tiers.js"
 import { type HeraAgentTelemetry, makeHostAgentTelemetry } from "../telemetry/agent-telemetry.js"
-import { toRegistration } from "../tool/registration.js"
+import { buildHarness } from "./build-harness.js"
 import { HERA_COMPOSITE_JOB, LifecycleAlarmDriver } from "./lifecycle-driver.js"
-import { makeOperationResolver, readRunTraceCarrier } from "./operation-resolver.js"
+import { readRunTraceCarrier } from "./operation-resolver.js"
+import { type PlanLedger, planLedger } from "./plan-ledger.js"
+import { promptChunkStore } from "./prompt-chunks.js"
 import { type HeraAgentRunModels, runModels, storedRunModel } from "./run-models.js"
-import { isPiSealedError, makePiSealedError, SealedPiHarness } from "./sealed-harness.js"
+import { isPiSealedError, makePiSealedError, type SealedPiHarness } from "./sealed-harness.js"
+import { TOOL_DECISION, TOOL_DECISION_KEY } from "./tool-gate.js"
 import type { HeraAgentBinding, HeraAgentHost, HeraAgentReceipt, HeraAgentSubmit } from "./types.js"
 
 /** Readings that are not a fault: the variable answered, or nobody has set one. */
@@ -41,6 +44,7 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
   #telemetry: HeraAgentTelemetry | null | undefined
   #variables: HeraManagedVariables | null | undefined
   #runModels: HeraAgentRunModels | undefined
+  #ledger: PlanLedger | undefined
   #models: HeraAgentEgressModels | undefined
   #submitted: ((session: string, operationId: string) => Promise<boolean>) | undefined
   #flushPending = false
@@ -72,6 +76,10 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
   get #modelVariables(): HeraManagedVariables | undefined {
     if (this.#variables === undefined) this.#variables = this.createModelVariables() ?? null
     return this.#variables ?? undefined
+  }
+
+  get #plans(): PlanLedger {
+    return (this.#ledger ??= planLedger(this.meteredSql, Date.now, () => this.#assertUnsealed("agent.state")))
   }
 
   get #pins(): HeraAgentRunModels {
@@ -136,48 +144,22 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
   }
 
   #buildHarness(): SealedPiHarness {
-    const { def, model } = this.#binding
-    return new SealedPiHarness(
+    return buildHarness(
       {
-        harness: ({ storage, context, onWake }) => {
-          const operations = makeOperationResolver(storage, context)
-          const registry = createRegistry()
-          registry.install({
-            name: def.agent,
-            sections: [{ key: "preamble", render: () => def.instructions, tag: false }],
-            tools: def.tools(this).map((tool) => toRegistration(tool, operations)),
-          })
-          this.#submitted = async (session, operationId) =>
-            (await storage.submissionByRequest(Number(session) as ConversationId, operationId, context)) !== undefined
-          const models = HeraAgentEgress.make({
-            config: def.egress(this.env),
-            metadata: { tenant: this.orgId, agent: def.agent, service: def.service },
-            model,
-            fallback: model.fallback ?? undefined,
-            meter: this.agentMeter,
-            operationFor: async (sessionId) => (await operations.forProviderSession(sessionId))?.operationId,
-            runModelFor: async (sessionId) => {
-              const operation = await operations.forProviderSession(sessionId)
-              return operation === undefined ? undefined : this.#pins.get(operation.session, operation.operationId)
-            },
-            upstream: this.createEgressUpstream(),
-          })
-          for (const pinned of this.#pins.all()) models.register(pinned)
+        host: this,
+        binding: this.#binding,
+        env: this.env,
+        tenant: this.orgId,
+        logger: this.logger,
+        meter: this.agentMeter,
+        pins: this.#pins,
+        plans: this.#plans,
+        chunks: promptChunkStore(this.meteredSql, () => this.#assertUnsealed("agent.state")),
+        upstream: () => this.createEgressUpstream(),
+        telemetry: () => this.agentTelemetry?.context,
+        opened: ({ models, submitted }) => {
           this.#models = models
-          const telemetry = this.agentTelemetry?.context
-          const handleWake: typeof onWake = (wake) => {
-            onWake(wake)
-            if (!wake.active) this.#flush()
-          }
-          return Harness.open(
-            storage,
-            { models, registry, onWake: handleWake, identity: { attribution: null }, ...(telemetry === undefined ? {} : { telemetry }) },
-            context
-          )
-        },
-        defaults: {
-          model: { provider: HERA_AGENT_PROVIDER, id: model.id },
-          ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }),
+          this.#submitted = submitted
         },
       },
       () => this.#isSealed(),
@@ -260,6 +242,20 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
       ...(input.session === undefined ? {} : { session: input.session }),
     })
     return { cancelled }
+  }
+
+  async waitingTools(): Promise<ReadonlyArray<HeraAgentWaitingTool>> {
+    this.#assertUnsealed("agent.waitingTools")
+    return this.#plans.waiting()
+  }
+
+  async decideTool(decision: HeraAgentToolDecision): Promise<{ readonly accepted: boolean }> {
+    const harness = await this.pi()
+    const decided = this.#plans.decide(decision)
+    if (decided === undefined) return { accepted: false }
+    // Sent for a repeated decision too: the first caller may have died between the row and the signal.
+    await harness.signal(decided.taskId as TaskId, TOOL_DECISION, TOOL_DECISION_KEY, {})
+    return { accepted: decided.accepted }
   }
 
   /** Closes Pi's in-memory resources and the meter. Durable state is untouched. */
