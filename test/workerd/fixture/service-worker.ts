@@ -2,7 +2,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
 import * as Effect from "effect/Effect"
 import { defineArchetype, defineDoor, defineDurableObject, defineService, defineTenant } from "@sibylline-labs/pragma/contracts"
-import { constantTimeEqual, createWorker, Hera, HeraError, type HeraRpcResult, type HeraVerifiedOrg, type OrgId } from "../../../src/index.js"
+import { constantTimeEqual, createWorker, Hera, HeraError, type HeraDoorContext, type HeraRpcResult, type HeraVerifiedOrg, type OrgId } from "../../../src/index.js"
 import { verifier } from "../../../src/server/v1/index.js"
 
 export class OrdersTenant extends DurableObject {
@@ -50,6 +50,43 @@ const callerOrg = Hera.verifiedOrg(
       constantTimeEqual(key, env.CALLER_KEY) ? Effect.succeed({ orgId: env.CALLER_ORG }) : Effect.fail(HeraError.unauthorized())
   )
 )
+
+const kioskDoors = { rpc: defineDoor({ door: "srn:door:acme-kiosk/rpc", accepts: [] }) }
+const kioskHandlers = {
+  rpc: (ctx: HeraDoorContext<Env, object>, input: "org" | "fixed" | "tenantDo") =>
+    Hera.fn("kiosk.rpc")(function* () {
+      if (input === "org") return ctx.org
+      const store = input === "fixed" ? ctx.env.OrdersTenant.getByName("kiosk") : yield* ctx.tenantDo("OrdersTenant")
+      return yield* Effect.promise(async () => await store.whoami())
+    })(),
+}
+const singleTenant = createWorker<Env>()(
+  defineService("acme-kiosk", { archetype: service.archetype, tenant: service.tenant!, owns: service.owns!, doors: kioskDoors }),
+  kioskHandlers,
+  { singleTenant: { because: "One deployment serves one operator." } }
+)
+const untenanted = createWorker<Env>()({ name: "acme-feed", owns: service.owns, doors: kioskDoors }, kioskHandlers)
+
+/** A service binding whose callers have no org. */
+export class KioskEntrypoint extends WorkerEntrypoint<Env> {
+  ask(worker: "singleTenant" | "untenanted", input: "org" | "fixed" | "tenantDo"): Promise<HeraRpcResult<string | null | undefined>> {
+    const at = { env: this.env, org: null }
+    return Hera.rpcMethod({
+      name: "ask",
+      service: "kiosk",
+      handler: () => (worker === "singleTenant" ? singleTenant.dispatch("rpc", at, input) : untenanted.dispatch("rpc", at, input)),
+    })()
+  }
+
+  /** The multi-tenant Worker asked with no org, with the compile error silenced. */
+  orgless(): Promise<HeraRpcResult<string | undefined>> {
+    return Hera.rpcMethod({
+      name: "orgless",
+      service: "orders",
+      handler: () => orders.dispatch("rpc", { env: this.env, org: null as unknown as HeraVerifiedOrg }, "OrdersTenant"),
+    })()
+  }
+}
 
 export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
   whoami(key: string, binding: "OrdersTenant" | "ForeignTenant"): Promise<HeraRpcResult<string | undefined>> {

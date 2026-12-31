@@ -1,4 +1,4 @@
-# Worker Routes, Routers, Doors, Webhooks, Auth Progression, Typed RPC & Queue Event Flows (`Hera.publicRoute`, `Hera.authedRoute`, `Hera.router`, `Hera.defineEntrypoint`, `HeraWebhook`, `Hera.rpcClient`, `Hera.httpRpcMethod`, `Hera.queueConsumer`, `Hera.queueProducer`)
+# Worker Routes, Routers, Doors, Webhooks, Auth Progression, Typed RPC & Queue Event Flows (`Hera.publicRoute`, `Hera.authedRoute`, `Hera.router`, `Hera.defineEntrypoint`, `HeraWebhook`, `Hera.rpcClient`, `Hera.httpRpcMethod`, `Hera.queueConsumer`, `Hera.queueProducer`, `Hera.queueSend`)
 
 `@sibylline-labs/hera/server` (`@sibylline-labs/hera/routes` and `@sibylline-labs/hera/rpc`) provides HTTP route boundaries, compile-time auth capability gates, Worker-to-Worker RPC adapters and the legacy route door descriptor (`Hera.defineEntrypoint`, [below](#declaring-a-door-heradefineentrypoint)), Cloudflare Queues consumers and declared event flows (`Hera.queueConsumer`, `Hera.queueProducer`, [section 3](#3-queue-consumers-heraqueueconsumer)) with automatic request validation, ambient request and tenant context, and RFC 7807 `application/problem+json` error responses (see [ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
 
@@ -267,6 +267,19 @@ A wire contract that a client parses as the bare value (RFC 8628 device-token re
 
 A streamed reply returns `HeraHttp.sse(source, options)`, a `200 text/event-stream` body with data frames, idle keepalives, an optional sentinel and a static error frame; the boundary passes it through the same way ([guide](cli-and-http.md#server-sent-events-herahttpsse)).
 
+#### Streaming from a Public Door
+
+`Hera.publicRoute`, `Hera.router` and a `Hera.createWorker` door pass a `Response` body on without reading it, so each chunk reaches the client as the handler writes it. The status and `content-type` stay as you set them; the boundary adds `x-request-id`, and `cache-control: no-store` when you set none. Which reply to return depends on what is on the other side:
+
+| The caller | Return |
+|---|---|
+| A client over HTTP: a `"public"` door behind a route (SSE, a long download) | the streaming `Response`: `HeraHttp.sse(...)`, a [`HeraHttp.stream`](cli-and-http.md#streaming-replies-herahttpstream) reply, or `new Response(readable)` |
+| Another Worker over a service binding's RPC | an `HttpRpcReply` from [`Hera.httpRpcMethod`](#http-over-rpc-herahttprpcmethod-herahttprpcclient). It holds the whole body, so it cannot stream, and an endless body never answers. A raw streaming `Response` over RPC meets [cloudflare/workerd#8674](https://github.com/cloudflare/workerd/issues/8674) |
+
+On Workers a client that disconnects does not cancel the body. It aborts `request.signal`, and only with the `enable_request_signal` compatibility flag: pass that signal as `disconnect` to `HeraHttp.sse` or `signal` to `HeraHttp.stream`, so the upstream work stops too.
+
+So serve a stream from the Worker that holds the public door. A failure after the headers are out cannot become problem+json: the client sees the body break off, or `HeraHttp.sse`'s error frame.
+
 A handler that upgrades a connection returns the `Response` the runtime gave it (status `101`, or a non-null `webSocket`), and the boundary passes that exact object through: no `cache-control` and no `x-request-id` is added, because rebuilding it would drop the socket and workerd forbids changing an upgrade's headers. The request id still reaches the boundary's logs and span. `test/workerd/route-upgrade.test.ts` observes the handshake and frames both ways through `Hera.publicRoute` on workerd.
 
 Failures are unchanged: a `HeraError` from the same handler still answers problem+json ([ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
@@ -369,6 +382,43 @@ declare const verifyAndForward: (
 export const fetchGateway = (request: Request): Promise<Response> =>
   gateway.handle(request, ({ route, access }) => verifyAndForward(request, route.binding, access));
 ```
+
+### A Portal's Pass-Through to Another Worker (`Hera.bffPassthrough`)
+
+A TanStack Start portal keeps the session cookie on its own host and asks another Worker over a service binding. `Hera.bffPassthrough` is that hop. Each method answers the upstream `Response` as it came: status, body, `Location` and every `Set-Cookie`.
+
+```ts
+import { type BffFetcher, Hera } from "@sibylline-labs/hera";
+
+declare const env: { readonly ACCOUNTS?: BffFetcher }; // `import { env } from "cloudflare:workers"`
+
+const accounts = () =>
+  Hera.bffPassthrough({
+    service: "acme-portal",
+    binding: env.ACCOUNTS,
+    origin: "https://acme-accounts",
+    forwardHeaders: ["cookie", "origin", "user-agent", "sec-fetch-site"],
+    code: "accounts_unavailable",
+  });
+
+// A server function: one JSON call, with the browser's headers read through the allow-list.
+export const createKey = (incoming: Headers, name: string): Promise<Response> =>
+  accounts().send({ method: "POST", path: "/v1/keys", incoming, body: { name }, route: "/v1/keys" });
+
+// The `/api/auth/$` server route: the browser's own request, body stream included.
+export const authHandler = ({ request }: { request: Request }): Promise<Response> =>
+  accounts().forward(request, { route: "/api/auth/*" });
+```
+
+- **Headers.** Only the browser headers in `forwardHeaders` cross (default `cookie` and `origin`). `send` leaves the browser's `origin` off a `GET` or `HEAD`; `forward` keeps it. `forward` also carries `content-type` and `content-encoding` when there is a body. Your own `headers` always cross and win over the browser's: use them for a filtered cookie, a request id, a `traceparent` or the client's address.
+- **Body.** `send` writes `body` as JSON, and sends a string as it is. `forward` streams the browser's bytes.
+- **Redirects** are never followed, so a sign-in `302` reaches the browser with its cookies.
+- **Failure.** With no binding, a rejected call, or a request that cannot be built, the answer is `503` problem+json with your `code`. Set `unboundCode` to tell a missing binding apart. The call is tried once and neither method rejects. A rejected call may still have reached the upstream, so retry a write only when it is safe to repeat.
+- **Logs.** A failure writes `hera.bff.failed` with the error's name, the code and the method; an upstream 5xx writes `hera.bff.upstream_error` with its status and is returned unchanged ([slugs](../ERRORS.md#5-telemetry-and-worker-guard-events-srccoretelemetry-srcserverworker)). The path is never written, because an auth path can hold a reset token: pass a fixed `route` label instead. A `logger` with an event registry lists both events.
+
+The pass-through reads no session and checks no `Origin`. A raw `/api/auth/*` route sits outside TanStack Start's own CSRF check, so the upstream must check `Origin`.
+
+Use [`bffClient`](v1-boundaries.md#5-outbound-clients-defineclient-cast-free-bffclient-rpcboundary-queueclient) instead when the portal wants a decoded value: it reads the body into a `BffResult` and drops the reply's headers.
 
 ### Declaring a Door (`Hera.defineEntrypoint`)
 
@@ -505,6 +555,47 @@ export async function isDeployToken(presented: string, storedHash: string | unde
 ```
 
 A signed webhook needs neither: `HeraWebhook.verifyHmac` compares inside WebCrypto.
+
+### A Token in the URL (`HeraMac`)
+
+Some senders can neither sign a body nor add a header, so the URL you give them is their only credential. `HeraMac` (`src/core/crypto/`, exported from `@sibylline-labs/hera` and `@sibylline-labs/hera/core`) makes and checks the token in it: an HMAC-SHA-256 over a message you build, as 43 characters of unpadded base64url.
+
+- **`HeraMac.sign(key, message)`** answers the token. `key` is a `string`, a `Keyring`, or either one `Redacted`, read as `HeraWebhook` reads one `secret`: a string loses one trailing line ending, and an empty one is unset. A keyring signs under its current version. `message` is a string, signed as its UTF-8 bytes, or a `Uint8Array`.
+- **`HeraMac.verify(key, message, token)`** answers `true` or `false`. The digests are compared only by `crypto.subtle.verify`, in constant time. A token under any version of a keyring passes, so an old URL works until you drop its key. A cut, padded or respelled token is refused before any crypto runs.
+- **An unset key** fails both with `503 secret_unconfigured`, so a missing secret never signs and never looks like a wrong token.
+
+```ts
+import type * as Redacted from "effect/Redacted";
+import { Hera, HeraError, HeraMac, type Keyring } from "@sibylline-labs/hera";
+
+type HookKeys = Redacted.Redacted<Keyring>;
+
+const hookMessage = (orgId: string, generation: number) => `alert-hook@1:${orgId}:${generation}`;
+
+export const hookPath = Hera.fn("Hooks.path")(function* (keys: HookKeys, orgId: string, generation: number) {
+  const token = yield* HeraMac.sign(keys, hookMessage(orgId, generation));
+  return `/v1/hooks/${orgId}/${token}`;
+});
+
+export const checkHook = Hera.fn("Hooks.check")(function* (
+  keys: HookKeys,
+  orgId: string,
+  generation: number,
+  token: string
+) {
+  if (!(yield* HeraMac.verify(keys, hookMessage(orgId, generation), token))) {
+    return yield* HeraError.unauthorized();
+  }
+});
+```
+
+The message decides what a token is good for:
+
+- Start it with a name and version for this use, so a token made for one purpose does not pass for another under the same key.
+- Put in it everything the token grants, such as the org. Join the fields with a character none of them can contain.
+- A token does not expire. Sign a stored generation number and raise it to revoke, or sign an expiry and check it yourself.
+
+Whoever has the URL has the credential: keep the path out of your logs. When the sender can sign the body, use `HeraWebhook.verifyHmac`.
 
 ## 2. Typed Worker-to-Worker RPC (`@sibylline-labs/hera/rpc`)
 
@@ -790,6 +881,46 @@ An exit means what it means for a batch: success is `ack()`, a `fields.retryable
 - **`retryDelaySeconds`** also takes a function of the message's 1-based `attempts`. An error's `retryAfter` still wins. A function that throws or answers no finite number falls back to 30.
 - **`HeraCtx.requestId`** is the producers' request id when the messages of the unit share one, else the batch's.
 - **The group key is never logged**, because it comes from message bodies.
+
+### Sending one message from a Worker (`Hera.queueSend`)
+
+A stateless Worker that sends one message, often from `waitUntil`, uses `Hera.queueSend(queue, schema, body, options?)`. It needs no Durable Object and no outbox. State that must be delivered with a write belongs in the outbox instead ([`HeraOutbox.queueSink`](durable-objects.md#5-sending-the-outbox-to-a-queue-heraoutboxqueuesink)).
+
+- The body's JSON form is what `schema` decodes, strictly (unknown keys are refused), and what is sent, with `contentType: "json"`. Give the consumer the same schema. The schema needs no decoding services.
+- A message over 128,000 bytes (UTF-8 JSON plus 100 bytes of queue metadata, envelope included) is refused before the send.
+- `{ trace: true }` sends the body in the envelope `Hera.queueConsumer` unwraps, so the consumer's span links to yours. `delaySeconds` delays delivery.
+- One try. Nothing retries for you: a send in `waitUntil` that fails is lost unless you handle it.
+
+| Failure | `code` | Status |
+|---|---|---|
+| JSON cannot carry the body, or the schema refuses it | `invalid_request` (with `issues`) | 400 |
+| Over the message limit | `payload_too_large` (`fields.bytes`, `fields.limit`) | 413 |
+| The queue refused or failed the send | `service_unavailable` (`retryAfter: 30`) | 503 |
+
+The error never carries the body. A failed send keeps only the binding error's `name` as its cause. The call declares no graph edge by itself: keep a `Hera.defineEventProducer` beside it.
+
+```ts
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Hera, type HeraQueueSendBinding } from "@sibylline-labs/hera";
+
+const Note = Schema.Struct({ id: Schema.String, text: Schema.String });
+
+export const notesOut = Hera.defineEventProducer({ queue: "notes", emits: ["note.written@1"] });
+
+export const forward = (
+  env: { readonly NOTES: HeraQueueSendBinding<unknown> },
+  ctx: { readonly waitUntil: (promise: Promise<unknown>) => void },
+  id: string,
+) =>
+  ctx.waitUntil(
+    Effect.runPromise(
+      Hera.queueSend(env.NOTES, Note, { id, text: "hello" }, { trace: true }).pipe(
+        Effect.catch((error) => Effect.logError("note.forward_failed", { code: error.code })),
+      ),
+    ),
+  );
+```
 
 ### Declared Event Flows (`Hera.defineEventProducer`, `Hera.defineEventConsumer`, `Hera.queueProducer`)
 

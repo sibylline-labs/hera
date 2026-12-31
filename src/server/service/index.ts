@@ -16,6 +16,7 @@ export type {
   HeraServiceDurableObject,
   HeraServiceSpec,
   HeraServiceWorker,
+  HeraSingleTenant,
   HeraStatedDoors,
   HeraTenantDo,
   HeraTenantDoError,

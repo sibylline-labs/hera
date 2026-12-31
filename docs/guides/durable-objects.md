@@ -69,6 +69,19 @@ const stub = getTenantRunStub(env.RUNS, orgId, "resolve:epic-1:1", { jurisdictio
 
 **Jurisdiction on local workerd.** Local `workerd` throws `Jurisdiction restrictions are not implemented` from `namespace.jurisdiction(...)`. `getTenantStub` and `getTenantRunStub` fall back to the unrestricted namespace only for that error, and only when the `env` you pass holds `HERA_LOCAL_WORKERD` set to exactly `"1"` (a local-development variable, never declared in a `cloudflare.config.ts`). Anything else, including the variable unset, rethrows, so a deployed Worker never falls back. The rethrown error keeps workerd's text, names `HERA_LOCAL_WORKERD=1` and `.dev.vars`, and carries the original as `cause`.
 
+### Pinning a namespace yourself (`withJurisdiction`)
+
+`withJurisdiction(namespace, { jurisdiction, env })` is the pin the two helpers above use, for an object that is not named by an `OrgId` (a singleton, a `KeyedDurableObject`, your own naming scheme). It returns the pinned namespace, or `namespace` itself when `jurisdiction` is omitted, and follows the local-workerd rule above. It is exported from the root, `/server`, `/durable-object` and as `Hera.withJurisdiction`.
+
+```ts
+import { withJurisdiction } from "@sibylline-labs/hera/durable-object";
+
+declare const env: { readonly BREAKER: DurableObjectNamespace; readonly HERA_LOCAL_WORKERD?: string };
+
+const breakers = withJurisdiction(env.BREAKER, { jurisdiction: "us", env });
+const stub = breakers.get(breakers.idFromName("global"));
+```
+
 The raw and the `org:`-prefixed name are different Durable Object IDs, so each namespace should use one scheme consistently.
 
 `OrgId` accepts the canonical `org_<ULID>` and a bare `<ULID>` alias, and never rewrites either. The name addresses the object's stored SQLite, so `org:01HZX8…` and `org:org_01HZX8…` are two different objects: a namespace keeps the form it was created with. Tenant objects created with a bare id are named `org:<ULID>`, which `getTenantStub(ns, orgId, { useOrgPrefix: true })` addresses exactly:
@@ -879,8 +892,8 @@ per statement, and unlike `this.db` it never initialises Hera's storage. SQL tha
 runs on `ctx.storage.sql` is not metered.
 
 The code defaults are `HERA_SQL_COST_DEFAULTS` (`rowsRead: 250`, `rowsWritten: 50`). The `sqlCost`
-option overrides them per field and can observe every sample. `thresholds` may be a getter, read on every
-sample, so it can follow a managed dial the object already holds; a getter that throws, or a field that is
+option overrides them per field and can observe every sample. `thresholds` may be a value, a dial (below) or
+a getter, read on every sample, so it can follow a reading the object already holds; a getter that throws, or a field that is
 not a non-negative number, falls back to the default for that field.
 
 ```ts
@@ -893,6 +906,42 @@ export class LedgerDO extends Hera.TenantDurableObject.configure({
   sqlCost: { thresholds: () => currentDials() },
 }) {}
 ```
+
+### Thresholds from a Logfire dial
+
+`HeraSqlCostDial.make({ variables })` follows a Logfire managed variable, so the thresholds change without a
+deploy. `variables` builds the object's dial reader from its env; hold the readers and the dial at module
+scope, so an isolate shares one reading.
+
+```ts
+import { Hera, HeraConfig, HeraSqlCostDial } from "@sibylline-labs/hera"
+
+interface Env {
+  readonly LOGFIRE_READ_TOKEN?: string
+  readonly LOGFIRE_BASE_URL?: string
+}
+
+const readers = HeraConfig.dialReaders()
+const sqlThresholds = HeraSqlCostDial.make({
+  variables: (env: Env) => readers.reader({ token: env.LOGFIRE_READ_TOKEN, base: env.LOGFIRE_BASE_URL }),
+})
+
+export class LedgerDO extends Hera.TenantDurableObject.configure<Env>({
+  service: "ledger",
+  sqlCost: { thresholds: sqlThresholds },
+}) {}
+```
+
+The variable is `hera_sql_cost_thresholds` (`HERA_SQL_COST_VARIABLE`; `name` picks another), a JSON object
+`{ "rowsRead"?: n, "rowsWritten"?: n }` of positive integers. A key it leaves out keeps its default, and an
+unset, unreadable or refused variable keeps 250 / 50.
+
+A statement never waits for Logfire: it reads the held numbers from memory, and when they are older than
+`refreshMs` (default 60 s) it schedules one read that starts after the statement returns. So:
+
+- An isolate's first statements are judged at 250 / 50, until its first read answers.
+- A change applies within `refreshMs` plus the reader's `ttlMs`, about two minutes by default, and only
+  while statements run.
 
 `observe` receives a `HeraSqlCostSample` (`{ kind: "statement" | "frame", op, rowsRead, rowsWritten,
 sqlShape, hot }`) for every statement and transaction. `HeraTest.sqlCost()` (Testing guide §3) wraps it
@@ -1117,6 +1166,7 @@ Make one helper per object. The platform lists every socket the object holds, so
 - **Replacing a socket.** `accept({ replaceTag })` accepts the new socket, then closes those already under that tag (`1000 "replaced"`, or `replaceCloseCode` and `replaceCloseReason`). If the accept is refused, the old socket stays.
 - **Closing.** The platform still lists a closing socket under its tags, so do not count `getWebSockets(tag)` in a close handler. Release state only for the `orphanedTags` that `onClose` and `onError` answer: the tags no other open socket carries. A replaced socket's tag is not among them. A frame that arrives after the object closed its socket is ignored.
 - **Ping.** With `autoResponse` the platform answers an exact `request` text itself, and the object stays asleep. Browsers cannot send protocol pings, so this is their heartbeat.
+- **A throw in your own `fetch` or `webSocket*` method.** The base class answers it: `fetch` with a 503, a socket handler by closing the socket `1011`. It logs `hera.entry.defect` ([entry guard](telemetry.md#durable-object-entries-and-heraentry)).
 - **Storage.** Nothing is written by building the helper, accepting a socket or reading, and no alarm is armed. Only `publish` writes.
 
 ### Replay after a reconnect

@@ -30,6 +30,7 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       "hera-agent-sql-metered",
       "hera-callback-answer-via-helper",
       "hera-no-span-private-events",
+      "hera-no-step-race",
     ] as const;
 
     for (const ruleId of expectedRules) {
@@ -59,7 +60,7 @@ describe("Dune ast-grep ruleset & hera-sdk skill", () => {
       cwd: repoRoot,
       encoding: "utf8",
     });
-    expect(testOut).toContain("15 passed; 0 failed");
+    expect(testOut).toContain("16 passed; 0 failed");
   });
 
   it("ships skills/hera-sdk/SKILL.md with YAML frontmatter, # WRONG / # RIGHT pairs for all 6 surfaces, and migration guide", () => {

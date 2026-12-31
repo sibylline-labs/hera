@@ -1,7 +1,7 @@
 import { makeMoneyRailTwin, type MoneyRailTwin, type QuoteAnswer, type TransferAnswer } from "../../twins/money-rail.js";
 import type { DstContext, DstSuspend } from "../../types.js";
 import { applyRailEvent, type Book, holdLines, releasePay } from "./book.js";
-import { drain } from "./drain.js";
+import { drain } from "../shared/drain.js";
 import { type FundMeta, type PayMeta, USD, usd, WALLET_AVAILABLE, type ValueConservationEnv, type ValueConservationMessage } from "./model.js";
 
 type Answer = Generator<DstSuspend, string, unknown>;

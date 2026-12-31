@@ -1,6 +1,6 @@
 /**
- * Hera's one door to `effect/jose`: ES256 over a P-256 PKCS#8 key. `effect/jose` is unstable, so none
- * of its types may appear in a signature here.
+ * The ES256 door to `effect/jose`, beside `rs256.ts`, over a P-256 PKCS#8 key. `effect/jose` is
+ * unstable, so none of its types may appear in a signature here.
  *
  * WebCrypto imports the key, not `Jwk.importPkcs8`: that one refuses a key whose PKCS#8 omits the
  * optional public point, which every runtime imports, and keeps the private key as bytes.

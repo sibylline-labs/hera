@@ -16,6 +16,7 @@ import { dialReaders, dials } from "./dials.js";
 import { hexKey } from "./hex-key.js";
 import { Keyring, keyring } from "./keyring.js";
 import { managedVariables } from "./managed-variables.js";
+import { positiveInt, positiveSecondsMs } from "./positive-int.js";
 import { secret } from "./secret.js";
 import { HeraConfigError, HeraEnv } from "./types.js";
 
@@ -28,9 +29,11 @@ export * from "./primitives.js";
 export type { HeraSourceOutage, HeraStaleRead } from "./last-good.js";
 export * from "./managed-variables.js";
 export * from "./dials.js";
+export * from "./positive-int.js";
 
 /**
- * `HeraConfig` namespace: 3-state secret, hex-key and keyring readers, managed variables and dials.
+ * `HeraConfig` namespace: 3-state secret, hex-key and keyring readers, managed variables, dials and
+ * plain whole-number values.
  */
 export const HeraConfig = {
   TRAILING_LINE_ENDING,
@@ -42,6 +45,8 @@ export const HeraConfig = {
   managedVariables,
   dials,
   dialReaders,
+  positiveInt,
+  positiveSecondsMs,
   hexKey,
   keyring,
   isUnconfigured,

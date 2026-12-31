@@ -1,15 +1,10 @@
-import type * as Redacted from "effect/Redacted"
-import type { Keyring } from "../../../core/config/index.js"
+import type { HeraMacKey } from "../../../core/crypto/index.js"
 
 /**
  * One HMAC secret: a string (its UTF-8 bytes, one trailing `\r?\n` stripped, empty = unset) or a
  * versioned `Keyring` (every entry's decoded bytes), either one bare or `Redacted`.
  */
-export type HeraWebhookSecret =
-  | string
-  | Redacted.Redacted<string>
-  | Keyring
-  | Redacted.Redacted<Keyring>
+export type HeraWebhookSecret = HeraMacKey
 
 export type HeraWebhookAlgo = "SHA-256" | "SHA-384" | "SHA-512"
 

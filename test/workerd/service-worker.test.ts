@@ -14,8 +14,14 @@ interface Entrypoint {
   forwarded(orgId: unknown): Promise<unknown>
 }
 
+interface Kiosk {
+  ask(worker: "singleTenant" | "untenanted", input: "org" | "fixed" | "tenantDo"): Promise<unknown>
+  orgless(): Promise<unknown>
+}
+
 let mf: Miniflare | undefined
 let entrypoint: Entrypoint
+let kiosk: Kiosk
 
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true })
@@ -31,9 +37,11 @@ beforeAll(async () => {
     compatibilityDate: "2026-07-01",
     bindings: { HERA_LOCAL_WORKERD: "1", CALLER_KEY: callerKey, CALLER_ORG: org },
     durableObjects: { OrdersTenant: { className: "OrdersTenant", useSQLite: true }, ForeignTenant: { className: "OrdersTenant", useSQLite: true } },
-    serviceBindings: { ORDERS: { name: kCurrentWorker, entrypoint: "OrdersEntrypoint" } },
+    serviceBindings: { ORDERS: { name: kCurrentWorker, entrypoint: "OrdersEntrypoint" }, KIOSK: { name: kCurrentWorker, entrypoint: "KioskEntrypoint" } },
   })
-  entrypoint = (await mf.getBindings<{ ORDERS: Entrypoint }>()).ORDERS
+  const bindings = await mf.getBindings<{ ORDERS: Entrypoint; KIOSK: Kiosk }>()
+  entrypoint = bindings.ORDERS
+  kiosk = bindings.KIOSK
 }, 30_000)
 
 afterAll(async () => {
@@ -48,6 +56,16 @@ describe("createWorker on workerd", () => {
     expect(await entrypoint.whoami(org, "OrdersTenant")).toMatchObject({ ok: false, status: 401, code: "unauthorized" })
     expect(await entrypoint.forwarded(org)).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
     expect(await entrypoint.forwarded({ orgId: org })).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
+  })
+
+  // admits: integration: a call through a real service binding with no org reaches its handler, and only where the Worker says it has none
+  test("answers a caller with no org from a single-tenant and a tenant-less Worker, and refuses it on a multi-tenant one", async () => {
+    for (const worker of ["singleTenant", "untenanted"] as const) {
+      expect(await kiosk.ask(worker, "org")).toEqual({ ok: true, value: null })
+      expect(await kiosk.ask(worker, "fixed")).toEqual({ ok: true, value: "kiosk" })
+      expect(await kiosk.ask(worker, "tenantDo")).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
+    }
+    expect(await kiosk.orgless()).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
   })
 
   // admits: integration: whether workerd takes the wired worker, with its extra members, as a default export

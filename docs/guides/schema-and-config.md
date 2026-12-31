@@ -43,6 +43,8 @@ export type OrderId = typeof OrderId.Type;
 const id = OrderId.make("ord_01HZX8VQXZ9K0M1N2P3Q4R5S6T");
 ```
 
+`make` throws and `makeEffect` fails with a value-stripped `HeraSchemaError` on input that does not match the pattern. Neither reads `{ disableChecks: true }`, so no option mints an unchecked id.
+
 ### Minting IDs (`mintPrefixed`, `mintUlid`, `ulidFrom`)
 
 `mintPrefixed(prefix, nowMs?)` returns a fresh `<prefix>_<ULID>`; the prefix excludes the underscore. It returns a plain string, so brand it with your own schema:
@@ -297,6 +299,21 @@ export const ingestBatch = Hera.fn("Ingest.batch")(function* () {
   const dials = yield* ingestDials.read(readers.reader({ token: env.LOGFIRE_READ_TOKEN, base: env.LOGFIRE_BASE_URL }));
   return dials.values.batch;
 });
+```
+
+### Whole-Number Env Values (`HeraConfig.positiveInt`, `HeraConfig.positiveSecondsMs`)
+
+A concurrency cap or a timeout in an env var is not a secret and always has a default. `HeraConfig.positiveInt(raw, fallback)` answers `raw` as a number when it is a positive whole number written in ASCII digits, and `fallback` for anything else: unset, empty, zero, a sign, a decimal point, an exponent, a space, a trailing newline, or a value past `Number.MAX_SAFE_INTEGER`. A typo therefore never turns a bound into zero, `NaN` or no bound. `HeraConfig.positiveSecondsMs(raw, fallbackSeconds)` applies the same rule to a value in seconds and answers milliseconds; its fallback is in seconds too.
+
+Both take the env value itself and answer a plain number. Neither reports that a value was refused, and `fallback` is returned unchecked. Neither sets an upper limit: apply your own `Math.min` when a large value would do harm, such as a timer delay past 2,147,483,647 ms, which JavaScript timers cannot hold.
+
+```ts
+import { HeraConfig } from "@sibylline-labs/hera";
+
+declare const env: { readonly BATCH_CONCURRENCY?: string; readonly BATCH_TIMEOUT?: string };
+
+export const concurrency = HeraConfig.positiveInt(env.BATCH_CONCURRENCY, 8);
+export const timeoutMs = HeraConfig.positiveSecondsMs(env.BATCH_TIMEOUT, 60); // 60_000 when unset
 ```
 
 ## 3. Wire Contracts Live Outside the Framework

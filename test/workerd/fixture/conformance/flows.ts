@@ -127,14 +127,25 @@ export const flows: Record<string, (run: Run) => Effect.Effect<unknown, HeraErro
       yield* note(run, "done", `done:${by}`)
       return `guarded for ${by}`
     }),
-  // Raced inside one step, so the winner is stored. Racing steps instead lets a replay, where each
-  // answers from storage at once, pick another winner.
+  // Raced inside one step, so the winner is stored.
   race: (run) =>
     Effect.gen(function* () {
       const runner = (name: string, millis: number) =>
         Effect.promise(() => new Promise<string>((resolve) => setTimeout(() => resolve(name), millis)))
       const winner = yield* run.step.do("race", () => Effect.raceAll([runner("slow", 1_500), runner("medium", 700), runner("fast", 50)]))
       yield* note(run, "raced", `raced:${winner}`)
+      yield* approval(run)
+      return winner
+    }),
+  // What `hera-no-step-race` refuses. Every step answers from storage at once on a replay, so the
+  // first in the list wins there.
+  raceSteps: (run) =>
+    Effect.gen(function* () {
+      const runner = (name: string, millis: number) =>
+        run.step.do(name, () => Effect.andThen(Effect.sleep(millis), Effect.as(append(run.id, `ran:${name}`), name)))
+      // ast-grep-ignore: hera-no-step-race
+      const winner = yield* Effect.raceAll([runner("slow", 400), runner("fast", 20)])
+      yield* append(run.id, `won:${winner}`)
       yield* approval(run)
       return winner
     }),

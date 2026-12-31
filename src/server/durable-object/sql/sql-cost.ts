@@ -1,16 +1,14 @@
 import * as Effect from "effect/Effect"
 import type { HeraLogger } from "../../../core/logger/index.js"
 import { normalizeSqlShape } from "./sql-shape.js"
+import type { HeraSqlCostDial } from "./sql-cost-dial.js"
+import { HERA_SQL_COST_DEFAULTS, type HeraSqlCostThresholds } from "./sql-cost-thresholds.js"
 import { readSqlCursor } from "./storage-adapter.js"
+
+export { HERA_SQL_COST_DEFAULTS, type HeraSqlCostThresholds }
 
 /** The `this.db` call a sample measures: a statement (`exec`, `query`) or a transaction frame. */
 export type HeraSqlCostOp = "exec" | "query" | "transactSync" | "transactWithOutbox"
-
-/** A statement or frame is hot when it reaches either bound. */
-export interface HeraSqlCostThresholds {
-  readonly rowsRead?: number | undefined
-  readonly rowsWritten?: number | undefined
-}
 
 export interface HeraSqlCostSample {
   readonly kind: "statement" | "frame"
@@ -25,14 +23,13 @@ export interface HeraSqlCostSample {
 /**
  * `sqlCost` on a Durable Object's options. `thresholds` is read on every sample, so a getter can
  * follow a managed dial the object already holds; an unreadable field falls back to
- * {@link HERA_SQL_COST_DEFAULTS}. `observe` receives every sample, hot or not.
+ * {@link HERA_SQL_COST_DEFAULTS}. A `HeraSqlCostDial` follows a Logfire managed variable.
+ * `observe` receives every sample, hot or not.
  */
 export interface HeraSqlCostOptions {
-  readonly thresholds?: HeraSqlCostThresholds | (() => HeraSqlCostThresholds) | undefined
+  readonly thresholds?: HeraSqlCostThresholds | (() => HeraSqlCostThresholds) | HeraSqlCostDial | undefined
   readonly observe?: ((sample: HeraSqlCostSample) => void) | undefined
 }
-
-export const HERA_SQL_COST_DEFAULTS = { rowsRead: 250, rowsWritten: 50 } as const
 
 export const HERA_SQL_HOT_QUERY = "hera.sql_hot_query" as const
 
@@ -59,10 +56,23 @@ function bound(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback
 }
 
-function readThresholds(source: HeraSqlCostOptions["thresholds"]): { rowsRead: number; rowsWritten: number } {
+/** What the object gives a dial to read with: its env and its clock. */
+export interface HeraSqlCostHost {
+  readonly env: unknown
+  readonly now: () => number
+}
+
+function readThresholds(
+  source: HeraSqlCostOptions["thresholds"],
+  host: HeraSqlCostHost | undefined
+): { rowsRead: number; rowsWritten: number } {
   let raw: HeraSqlCostThresholds | undefined
   try {
-    raw = typeof source === "function" ? source() : source
+    if (typeof source === "function") raw = source()
+    else if (source !== undefined && "refresh" in source) {
+      if (host !== undefined) void source.refresh(host.env, host.now())
+      raw = source.current()
+    } else raw = source
   } catch {
     raw = undefined
   }
@@ -72,7 +82,11 @@ function readThresholds(source: HeraSqlCostOptions["thresholds"]): { rowsRead: n
   }
 }
 
-export function createSqlCostMeter(logger: HeraLogger, options?: HeraSqlCostOptions): HeraSqlCostMeter {
+export function createSqlCostMeter(
+  logger: HeraLogger,
+  options?: HeraSqlCostOptions,
+  host?: HeraSqlCostHost
+): HeraSqlCostMeter {
   const frames: Array<FrameTally> = []
 
   const sample = (
@@ -81,7 +95,7 @@ export function createSqlCostMeter(logger: HeraLogger, options?: HeraSqlCostOpti
     counts: SqlCostCounts,
     sql: string | undefined
   ): Effect.Effect<void> => {
-    const limits = readThresholds(options?.thresholds)
+    const limits = readThresholds(options?.thresholds, host)
     const hot = counts.rowsRead >= limits.rowsRead || counts.rowsWritten >= limits.rowsWritten
     if (!hot && options?.observe === undefined) return Effect.void
     const sqlShape = sql === undefined ? "" : normalizeSqlShape(sql)

@@ -52,6 +52,13 @@ export function makeTwinDraws<Fault extends string>({ seed, faults }: TwinOption
 
 export const within = (random: DstRandom, { min, max }: TwinDelay): number => random.int(min, max);
 
+/** Counts calls per storage key: 1 on the first call, 2 on the next. */
+export const makeTwinCounter = (storage: DoStorage) => (key: string): number => {
+  const next = (storage.get<number>(key) ?? 0) + 1;
+  storage.put(key, next);
+  return next;
+};
+
 /** An amount a rail accepts: a whole, positive number of minor units. */
 export const isPayable = ({ amount }: Money): boolean => Number.isSafeInteger(amount) && amount > 0;
 

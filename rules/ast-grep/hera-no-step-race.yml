@@ -1,0 +1,207 @@
+id: hera-no-step-race
+language: TypeScript
+severity: error
+message: >-
+  Do not race workflow steps or put a timeout around one. On a replay every finished step answers
+  from storage at once, so another step can win, or the timeout no longer fires. Race the effects
+  inside one step, step.do("race", () => Effect.raceAll([a, b])), so the winner is stored. To limit a
+  step or a wait, use its own `timeout`.
+note: >-
+  Flags Effect.race, raceFirst, raceAll, raceAllFirst, timeout, timeoutOption and timeoutOrElse (any
+  namespace or a named import), Promise.race and Promise.any, over a call to do, waitForEvent, sleep
+  or sleepUntil on a receiver called `step`, in the arguments or earlier in the same pipe. A step is
+  followed by name through two declarations of the same file. In a file that imports Hera's workflow
+  module, two more shapes count: any receiver of do, waitForEvent and sleepUntil, and a helper handed
+  `step`, as approval(step) or approval({ step }). Not caught: steps pushed into an array or
+  destructured from an object, a renamed step passed to a helper, a timeout held in a const or a
+  wrapper, forked steps and Stream combinators. A name reused for a step and a plain value, or another
+  library's `do` in a workflow file, can be flagged by mistake; put
+  `// ast-grep-ignore: hera-no-step-race` alone on the line above, and the reason above that.
+files:
+  - "src/**/*.ts"
+  - "apps/**/*.ts"
+  - "packages/**/*.ts"
+  - "test/workerd/fixture/**/*.ts"
+utils:
+  race-call:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: identifier
+          regex: ^(race|raceFirst|raceAll|raceAllFirst|timeout|timeoutOption|timeoutOrElse)$
+        - kind: member_expression
+          has:
+            field: property
+            regex: ^(race|raceFirst|raceAll|raceAllFirst|timeout|timeoutOption|timeoutOrElse)$
+        - kind: subscript_expression
+          has:
+            field: index
+            regex: ^["'`](race|raceFirst|raceAll|raceAllFirst|timeout|timeoutOption|timeoutOrElse)["'`]$
+        - pattern: Promise.any
+  workflow-file:
+    inside:
+      kind: program
+      stopBy: end
+      has:
+        kind: import_statement
+        has: { field: source, regex: '/workflow(/index(\.js|\.ts)?)?["\x27]$' }
+  # `step`, `run.step`, `orderStep`
+  step-receiver:
+    has:
+      field: object
+      regex: ^([\s\S]*\.\s*)?(step|\w+Step)!?$
+  # Every step method takes a name and one more argument. Other libraries have methods of these
+  # names, so a receiver not called a step counts only beside an import of Hera's workflow module,
+  # and `sleep`, the most common name, never does.
+  step-call:
+    kind: call_expression
+    all:
+      - has:
+          field: arguments
+          has:
+            nthChild: 2
+      - has:
+          field: function
+          any:
+            - kind: member_expression
+              all:
+                - has: { field: property, regex: ^(do|sleep|sleepUntil|waitForEvent)$ }
+                - matches: step-receiver
+            - kind: subscript_expression
+              all:
+                - has: { field: index, regex: '^["\x27`](do|sleep|sleepUntil|waitForEvent)["\x27`]$' }
+                - matches: step-receiver
+            - kind: member_expression
+              all:
+                - has: { field: property, regex: ^(do|sleepUntil|waitForEvent)$ }
+                - matches: workflow-file
+  # A step that a declaration holds unrun. `const x = yield* step.do(...)` holds its result instead.
+  held-step:
+    any:
+      - matches: step-call
+      - kind: arrow_function
+        has: { stopBy: end, matches: step-call }
+      - kind: function_expression
+        has: { stopBy: end, matches: step-call }
+      - kind: generator_function
+        has: { stopBy: end, matches: step-call }
+    not:
+      inside:
+        any: [{ kind: yield_expression }, { kind: await_expression }]
+        stopBy: { kind: variable_declarator }
+  step-declaration:
+    any:
+      - kind: lexical_declaration
+        has:
+          kind: variable_declarator
+          all:
+            - has: { field: name, pattern: $STEP }
+            - has: { stopBy: end, matches: held-step }
+      - kind: function_declaration
+        all:
+          - has: { field: name, pattern: $STEP }
+          - has: { stopBy: end, matches: step-call }
+      - kind: generator_function_declaration
+        all:
+          - has: { field: name, pattern: $STEP }
+          - has: { stopBy: end, matches: step-call }
+  step-name:
+    kind: identifier
+    pattern: $STEP
+    inside:
+      stopBy: end
+      has:
+        any:
+          - matches: step-declaration
+          - kind: export_statement
+            has: { matches: step-declaration }
+  # The same, one name further: const both = [a, b], where a and b hold steps.
+  held-name:
+    matches: step-name
+    not:
+      inside:
+        any: [{ kind: yield_expression }, { kind: await_expression }]
+        stopBy: { kind: variable_declarator }
+  hop-declaration:
+    any:
+      - kind: lexical_declaration
+        has:
+          kind: variable_declarator
+          all:
+            - has: { field: name, pattern: $HOP }
+            - has: { field: value, any: [{ matches: held-name }, { has: { stopBy: end, matches: held-name } }] }
+      - kind: function_declaration
+        all:
+          - has: { field: name, pattern: $HOP }
+          - has: { field: body, has: { stopBy: end, matches: held-name } }
+  hop-name:
+    kind: identifier
+    pattern: $HOP
+    inside:
+      stopBy: end
+      has:
+        any:
+          - matches: hop-declaration
+          - kind: export_statement
+            has: { matches: hop-declaration }
+  # approval(step) or approval({ step, id }), a helper from another file.
+  passed-step:
+    kind: call_expression
+    all:
+      - has:
+          field: arguments
+          has:
+            any:
+              - kind: identifier
+                regex: ^(step|\w+Step)$
+              - kind: member_expression
+                has: { field: property, regex: ^step$ }
+              - kind: object
+                has:
+                  any:
+                    - kind: shorthand_property_identifier
+                      regex: ^step$
+                    - kind: pair
+                      has: { field: key, regex: ^step$ }
+      - matches: workflow-file
+  step:
+    any:
+      - matches: step-call
+      - matches: step-name
+      - matches: hop-name
+      - matches: passed-step
+  has-step:
+    any:
+      - matches: step
+      - has: { stopBy: end, matches: step }
+rule:
+  # In this order, so names are only followed under a race.
+  all:
+    - matches: race-call
+    - any:
+        # Effect.raceAll([step.do(...), ...]), Effect.timeout(step.do(...), "1 second")
+        - has: { field: arguments, has: { stopBy: end, matches: step } }
+        # step.do(...).pipe(Effect.timeout("1 second"))
+        - inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                field: function
+                kind: member_expression
+                all:
+                  - has: { field: property, regex: ^pipe$ }
+                  - has: { field: object, matches: has-step }
+        # pipe(step.do(...), Effect.timeout("1 second")), x.pipe(Effect.flatMap(() => step.do(...)), Effect.timeout("1 second"))
+        - all:
+            - inside:
+                kind: arguments
+                inside:
+                  kind: call_expression
+                  has:
+                    field: function
+                    any:
+                      - regex: (^|\.)(pipe|flow)$
+                      - kind: call_expression
+            - follows: { stopBy: end, matches: has-step }

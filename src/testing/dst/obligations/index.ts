@@ -27,6 +27,18 @@ export {
   runErrandCrashRecoveryReport,
 } from "./errand-crash-recovery/index.js";
 export {
+  ENTITY_LIFECYCLE,
+  EXTERNAL_WEBHOOK_LIFECYCLE_KIND,
+  EXTERNAL_WEBHOOK_LIFECYCLE_OBLIGATION_ID,
+  type ExternalWebhookLifecycleDstOptions,
+  externalWebhookLifecycleObligationId,
+  externalWebhookLifecycleSuite,
+  type ExternalWebhookLifecycleSuiteOptions,
+  type LifecycleFunnel,
+  runExternalWebhookLifecycleDst,
+  runExternalWebhookLifecycleReport,
+} from "./external-webhook-lifecycle/index.js";
+export {
   PRIVATE_FIELD_KIND,
   PRIVATE_FIELD_OBLIGATION_ID,
   type PrivateFieldDstOptions,

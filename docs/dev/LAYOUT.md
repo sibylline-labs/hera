@@ -38,6 +38,7 @@ src/
 │   │   ├── last-good.ts                      # The managed-variable and flag readers' cache: staleIfErrorMs, off by default
 │   │   ├── managed-variables.ts              # HeraConfig.managedVariables(): a Logfire managed variable with a code fallback
 │   │   ├── dials.ts                          # HeraConfig.dials() / dialReaders(): a JSON-object variable merged over code defaults
+│   │   ├── positive-int.ts                   # HeraConfig.positiveInt() / positiveSecondsMs(): a whole-number env value or its default
 │   │   └── primitives.ts                     # Declarative config descriptors
 │   ├── errors/
 │   │   ├── index.ts
@@ -96,12 +97,16 @@ src/
 │   │   └── errors.ts                         # upstream failures → precondition_failed / rate_limited / upstream_error
 │   ├── jws/                                  # HeraJws
 │   │   ├── index.ts                          # HeraJws namespace
-│   │   ├── types.ts                          # HeraJwsSigner, HeraJwsSignInput, HeraJwks, HeraJwsPublicJwk
+│   │   ├── types.ts                          # HeraJwsSigner, HeraJwsSignInput, HeraJwks, HeraJwsPublicJwk, HeraJwtSigner, HeraJwtSignerOptions, HeraJwtClaims
 │   │   ├── signer.ts                         # HeraJws.signer: keyring status → kid, jwks, sign
-│   │   └── es256.ts                          # The door to effect/jose: P-256 PKCS#8 import, public JWK, compact ES256 signer
-│   ├── crypto/                               # Token hashing and compare, exported from the root and /core
-│   │   ├── index.ts                          # barrel: sha256Hex, constantTimeEqual
+│   │   ├── jwt-signer.ts                     # HeraJws.rs256JwtSigner: PEM secret status → iat / exp / iss, sign
+│   │   ├── es256.ts                          # A door to effect/jose: P-256 PKCS#8 import, public JWK, compact ES256 signer
+│   │   └── rs256.ts                          # A door to effect/jose: RSA PEM (PKCS#1 / PKCS#8) import, compact RS256 JWT signer
+│   ├── crypto/                               # Token hashing, compare and message HMAC, exported from the root and /core
+│   │   ├── index.ts                          # barrel: HeraMac, HeraMacKey, sha256Hex, constantTimeEqual
 │   │   ├── hera-crypto.ts                    # The door to effect/crypto (internal): SHA-256, HMAC chain, HMAC verify, sealed()
+│   │   ├── mac-key.ts                        # HeraMacKey, macKeys (internal): a secret or Keyring as HMAC key bytes, shared with HeraWebhook
+│   │   ├── message-mac.ts                    # HeraMac.sign / HeraMac.verify: an HMAC over a message as a base64url token
 │   │   ├── random-id.ts                      # randomHexId (internal): a non-zero random trace or span id
 │   │   └── token-hash.ts                     # sha256Hex, constantTimeEqual
 │   ├── openapi/                              # HeraOpenApi
@@ -133,6 +138,9 @@ src/
 │       ├── index.ts
 │       ├── errors.ts                         # HeraHttpError & RateLimitedError
 │       ├── retry-after.ts                    # parseRetryAfter() (delta-seconds & HTTP-date)
+│       ├── exchange-parts.ts                 # Redirect mapping, refused-reply errors and teardown shared by exchange and stream (internal)
+│       ├── stream.ts                         # HeraHttp.stream(): the live Response, header and idle deadlines apart
+│       ├── stream-body.ts                    # liveBody(): the body pass-through that holds the idle deadline (internal)
 │       ├── body-reader.ts                    # readTextBounded() streaming reader with byte ceiling
 │       ├── gunzip.ts                         # gunzipBounded() / gunzipBase64Bounded(): gzip decode cut at a byte limit
 │       ├── request-body.ts                   # readBody(): the capped request-body reader (routes + handlers)
@@ -257,6 +265,7 @@ src/
 │   │   ├── headers.ts                        # Method check, path param extraction, scope & tenant auth validation
 │   │   ├── router.ts                         # router(): method + path dispatch, 404/405 problem+json, optional `door`
 │   │   ├── prefix-router.ts                  # prefixRouter(): longest-prefix gateway rows, per-method access, optional `door`
+│   │   ├── bff-passthrough.ts                # bffPassthrough(): a portal's send / forward over a service binding, reply unchanged, 503 when it fails
 │   │   ├── door.ts                           # defineEntrypoint(): legacy door descriptor, read by Pragma 0.x only (HeraDoor)
 │   │   ├── path-match.ts                     # matchRoutePath (`:param` and `{param}` segments), joinRoutePath, isUnderPrefix
 │   │   ├── body.ts                           # Request params/query/headers/JSON body decoding
@@ -387,8 +396,8 @@ src/
     │   ├── seed.ts                           # Pinned seed (--dst-seed, DST_SEED) and the repro command
     │   ├── storage.ts                        # DoStorage: in-memory, and over a Durable Object's storage
     │   ├── run.ts                            # runDst / runDstAsync, replay, report, assertDstPassed
-    │   ├── obligations/                      # @sibylline-labs/hera/testing/dst/obligations: shared/ (attestation, sha256), private-field/ (differential pair fuzzer), custody/ (canaries, hostile HTML, pipeline), value-conservation/ (ledger, flows over the twins, invariants), actor-turn-fencing/ (StepStore turn fence, rail), errand-crash-recovery/ (workflow steps, rail)
-    │   └── twins/                            # @sibylline-labs/hera/testing/dst/twins: card-issuer, money-rail (fx, transfer-timeline), merchant/ (store, ucp, page), webhooks, shared (seeded draws)
+    │   ├── obligations/                      # @sibylline-labs/hera/testing/dst/obligations: shared/ (attestation, sha256, the webhook drain loop), private-field/ (differential pair fuzzer), custody/ (canaries, hostile HTML, pipeline), value-conservation/ (ledger, flows over the twins, invariants), actor-turn-fencing/ (StepStore turn fence, rail), errand-crash-recovery/ (workflow steps, rail), external-webhook-lifecycle/ (lifecycle funnel, filing, closing, webhooks, audit)
+    │   └── twins/                            # @sibylline-labs/hera/testing/dst/twins: card-issuer, money-rail (fx, transfer-timeline), merchant/ (store, ucp, page), external-entity, webhooks, shared (seeded draws)
     ├── workers-stub/                         # /testing/cloudflare-workers and /testing/cloudflare-workflows stubs & /testing/bun-preload (outside workerd)
     └── durable-object/                       # @sibylline-labs/hera/testing/durable-object: in-memory SQLite DO harness, hibernatable test sockets, DO-backed layer & HeraTest
 ```

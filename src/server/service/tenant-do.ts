@@ -25,11 +25,11 @@ export function tenantDoAccessor(
       if (owned === undefined) {
         return Effect.fail(new DurableObjectNotOwnedError({ ...at, reason: "binding_not_owned" }))
       }
-      if (service.tenant?.keyPattern !== ORG_KEY_PATTERN) {
-        return Effect.fail(new DurableObjectNotOwnedError({ ...at, reason: "tenant_not_org_scoped" }))
-      }
       if (org === null) {
         return Effect.fail(new TenantIdentityError({ reason: "tenantDo needs an invocation with a verified org" }))
+      }
+      if (service.tenant?.keyPattern !== ORG_KEY_PATTERN) {
+        return Effect.fail(new DurableObjectNotOwnedError({ ...at, reason: "tenant_not_org_scoped" }))
       }
       const namespace: unknown = Reflect.get(env, binding)
       if (!isNamespace(namespace)) {

@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect"
 import {
   type BoundedBytesResult,
   buildRequestHeaders,
-  type HeraHttpRedirect,
   type HeraHttpRequestOptions,
   type HttpMethod,
   isRedirectResponse,
@@ -15,50 +14,14 @@ import {
   type HeraHttpError,
   makeNetworkHttpError,
   makePayloadTooLargeHttpError,
-  makeRateLimitedHttpError,
   makeRedirectRefusedHttpError,
   makeStatusHttpError,
   makeTimeoutHttpError,
   type RateLimitedError,
 } from "./errors.js"
-import { extractBodyRetryAfter, parseRetryAfter } from "./retry-after.js"
+import { cancelBody, closeUpgradeSocket, makeRefusedReplyError, toFetchRedirect } from "./exchange-parts.js"
 
 const TIMEOUT_REASON = Symbol.for("@sibylline-labs/hera/HeraHttpTimeout")
-
-function toFetchRedirect(
-  redirect: HeraHttpRedirect | undefined
-): "follow" | "manual" | undefined {
-  return redirect === "refuse" || redirect === "error" ? "manual" : redirect
-}
-
-function closeUpgradeSocket(res: Response): void {
-  const ws = (
-    res as {
-      readonly webSocket?: {
-        readonly accept?: () => void
-        readonly close?: (code?: number) => void
-      } | null
-    }
-  ).webSocket
-  if (ws === null || ws === undefined) {
-    return
-  }
-  try {
-    ws.accept?.()
-  } catch {
-    // Socket may already be accepted or closed by the runtime
-  }
-  try {
-    ws.close?.(1000)
-  } catch {
-    // Ignore close errors during teardown
-  }
-}
-
-/** Not awaited: a source whose own `cancel` never settles must not hold the exchange past `timeoutMs`. */
-function cancelBody(res: Response): void {
-  void res.body?.cancel().catch(() => {})
-}
 
 /** A completed 2xx exchange, or a 3xx under `redirect: "manual"` with `allowRedirect: true` (body unread, empty). */
 export interface HeraHttpExchange {
@@ -195,16 +158,7 @@ export function exchange<A>(
         const text = () => new TextDecoder().decode(body.bytes)
 
         if (res.status === 429) {
-          const nowMs = nowFn()
-          const fromHeader = parseRetryAfter(
-            res.headers.get("retry-after"),
-            nowMs
-          )
-          const resolved =
-            fromHeader.retryAfterSeconds !== null
-              ? fromHeader
-              : extractBodyRetryAfter(text(), nowMs)
-          return yield* makeRateLimitedHttpError(url, method, resolved, text())
+          return yield* makeRefusedReplyError(url, method, res, text(), nowFn())
         }
 
         if (body.truncated && onMaxBytes === "fail") {
@@ -218,7 +172,7 @@ export function exchange<A>(
         }
 
         if (res.status < 200 || res.status >= 300) {
-          return yield* makeStatusHttpError(url, method, res.status, text())
+          return yield* makeRefusedReplyError(url, method, res, text(), nowFn())
         }
 
         return yield* finish({ url, method, res, body })

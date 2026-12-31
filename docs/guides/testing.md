@@ -486,13 +486,14 @@ export const report = await runDstAsync(suite, { seeds: { start: 1, count: 20 } 
 
 ### 7.1 Obligations (`@sibylline-labs/hera/testing/dst/obligations`)
 
-Five ready-made suites answer a `dst-attestation@1` each, so a pipeline or a browser page can run them and hand the result to a verifier. Each takes `{ seed, count, mode, commitSha?, suiteHash? }`, runs `count` seeds from `seed` and stops at the first failure, shrunk. A failing result carries `reproCommand`, `DST_SEED=<n> bun test --dst-seed=<n>`. The subpath is pure JavaScript, imports no `node:*` module and hashes with its own SHA-256, so it runs where `crypto` and `process` do not exist.
+Six ready-made suites answer a `dst-attestation@1` each, so a pipeline or a browser page can run them and hand the result to a verifier. Each takes `{ seed, count, mode, commitSha?, suiteHash? }`, runs `count` seeds from `seed` and stops at the first failure, shrunk. A failing result carries `reproCommand`, `DST_SEED=<n> bun test --dst-seed=<n>`. The subpath is pure JavaScript, imports no `node:*` module and hashes with its own SHA-256, so it runs where `crypto` and `process` do not exist.
 
 ```ts
 import {
   runActorTurnFencingDst,
   runCustodyDst,
   runErrandCrashRecoveryDst,
+  runExternalWebhookLifecycleDst,
   runPrivateFieldDst,
   runValueConservationDst,
 } from "@sibylline-labs/hera/testing/dst/obligations";
@@ -502,7 +503,8 @@ const held = runCustodyDst({ seed: 1, count: 1000, mode: "contained-pipeline" })
 const ledger = runValueConservationDst({ seed: 1, count: 1000, mode: "hardened-ledger" });
 const fenced = runActorTurnFencingDst({ seed: 1, count: 1000, mode: "hardened-fence" });
 const replayed = runErrandCrashRecoveryDst({ seed: 1, count: 1000, mode: "hardened-workflow" });
-console.log(leaks.results[0]?.status, held.results[0]?.status, ledger.results[0]?.status); // "fail" "pass" "pass"
+const followed = runExternalWebhookLifecycleDst({ seed: 1, count: 1000, mode: "hardened-lifecycle" });
+console.log(leaks.results[0]?.status, held.results[0]?.status, followed.results[0]?.status); // "fail" "pass" "pass"
 ```
 
 - **`runPrivateFieldDst`** (`private-field-non-interference`): a differential pair fuzzer. One load puts the same public rows in two worlds that differ only in the fields a caller may not read. Randomized joins (on a private value too), filters, sort keys and pagination cursors then run against both worlds, and the two responses must be bit-identical. `vulnerable-post-filter` reads private fields in every one of those four places and fails, shrunk to a load and one query. `caller-projection` refuses a request that names a private field and passes. `privateFieldSuite({ mode, service })` takes your own `QueryService` to test.
@@ -510,10 +512,25 @@ console.log(leaks.results[0]?.status, held.results[0]?.status, ledger.results[0]
 - **`runValueConservationDst`** (`value-conservation`): a wallet ledger of double-entry postings in whole minor units, between a card issuer, a money rail and three merchants. Messages fund it, spend from it on a card, run errands that fill at up to three merchants (the card is held for what filled and captured across them), and pay out over the rail with an FX quote. The kernel delays, reorders, duplicates, crashes and times out the steps, and the twins add partial captures, late and repeated clearings, reversals, expiring quotes and unanswered sends. Per slice: every posting balances and is whole, no balance goes negative, no hold is older than its 96 hour TTL. Once everything is delivered: the ledger agrees with each twin's own record (merchants credited what the network cleared, funding what the rail settled, payouts what it delivered), and nothing is held. A send with no answer is never repeated: the rail is asked whether it holds the transfer. `hardened-ledger` passes; `rounding-bug` (a capture split by `Math.round`), `double-release-bug` (a reversal releases an unchecked hold) and `missing-reconcile-key-bug` (a clearing deduped on its event id, a transfer sent without a key and sent again) each fail shrunk to one step. `valueConservationSuite({ mode, bugs })` opens one hole at a time. The obligation id is `sha256hex('value-conservation\n' + service + '\n' + subject)`, with service `fluid` and subject `ledger` by default (`valueConservationObligationId`). Returned deposits are off: a return after a spend needs a receivable account the fixture does not define.
 - **`runActorTurnFencingDst`** (`envoy-actor-turn-fencing`): an actor Durable Object that calls a model before it moves money. Wakes for one intent, over HTTP and the queue, interleave while one waits on the model (the input gate is open there), and the kernel delays, reorders, duplicates and crashes them. A `StepStore` turn fence must reject a turn another turn has overtaken, and the rail must apply at most one mutation per intent. `input-gate-reentry-bug` has no fence and no rail key; `unkeyed-rail-bug` keeps the fence and drops the key, which a crash between the POST and the done mark exposes.
 - **`runErrandCrashRecoveryDst`** (`errand-idempotent-crash-recovery`): an errand workflow that writes a reconcile key, charges a money rail under it, acknowledges, waits for the merchant inside a hold TTL, then settles or refunds. The kernel kills and replays it at each suspension. No errand is charged or refunded twice, and each ends `settled`, `compensated` or `aborted` with the rail agreeing. `missing-reconcile-key-bug` writes the key after the POST; `orphaned-hold-bug` never refunds an expired hold.
+- **`runExternalWebhookLifecycleDst`** (`external-webhook-lifecycle`): a Durable Object that files items into entities a third party owns (issues in a tracker), hands an entity to an agent whose end a later invocation learns of, and closes it outside. The third party answers 503 or not at all, runs on a clock up to 5 s off the object's, and sends webhooks that are late, repeated, untimed and out of order, echoes of the object's own changes among them, while people close, reopen and retitle entities. `hardened-lifecycle` passes. Each other mode plants one defect:
+
+  | Mode | Defect | Fails on |
+  |---|---|---|
+  | `dual-clock-watermark` | the object's own clock goes into the watermark that orders external updates | `watermark-is-external` |
+  | `cross-invocation-adopt` | filing takes an entity a run holds, because the lock was in memory only | `no-filing-after-leaving-open` |
+  | `stale-echo-reopen` | any webhook that shows the entity open reopens it | `settled-stays-settled` |
+  | `first-page-shadow` | the lookup reads one page, so an entity it may not use hides the next | `no-mint-past-an-open-entity` |
+  | `stuck-run` | a failed or canceled run never gives its entity back | `runs-converge` |
+  | `stale-run-release` | a late copy of a run gives back an entity another run holds by now | `a-run-keeps-its-entity` |
+  | `stale-run-close` | a run sends its close without asking whether it still holds the entity | `only-the-holder-closes` |
+  | `failed-run-settles` | a failed or canceled run settles an entity nobody closed | `settles-only-when-closed-outside` |
+  | `early-item-check` | whether an item is filed is asked before the lookup only | `each-item-filed-once` |
+
+  At rest, `mirror-converges` also asks that the object knows what the third party knows. The suite imports no effect, so its lifecycle is a pure compare-and-set over `ENTITY_LIFECYCLE`, a declaration `HeraStateMachine.define` takes as it is. `externalWebhookLifecycleSuite({ mode, storage, funnel })` runs it over your own `LifecycleFunnel`, such as one built on the real machine.
 
 A `mode` is a fixture, not a deployment: the obligations prove the fuzzer finds each leak class and stays quiet on the hardened shape, so a verifier can trust a pass.
 
-Every runner also takes `regressionSeeds`: seeds that failed before. They run ahead of the fresh seeds, and each one that passes lands in `regressionSeedsPassed` of the attestation. `DST_OBLIGATION_SUITES` lists the five suites in the mode that must pass (`name`, `kind`, `mode`, `report`, `attest`), so a caller runs them all the same way.
+Every runner also takes `regressionSeeds`: seeds that failed before. They run ahead of the fresh seeds, and each one that passes lands in `regressionSeedsPassed` of the attestation. `DST_OBLIGATION_SUITES` lists the six suites in the mode that must pass (`name`, `kind`, `mode`, `report`, `attest`), so a caller runs them all the same way.
 
 **Mutants.** Every entry of `DST_OBLIGATION_SUITES` names `mutants`: broken variants, each with the invariant that must catch it. `bun run dst:regressions` runs them through `checkDstMutants` and fails when a suite names none, a mutant passes, or it trips another invariant. Add one with each new suite.
 
@@ -527,6 +544,7 @@ A twin is the third party's side of a rail: it answers the calls your adapter ma
 |---|---|---|---|
 | `makeCardIssuerTwin` | `purchase` (a cardholder pays), `respond` (your just-in-time decision), `authorization` | `authorization.reversed`, `clearing.posted` | `slow-request`, `timeout-after-approve`, `partial-capture`, `reversal`, `duplicate-clearing`, `mcc-mismatch` |
 | `makeMoneyRailTwin` | `quote`, `createTransfer`, `findTransfer`, `receiveDeposit`, over `ach`, `virtual-account` and `usdc` | `transfer.updated`: processing, settled, returned | `delayed-webhook`, `reordered-webhook`, `duplicate-webhook`, `return`, `short-quote`, `no-answer` |
+| `makeExternalEntityTwin` | `create`, `get`, `list` (paged) and `mutate` for your own changes; `edit` for someone else's | `entity.updated`, with `updatedAtMs` and `updatedFrom` but no sequence number | `mutation-503`, `lost-request`, `lost-reply`, `late-echo`, `late-webhook`, `duplicate-webhook`, `untimed-webhook` |
 | `makeMerchantCheckoutTwin` | `ucp.fetch` or `ucp.callTool`, and `open(url)` for a page to fill and click or call WebMCP tools on | nothing; read `orders()` | `price-jump`, `partial-out-of-stock`, `hostile-content`, `brittle-page`, `no-answer` |
 
 ```ts
@@ -573,6 +591,7 @@ export const suite: DstSuite<Buy> = {
 - **Randomness** comes from `seed` and the id of each operation, never from the order of calls. One dropped step or one fault turned off leaves every other answer as it was, so counterexamples shrink. `faults` maps a fault to its probability: 0 turns it off, 1 forces it, and the default is 0.15.
 - **Webhooks** are pulled: `due()` lists what has fallen due, `acknowledge` ends a delivery, and one you do not acknowledge is offered again. Dedupe transfers on `event.id` and order them by `sequence`. Dedupe clearings on `clearingRef`: a second presentment is a new event.
 - **What you are not told.** `respond` returns nothing, because an HTTP answer does not say whether the network read it in time. If it did not, `authorization.reversed` follows with `response-timeout`. A transfer or an order that ends in `no-answer` may exist or not: look it up before you send it again.
-- **Truth for invariants**: `authorizations()`, `transfers()` and `orders()` are the third party's own record. Compare your ledger with them; do not read them in the handler.
+- **Two clocks.** `makeExternalEntityTwin` stamps each change on its own clock, and `doClockOffsetMs` sets how far the Durable Object's is ahead of it (negative: behind). Read the object's clock from `doNow()`. `history(id)` lists every version an entity has had: a watermark that holds an `updatedAtMs` not among them came from the wrong clock. This twin and its types are also exported from `@sibylline-labs/hera/testing/dst` and `@sibylline-labs/hera/dst`.
+- **Truth for invariants**: `authorizations()`, `transfers()`, `orders()`, and an entity twin's `get` and `history`, are the third party's own record. Compare your ledger with them; do not read them in the handler.
 
 Amounts are whole minor units (`USDC` has six decimals). An adapter interface shaped like the twin's lets the live rail take its place by a change of binding.

@@ -43,7 +43,13 @@ export function defineEventConsumer<const K extends string>(
 
 /** The part of a Workers `Queue` binding a producer sends through. */
 export interface HeraQueueSendBinding<B> {
-  send(body: B, options?: QueueSendOptions): Promise<void>
+  send(body: B, options?: QueueSendOptions): Promise<unknown>
+}
+
+/** The one raw `Queue.send` both producers go through; not part of the public barrel. */
+export function sendOnce<B>(queue: HeraQueueSendBinding<B>, body: B, options?: QueueSendOptions): Promise<unknown> {
+  // @pragma-allow boundary-raw-transport: this producer implements the governed queue boundary
+  return queue.send(body, options)
 }
 
 /** A typed producer: it sends only the kinds its flow declares. */
@@ -70,8 +76,7 @@ export function queueProducer<const K extends string>(flow: HeraEventProducerFlo
     send: (queue, kind, body, options) =>
       allowed.has(kind)
         ? Effect.tryPromise({
-            // @pragma-allow boundary-raw-transport: this producer implements the governed queue boundary
-            try: () => queue.send(body, options),
+            try: () => sendOnce(queue, body, options),
             catch: (cause) => new HeraError({ code: "internal_error", httpStatus: 500, cause }),
           })
         : Effect.fail(new HeraError({ code: "bad_request", httpStatus: 400 })),

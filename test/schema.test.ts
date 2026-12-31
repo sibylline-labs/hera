@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -370,6 +371,24 @@ describe("HeraSchema.brandedId custom factory", () => {
     // @ts-expect-error — WorkflowId is not assignable to StepId
     const _crossAssign: StepId = wf;
     void _crossAssign;
+  });
+
+  // admits: algorithmic: disableChecks must not skip the pattern and the error must hold no input value; no type or lint sees either
+  it("makeEffect refuses invalid input with a value-stripped HeraSchemaError, even with disableChecks", async () => {
+    const secret = "not-a-wf-SECRET";
+    for (const options of [undefined, { disableChecks: true }]) {
+      const exit = await Effect.runPromiseExit(WorkflowId.makeEffect(secret, options));
+      expect(Exit.isFailure(exit)).toBe(true);
+      const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+      expect(isHeraSchemaError(error)).toBe(true);
+      expect(JSON.stringify(error)).not.toContain(secret);
+      expect(String((error as Error).message)).not.toContain(secret);
+    }
+  });
+
+  // admits: algorithmic: the valid branch of the makeEffect override must return the branded value
+  it("makeEffect brands a valid input", async () => {
+    await expect(Effect.runPromise(WorkflowId.makeEffect("wf_1234abcd"))).resolves.toBe("wf_1234abcd");
   });
 
   it("composes inside Schema.Struct, Schema.Array, and Schema.Record", () => {

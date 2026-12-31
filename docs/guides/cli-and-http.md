@@ -270,7 +270,7 @@ export const login = fn("Auth.login")(function* () {
 
 The CLI gets the terminal back however the child ends: the modes it had before (a child killed in raw mode leaves echo off) and the foreground.
 
-- **Ctrl-C and Ctrl-\\** go to the child, from the terminal itself. The CLI keeps running and answers the child's exit status, so check for `signal: "SIGINT"` if Ctrl-C should end the CLI too. This holds when the CLI sees the child exit before its own signal: `runInteractive` returns 100 ms after the child ends, and a Ctrl-C after it returns is the CLI's. While a `writePair`, `stagePair` or `swapDirAtomic` stage is live, either key removes the stage and ends the CLI.
+- **Ctrl-C and Ctrl-\\** go to the child, from the terminal itself. The CLI keeps running and answers the child's exit status, so check for `signal: "SIGINT"` if Ctrl-C should end the CLI too. This holds when the CLI sees the child exit before its own signal: `runInteractive` returns 100 ms after the child ends, and a Ctrl-C after it returns is the CLI's, including one still pending as it returns ([late signals](#a-signal-that-arrives-late)). While a `writePair`, `stagePair` or `swapDirAtomic` stage is live, either key removes the stage and ends the CLI.
 - **SIGTERM or SIGHUP sent to the CLI** stops the child and its descendants (`SIGTERM`, then `SIGKILL` after `killGraceMs`, default 2 s), restores the terminal, and then ends the CLI by the same signal, unless the CLI has its own listener for it. Interrupting the fiber stops the child the same way. A signal that the CLI's own listener handles leaves supervised children covered for the next one.
 - **`process.exit` while the child runs** sends it `SIGTERM`.
 
@@ -292,7 +292,7 @@ A mid-write crash, a signal or a concurrent CLI invocation must never leave a ha
 
 #### A signal that arrives late
 
-A signal that arrives while synchronous code runs is read on a later turn of the event loop. The writers keep their listeners for two turns after they finish, so such a signal is not dropped: with no listener of your own, the process ends by it. The write is not undone. One case still loses it: calling `process.exit()` within those two turns, for example straight after `await writePair(...)`, or as `process.exit(await runProgram(...))` around a verb that ends on a write. Set `process.exitCode` and let the process end by itself where that signal matters.
+A signal that arrives while synchronous code runs is read on a later turn of the event loop. The writers keep their listeners for two turns after they finish, so such a signal is not dropped: with no listener of your own, the process ends by it. The write is not undone. `run`, `runPromise` and `runInteractive` do the same as they release their listeners, after the last child closes or a spawn throws. One case still loses it: calling `process.exit()` within those two turns, for example straight after `await writePair(...)` or a command, or as `process.exit(await runProgram(...))` around a verb that ends on a write or a command. Set `process.exitCode` and let the process end by itself where that signal matters.
 
 ```ts
 import { HeraCli } from "@sibylline-labs/hera/cli";
@@ -354,6 +354,7 @@ export const pull = (target: string, manifest: string, policy: string) =>
 - **Bounded Streaming Body Reader**: Enforces `maxBytes` (default 64 KiB) via `readTextBounded` so an oversized upstream response cannot exhaust Worker or CLI memory.
 - **RFC 9110 `Retry-After` Parsing**: On `429 Too Many Requests`, parses both delta-seconds and HTTP-date `Retry-After` headers (or JSON body `retry_after`) into `RateLimitedError` without blind auto-retries.
 - **Binary Bodies (`HeraHttp.requestBytes`)**: Same exchange, timeout and errors, but the body comes back as the exact `bytes` read (`readBytesBounded`), never decoded as text. Use it to hash or relay a binary payload.
+- **Live Replies (`HeraHttp.stream`)**: answers the `Response` as soon as its headers are in and leaves the body to you, with separate header and idle deadlines. See [below](#streaming-replies-herahttpstream).
 - **GraphQL (`HeraHttp.graphql`) and OAuth 2.0 (`HeraOAuth2.client`)**: built on the same exchange; see the two sections below.
 - **Route Replies (`HeraHttp.raw`, `HeraHttp.toProblemResponse`)**: server-side builders, not exchange calls. `raw` answers a route success as the bare JSON value; see [workers-and-routes.md](workers-and-routes.md#success-replies-envelope-or-raw). `HeraHttp.sse` answers with a Server-Sent Events stream; see [below](#server-sent-events-herahttpsse). To read one from an upstream, use [`HeraHttp.sseRead`](#reading-server-sent-events-herahttpsseread). To read a refusal, use [`HeraHttp.readRefusal`](#reading-a-refusal-back-herahttpreadrefusal-herahttpreadreply).
 - **Redirect Refusal & Manual Redirects (`redirect`, `allowRedirect`)**: Under `redirect: "refuse"`, `"error"` (its portable alias), or `"manual"`, `HeraHttp` passes `"manual"` to `fetch` — so edge runtimes such as `workerd` that reject `fetch(..., { redirect: "error" })` never throw — cancels any 3xx (or `opaqueredirect`) body unread, and fails closed by default with a typed `HeraHttpError` (`reason: "RedirectRefused"`, `slug: "http-redirect-refused"`, `status`) for both schemaless and schema-bearing requests. Only `redirect: "manual"` paired with `allowRedirect: true` (disallowed when `schema` is set) resolves a 3xx as a response with an empty, unread body so a caller that pins a credential to one host can inspect `headers.get("location")`, re-check it, and follow it itself.
@@ -391,6 +392,30 @@ export const digestAsset = Hera.fn("Upstream.digestAsset")(function* (url: strin
 });
 ```
 
+### Logfire SQL Query (`HeraHttp.logfireQuery`)
+
+`logfireQuery` runs one SQL query against Logfire's `GET /v1/query` with a read key and answers the column-major reply as rows.
+
+```ts
+import * as Redacted from "effect/Redacted";
+import { HeraHttp } from "@sibylline-labs/hera";
+
+export const recentServices = (readKey: string) =>
+  HeraHttp.logfireQuery({
+    base: "https://logfire-us.pydantic.dev",
+    token: Redacted.make(readKey),
+    sql: "SELECT DISTINCT service_name FROM records",
+    minTimestamp: new Date("2026-01-01T00:00:00Z"),
+    limit: 100,
+  });
+```
+
+- `base` has no default, and one [`bearerOrigin`](#may-a-bearer-go-here-herahttpbearerorigin) refuses fails before anything is sent. A redirect is refused.
+- `timeoutMs` covers the whole exchange (default 10,000). A reply over `maxBytes` (default 2,000,000) fails, so no partial result comes back.
+- Logfire applies its own row limit, so set `limit` when you need more than a few rows.
+- `sql` is sent as written, in the query string: escape any value you put in it, and keep secrets out of it.
+- Every failure is one `HeraError` (`upstream_error`, 502) with no cause, so the key, the SQL and the reply body are never in it. To find out why a query failed, run it in Logfire.
+
 ### May a Bearer Go Here (`HeraHttp.bearerOrigin`)
 
 `bearerOrigin(url)` answers `Result<URL, HeraBearerOriginRefusal>`. It accepts `https:` on any host, and `http:` only when the WHATWG `URL.hostname` is `localhost`, `127.0.0.1` or `[::1]`. So `127.1`, `[0:0:0:0:0:0:0:1]` and `LOCALHOST` pass, because the parser rewrites them to those names, while `localhost.`, `0.0.0.0` and `[::ffff:127.0.0.1]` do not.
@@ -404,6 +429,101 @@ import { HeraHttp } from "@sibylline-labs/hera";
 export const originFor = (configured: string): URL | undefined =>
   Result.getOrUndefined(HeraHttp.bearerOrigin(configured));
 ```
+
+### Relaying a Request to Another Origin (`HeraHttp.forward`)
+
+`HeraHttp.forward(request, options)` is a reverse proxy in one call: it sends the client's request to `origin` with your credentials and answers with the `Response` to return. HTTP, Server-Sent Events and WebSocket upgrades all go through it, and no body is buffered or capped. For a proxy that needs a unix socket or an idle deadline and filters headers itself, use [`HeraHttp.stream`](#streaming-replies-herahttpstream) with `relay`; it refuses a `101`.
+
+```ts
+import type * as Redacted from "effect/Redacted";
+import { Hera, HeraHttp } from "@sibylline-labs/hera";
+
+export const relayToSandbox = Hera.fn("Sandbox.relay")(function* (
+  request: Request,
+  sandbox: { readonly origin: string; readonly path: string; readonly token: Redacted.Redacted<string> },
+) {
+  return yield* HeraHttp.forward(request, {
+    origin: sandbox.origin,
+    path: sandbox.path,
+    dropHeaders: ["x-internal-*"],
+    setHeaders: { "x-sandbox-token": sandbox.token },
+    allowResponseHeaders: ["etag", "last-modified", "location"],
+    forceResponseHeaders: {
+      "cache-control": "no-store, no-transform",
+      "content-security-policy": "sandbox; default-src 'none'",
+    },
+  });
+});
+```
+
+**Where it goes.** `origin` is one bare origin that [`HeraHttp.bearerOrigin`](#may-a-bearer-go-here-herahttpbearerorigin) accepts. For an upstream with several hosts, pick the origin and its credential together, per call. `path` and `search` default to the request's own. The path is sent exactly as given or not at all: one with a dot segment (`%2e%2e` included), a backslash, a raw `?` or `#`, or no leading `/` is refused, so a path you checked is the path that is sent. `//host/x` stays a path on `origin`.
+
+**What the upstream sees.** The client's headers, less `authorization`, `cookie`, `proxy-authorization`, `host`, `cf-*`, `x-forwarded-*`, `forwarded`, `x-real-ip`, `true-client-ip`, `accept-encoding`, `content-length`, `transfer-encoding`, your `dropHeaders` and every name in `setHeaders`; then `setHeaders`. A name whose value is `undefined` is still dropped, so an unset value never lets the client's own header through. `referer` does cross, and can hold a first-party URL: drop it when the upstream should not see one. To compress the upstream leg, set `accept-encoding: gzip`. The body is the client's stream, or `body` when you read the start of the stream and put it back in front of the rest.
+
+**What the client sees.** Every response is rebuilt, a `101` included, because an upstream header served from your origin acts as your origin:
+
+| Header | Relayed |
+|---|---|
+| in `allowResponseHeaders` | yes, by exact name; none by default |
+| `set-cookie`, `access-control-*`, `www-authenticate` | never, even when allowed; send your own through `forceResponseHeaders` |
+| `content-encoding`, `content-length`, `transfer-encoding` | never: the runtime decoded the body and frames it again. An encoding it cannot decode, which the upstream was not asked for, arrives as raw bytes |
+| `content-type` | as an `allowContentTypes` media type (default JSON, `text/event-stream`, `text/plain`, octet-stream), else `application/octet-stream`; none when the upstream sent none |
+| `location` | only when allowed, and only as an origin-relative path; an absolute one is dropped |
+| `sec-websocket-protocol` | always on a `101` |
+| `x-content-type-options: nosniff` | always set |
+| `forceResponseHeaders` | always, last |
+
+- **Statuses are answers.** A 4xx, 5xx or 3xx from the upstream is relayed, and a redirect is never followed. The upstream's reason phrase is not relayed.
+- **Metering or rewriting a body.** `transformBody({ status, headers })` sees the unfiltered headers and answers a `TransformStream`, or `undefined` to relay the body unchanged. It is not called for a `101`, `204`, `205` or `304`, or when `fetch` gives no body. If it throws, that is a defect.
+- **Failures.** A `HeraHttpError`: `NetworkError` when `fetch` threw (`cause` is the error's `name` and `code` only), or when an option was refused and nothing was sent (then `cause` starts `HeraHttp.forward:`); `HttpStatusError` for a `101` with no `webSocket`, or a status over 599. It never holds the query.
+- **Time limits.** There is none by default. `Effect.timeout` around the call aborts a slow upstream until its headers arrive. `signal` also ends a body that is already streaming, for a revoked grant or a deadline.
+- **Ending a WebSocket.** workerd stops running a request's code once it answers a `101`, so on its own `signal` does not close a relayed socket. Hold the request open until the signal aborts:
+
+```ts
+import { HeraHttp } from "@sibylline-labs/hera";
+
+export const relaySocket = (request: Request, ctx: ExecutionContext, revoked: AbortSignal) => {
+  ctx.waitUntil(new Promise((resolve) => revoked.addEventListener("abort", resolve, { once: true })));
+  return HeraHttp.forward(request, { origin: "https://sandbox.example", signal: revoked });
+};
+```
+
+### Outbound WebSockets (`HeraWebSocket.session`)
+
+Opens a socket from a Worker with a `fetch` upgrade, runs your effect over it, and closes it on every way out.
+
+```ts
+import * as Effect from "effect/Effect";
+import { HeraWebSocket } from "@sibylline-labs/hera/http";
+
+export const runCommand = (endpoint: string, token: string, start: Uint8Array) =>
+  HeraWebSocket.session(
+    {
+      url: endpoint,
+      protocols: ["vendor.v2", `vendor.token.${token}`],
+      acceptProtocols: ["vendor.v2"],
+      allowUrl: (url) => url.hostname.endsWith(".vendor.example"),
+      timeoutMs: 120_000,
+      maxBytes: 1024 * 1024,
+    },
+    (socket) =>
+      Effect.gen(function* () {
+        yield* socket.send(start);
+        for (;;) {
+          const frame = yield* socket.receive;
+          if (frame === "done") return;
+        }
+      })
+  );
+```
+
+- **Done** means your effect returned. A close it observes first, whatever the code, fails with `ws-closed-early`, after the frames that preceded it; `cause.closeCode` holds the code.
+- **Frames**: text as `string`; binary (`Blob` on workerd, `ArrayBuffer` elsewhere) as `Uint8Array`. Read with `receive`, or with the `messages` stream, which never ends on its own.
+- **URL**: `wss:` or `https:`, `ws:` or `http:` on loopback only ([`bearerOrigin`](#may-a-bearer-go-here-herahttpbearerorigin)), no userinfo, and `allowUrl` when you give one. A refused URL sends nothing. No redirect is followed.
+- **Subprotocols**: the reply must select one of `acceptProtocols` (default: every requested one), and none when none was requested.
+- **Bounds**: `handshakeTimeoutMs` (default 10 s), `timeoutMs` for the whole session (default 60 s), `maxBytes` of inbound frames in total (default 64 KiB, an empty frame counting as one byte).
+- **Errors** are `HeraHttpError` (`RateLimitedError` on a `429` upgrade), told apart by `slug` ([table](../ERRORS.md#4-outbound-http-errors-srccorehttp)). They carry the URL's origin and path only.
+- One attempt: there is no reconnect or ping. Pass `fetch` to go through a service binding or a test double.
 
 ### Bounded gzip Decode (`HeraHttp.gunzipBounded`)
 
@@ -549,6 +669,51 @@ export async function* completionChunks(url: string, signal: AbortSignal): Async
   for await (const data of events) yield JSON.parse(data);
 }
 ```
+
+### Streaming Replies (`HeraHttp.stream`)
+
+`HeraHttp.request` reads the whole body under one deadline, which suits a JSON call. For an event stream, a long poll or a proxy, `HeraHttp.stream(options)` answers the live `Response` once its headers are in. Its body arrives chunk by chunk and has no size cap.
+
+| Option | Meaning |
+|---|---|
+| `url`, `method`, `headers`, `fetch`, `nowMs` | as for `HeraHttp.request` |
+| `body` | as for `HeraHttp.request`, or a `ReadableStream` that is sent as it is read |
+| `headerTimeoutMs` | from the call to an accepted reply, default `10_000`. It covers connect, the headers and a refused reply's error body, never the live body |
+| `idleTimeoutMs` | the longest wait for the next chunk, default `60_000`. It runs only while a read is waiting, so a slow reader never trips it. Set it above the upstream's keepalive interval |
+| `signal` | aborting it ends the exchange at any point |
+| `redirect` | `"refuse"`, `"error"` and `"manual"` all fail a 3xx with `RedirectRefused`. By default the runtime follows it |
+| `relay` | for a proxy: answers every status from 200 up live, a 3xx unfollowed |
+| `unix` | Bun only: the unix socket to connect to |
+
+- **Before the body**, it fails like `HeraHttp.request`: `Timeout`, `NetworkError`, `RedirectRefused`, `HttpStatusError` (error body capped at 64 KiB) or `RateLimitedError`. It never retries. An aborted `signal` is a `NetworkError` whose `cause` is the signal's reason.
+- **During the body**, the failure reaches whoever reads it. A silent upstream is a `HeraHttpError` with `reason: "Timeout"` and the slug `http-idle-timeout`, a cut connection is a `NetworkError`, and an aborted `signal` is its own reason. `HeraHttp.sseRead` reports the first two as `ReadFailed`; pass it the same `signal` and an abort keeps its reason.
+- **You own the reply.** Read the body to its end, cancel it, or abort `signal`; each frees the connection. Interrupting the Effect stops the exchange only until it has answered.
+- **`relay`** asks Bun for the body's bytes as sent. Other runtimes may have decoded a compressed body, so drop `content-encoding` and `content-length` there before you forward the headers. Hop-by-hop headers are yours to drop on every runtime.
+- **`unix`** needs Bun. Other runtimes ignore the option and would send the request to the URL's host, so there it fails with a `NetworkError` and sends nothing. With your own `fetch`, the option is passed on as it is.
+- A deadline that is not an integer from 1 to 2147483647 is a defect (`RangeError`), since `setTimeout` fires at once for a longer one.
+
+This reads a daemon's events over its unix socket:
+
+```ts
+import * as Effect from "effect/Effect";
+import { HeraHttp } from "@sibylline-labs/hera";
+
+export async function* daemonEvents(socketPath: string, signal: AbortSignal): AsyncGenerator<unknown> {
+  const response = await Effect.runPromise(
+    HeraHttp.stream({
+      url: "http://daemon/events",
+      unix: socketPath,
+      headerTimeoutMs: 2_000,
+      idleTimeoutMs: 45_000,
+      signal,
+    }),
+  );
+  const events = HeraHttp.sseRead(response, { maxFrameBytes: 1024 * 1024, maxBytes: 1024 ** 3, signal });
+  for await (const data of events) yield JSON.parse(data);
+}
+```
+
+A route can return the `Response` as it is: see [streaming from a public door](workers-and-routes.md#streaming-from-a-public-door).
 
 ### Reading a Refusal Back (`HeraHttp.readRefusal`, `HeraHttp.readReply`)
 

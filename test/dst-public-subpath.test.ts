@@ -30,7 +30,7 @@ describe("@sibylline-labs/hera/dst", () => {
     const page = vm.createContext({ performance });
     vm.runInContext(outputFiles[0]!.text, page);
     const evaluate = <T>(code: string): T => JSON.parse(vm.runInContext(`JSON.stringify(${code})`, page) as string) as T;
-    expect(evaluate<ReadonlyArray<string>>(`["shrinkDstPlan","simulateDst","describeDstFault","defaultDstReproCommand","makeDstRandom","runDst"].filter((name) => typeof dst[name] !== "function")`)).toEqual([]);
+    expect(evaluate<ReadonlyArray<string>>(`["shrinkDstPlan","simulateDst","describeDstFault","defaultDstReproCommand","makeDstRandom","runDst","makeExternalEntityTwin"].filter((name) => typeof dst[name] !== "function")`)).toEqual([]);
     expect(evaluate<DstReport<Spend>>(`dst.runDst(dst.spendSuite(true), { seeds: { start: 1, count: 100 } })`)).toMatchObject({ status: "pass", seedsRun: 100 });
     const failed = evaluate<DstReport<Spend>>(`dst.runDst(dst.spendSuite(false), { seeds: { start: 1, count: 100 } })`);
     expect(failed.status).toBe("fail");

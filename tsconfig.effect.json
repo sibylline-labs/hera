@@ -11,10 +11,12 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        // The only doors to these two families; both answer in Hera's own types.
+        // The only doors to these families; the crypto and jose ones answer in Hera's own types, the MCP one is marked
+        // `@stability unstable` on every export that carries an Effect AI type.
         "overrides": [
           { "include": ["src/core/crypto/**/*.ts"], "options": { "allowedUnstableApis": ["effect/crypto"] } },
-          { "include": ["src/core/jws/**/*.ts"], "options": { "allowedUnstableApis": ["effect/crypto", "effect/jose"] } }
+          { "include": ["src/core/jws/**/*.ts"], "options": { "allowedUnstableApis": ["effect/crypto", "effect/jose"] } },
+          { "include": ["src/server/mcp/**/*.ts"], "options": { "allowedUnstableApis": ["effect/ai", "effect/http"] } }
         ],
         "diagnosticSeverity": {
           // Stability. Effect changes an unstable API in a minor release, and `effect` is a caret dependency: a public

@@ -2,7 +2,7 @@ import { makeCardIssuerTwin } from "../../twins/card-issuer.js";
 import { makeMerchantCheckoutTwin } from "../../twins/merchant/index.js";
 import type { DstContext, DstSuspend } from "../../types.js";
 import { applyCardEvent, type Book, holdLines } from "./book.js";
-import { drain } from "./drain.js";
+import { drain } from "../shared/drain.js";
 import { type AuthMeta, type ErrandLeg, USD, usd, WALLET_AVAILABLE, type ValueConservationEnv, type ValueConservationMessage } from "./model.js";
 
 export const CATALOG = [

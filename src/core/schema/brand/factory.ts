@@ -5,7 +5,9 @@
 import type * as Brand from "effect/Brand";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { decodeSync } from "../decode/decoders.js";
+import * as Effect from "effect/Effect";
+import { decodeSync, decodeUnknownEffect } from "../decode/decoders.js";
+import type { HeraSchemaError } from "../decode/error.js";
 
 /**
  * Optional metadata annotations attached to a branded ID schema.
@@ -94,6 +96,15 @@ export function brandedId<const B extends string>(
     return decodeSync(baseSchema, input);
   };
 
+  // Typed as `Schema.Bottom["makeEffect"]` (error `Issue`) so the schema stays a `Top`;
+  // at runtime it fails with a value-stripped `HeraSchemaError` and ignores `options`
+  // (`{ disableChecks: true }` cannot skip the pattern).
+  const makeEffectFn = (
+    input: string,
+    _options?: Schema.MakeOptions,
+  ): Effect.Effect<string & Brand.Brand<B>, HeraSchemaError> =>
+    decodeUnknownEffect(baseSchema, input);
+
   const optionFn = (u: unknown): Option.Option<string & Brand.Brand<B>> =>
     isGuard(u) ? Option.some(u) : Option.none();
 
@@ -112,6 +123,12 @@ export function brandedId<const B extends string>(
     },
     make: {
       value: makeFn,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    },
+    makeEffect: {
+      value: makeEffectFn,
       enumerable: false,
       configurable: true,
       writable: false,

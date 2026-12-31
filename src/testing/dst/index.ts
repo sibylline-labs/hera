@@ -16,6 +16,9 @@ export { type DstSeedHost, defaultDstReproCommand, readPinnedDstSeed } from "./s
 export { shrinkDstPlan } from "./shrink.js";
 export { simulateDst } from "./simulate.js";
 export * from "./storage.js";
+export * from "./twins/external-entity.js";
+export type { TwinDelay, TwinOptions } from "./twins/shared.js";
+export type { TwinDelivery, TwinWebhooks } from "./twins/webhooks.js";
 export type * from "./types.js";
 
 /**

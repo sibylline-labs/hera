@@ -6,6 +6,7 @@ import {
   defineClient,
   defineDoor,
   defineDurableObject,
+  defineObject as defineGoverned,
   defineService,
   defineTenant,
 } from "@sibylline-labs/pragma/contracts"
@@ -52,6 +53,11 @@ const noClients = defineService("acme-notes", {
   archetype,
   doors: { rpc: defineDoor({ door: "srn:door:acme-notes/rpc", accepts: [] }) },
 })
+const ownsObjectsOnly = defineService("acme-feed", {
+  archetype,
+  owns: { objects: [defineGoverned({ id: "srn:obj:acme/feed", domain: "acme", states: { raw: "entry" } })] },
+  doors: { rpc: defineDoor({ door: "srn:door:acme-feed/rpc", accepts: [] }) },
+})
 const platformOrNot = defineService("acme-mixed", {
   archetype,
   doors: {
@@ -63,7 +69,7 @@ const unstated = defineService("acme-hooks", {
   archetype,
   doors: { hook: defineDoor({ door: "srn:door:acme-hooks/hook", open: { because: "signed by its sender" }, accepts: [] }) },
 })
-export const mirrorAcceptsPragma: ReadonlyArray<HeraServiceSpec> = [orders, noClients]
+export const mirrorAcceptsPragma: ReadonlyArray<HeraServiceSpec> = [orders, noClients, ownsObjectsOnly]
 
 const clients = { ledger: (_env: OrdersEnv) => ({ balance: (id: string) => Effect.succeed(id.length) }) }
 const tick = () => Effect.void
@@ -95,6 +101,42 @@ void worker.dispatch("bound", { env, org })
 void worker.dispatch("rpc", { env, org: null }, { id: "a" })
 // @ts-expect-error a stated service binding needs an org too, whatever `open` says
 void worker.dispatch("bound", { env, org: null })
+const literal = { name: "acme-notes", doors: { rpc: { door: "srn:door:acme-notes/rpc" } } } as const satisfies HeraServiceSpec
+void createWorker(literal, { rpc: tick }).dispatch("rpc", { env, org: null })
+void createWorker(literal, { rpc: tick }).dispatch("rpc", { env, org })
+// @ts-expect-error a service with no tenant still takes a proof, not an id
+void createWorker(literal, { rpc: tick }).dispatch("rpc", { env, org: orgId })
+// @ts-expect-error `defineService` types `tenant` as optional, so its value may hide one
+void createWorker(noClients, { rpc: tick }).dispatch("rpc", { env, org: null })
+declare const perhapsTenanted: typeof literal | (typeof literal & { readonly tenant: { readonly keyPattern: string } })
+// @ts-expect-error a spec that is one of several needs the org any of them needs
+void createWorker(perhapsTenanted, { rpc: tick }).dispatch("rpc", { env, org: null })
+
+const singleTenant = { because: "one deployment serves one operator" }
+void createWorker(noClients, { rpc: tick }, { singleTenant }).dispatch("rpc", { env, org: null })
+const single = createWorker<OrdersEnv>()(
+  orders,
+  { rpc: (ctx) => ctx.clients.ledger.balance("a"), tick, bound: tick, hook: tick },
+  { clients, singleTenant }
+)
+const singleReply = single.dispatch("rpc", { env, org: null })
+export const singleKeepsItsReply: Equal<Effect.Success<typeof singleReply>, number> = true
+void single.dispatch("bound", { env, org: null })
+void single.dispatch("tick", { env, org: null })
+// @ts-expect-error a single-tenant Worker has no org, on any door
+void single.dispatch("bound", { env, org })
+// @ts-expect-error a platform door included
+void single.dispatch("tick", { env, org })
+declare const perhapsSingle: typeof singleTenant | undefined
+// @ts-expect-error an option that may be absent is no opt-in
+void createWorker(noClients, { rpc: tick }, { singleTenant: perhapsSingle }).dispatch("rpc", { env, org: null })
+// @ts-expect-error the opt-in says why
+createWorker(noClients, { rpc: tick }, { singleTenant: {} })
+// @ts-expect-error `true` says nothing
+createWorker(noClients, { rpc: tick }, { singleTenant: true })
+// @ts-expect-error the spec declares no client
+createWorker(noClients, { rpc: tick }, { clients })
+
 declare const either: "rpc" | "tick"
 // @ts-expect-error a door known only as one of several needs the org any of them needs
 void createWorker<OrdersEnv>()(platformOrNot, { rpc: tick, tick }).dispatch(either, { env, org: null })

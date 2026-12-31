@@ -32,6 +32,7 @@ import { enqueueOutboxRecord, readDomainAlarmAt, readNextOutboxRetryAt, readPend
 import { type BeforePurgeResult, createDurableObjectPurger, type DurableObjectPurger } from "./purge.js"
 import { createSqlCostMeter, type MeteredSql, meteredSql } from "./sql/sql-cost.js"
 import { createHeraSqlClient } from "./sql/sync-tx.js"
+import { guardDurableObjectEntries } from "../worker/durable-object-entries.js"
 import type {
   HeraAppliedMigration,
   HeraKeyedSqlClient,
@@ -132,7 +133,7 @@ export abstract class HeraDurableObjectBase<
       service: this.service,
     })
     const syncAlarmSlot = this.alarmRunner.sync
-    const meter = createSqlCostMeter(this.logger, options?.sqlCost)
+    const meter = createSqlCostMeter(this.logger, options?.sqlCost, { env: this.env, now: this.now })
     this.meteredSql = meteredSql(this.ctx.storage, meter)
     this.stateOutbox = createStateOutbox({
       storage: this.ctx.storage, now: this.now, options, logger: this.logger, logFields: this.logFields,
@@ -156,6 +157,7 @@ export abstract class HeraDurableObjectBase<
     this.runDueWork = (atMs) => Effect.andThen(jobs.runDueJobs(atMs), operations.runDue(atMs))
     // A wake re-arms a platform alarm lost after its rows were written.
     void this.ctx.blockConcurrencyWhile(this.alarmRunner.rearmOnWake)
+    guardDurableObjectEntries(this)
   }
 
   /** True while `purgeStorage()` is running (reset if `beforePurge()` fails). */
@@ -257,9 +259,7 @@ export abstract class HeraDurableObjectBase<
   drainStateOutbox(nowMs: number = this.now()): Effect.Effect<HeraOutboxDrainResult, never, never> { return this.stateOutbox.drain(nowMs) }
 
   /** The alarm owner; override to hand it to, say, a Lifecycle host job. Resolved once, lazily. */
-  protected createAlarmDriver(): AlarmDriver {
-    return new StorageAlarmDriver(this.ctx.storage)
-  }
+  protected createAlarmDriver(): AlarmDriver { return new StorageAlarmDriver(this.ctx.storage) }
 
   /** Runs or joins the composite pass; one still running after `alarmHandoffMs` goes to a later wake. */
   override alarm(): Promise<void> { return this.alarmRunner.alarm() }

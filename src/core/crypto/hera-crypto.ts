@@ -1,6 +1,6 @@
 /**
- * Hera's one door to `effect/crypto` for digests and MACs. Internal: `sha256Hex` and
- * `constantTimeEqual` are the public names.
+ * Hera's one door to `effect/crypto` for digests and MACs. Internal: `HeraMac`,
+ * `sha256Hex` and `constantTimeEqual` are the public names.
  *
  * Invariants:
  *  - Bytes and strings go in and come out. `effect/crypto` is unstable, so none of its types may
@@ -41,7 +41,7 @@ export const digestSha256Hex = (data: Uint8Array | string): Effect.Effect<string
   )
 
 /** HMAC-SHA-256 folded over `parts`: the first is signed under `key`, each later one under the tag before it. */
-export const hmacSha256Chain = (key: Uint8Array, parts: ReadonlyArray<string>): Effect.Effect<Uint8Array> =>
+export const hmacSha256Chain = (key: Uint8Array, parts: ReadonlyArray<Uint8Array | string>): Effect.Effect<Uint8Array> =>
   Mac.Mac.use((mac) =>
     Effect.reduce(parts, () => key, (tag, part) =>
       Effect.flatMap(Mac.key(Mac.hmacSha256, tag), (macKey) => mac.sign(macKey, utf8(part)))

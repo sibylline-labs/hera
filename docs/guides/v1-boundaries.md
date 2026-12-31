@@ -424,10 +424,35 @@ export default orders;
   - `Hera.verifiedOrg(verifier(...))` answers one when the verifier succeeds. The verifier's payload carries the `orgId` it read from the credential it checked. Never copy an `orgId` the caller sent beside the credential.
   - `ctx.verifiedOrg` in a `Hera.authedRoute` handler, when the route has a `resolveAuth` or the invocation passes its `tenant`. A route that only inherits an ambient `HeraTenantCtx` gets one that `dispatch` refuses, since `Hera.rpcMethod` fills that context from its caller's input.
 - **When the platform is the credential**, as for a cron trigger or an entrypoint that only one Worker's service binding names, still write the verifier. Anchor it on that resource with a `probe`, for example `{ srn: "srn:res:cloudflare/cron/acme-orders", probe: "deploy:cloudflare/cron/acme-orders" }`, so the trust is stated where a reviewer and `pragma lint` read it.
-- **`null`**: pass it for a door that states `exposure` as `"cron"`, `"queue"`, `"public"` or `"webhook"` and has no org. On a door with `exposure: "binding"`, or with none stated, `null` does not compile and is refused at run time.
+- **`null`** says that the invocation has no org, and `ctx.org` is then `null`. A door takes it in three cases:
+  - The door states `exposure` as `"cron"`, `"queue"`, `"public"` or `"webhook"`.
+  - The service declares no `tenant`. Leaving `tenant` out therefore states that the service has no orgs to keep apart. `defineService` types `tenant` as optional for every service, so TypeScript cannot see that it is missing: `null` runs but does not compile, and you state `singleTenant` as well. A spec written as a literal compiles without it.
+  - The Worker is built with [`singleTenant`](#a-worker-with-no-org-singletenant).
+
+  On any other door, one with `exposure: "binding"` or with none stated, `null` does not compile and is refused at run time. `ctx.tenantDo` refuses an invocation with no org in every case (`invalid_subject`).
 - **`open`** never waives the org. A door that declares `open` must also state its `exposure`, because `createWorker` cannot read the one Pragma takes from the Worker's config. Without it the spec does not compile, and construction throws `TypeError`.
 - **`dispatch`** answers an Effect. Run it inside `Hera.rpcMethod` or a Hera route, which own the promise boundary, the wire envelope and telemetry.
+- **A streaming reply**: a `"public"` door's handler may answer a `Response` whose body is still being written, such as `text/event-stream`. `dispatch` hands it back untouched, and a Hera route delivers it chunk by chunk. Do not return one across a service binding's RPC ([which reply to use](workers-and-routes.md#streaming-from-a-public-door)).
 - **The default export** answers 404 on `fetch`, for a Worker reached only through its bindings. A Worker with a public door exports `Hera.worker({ fetch }, { service })` with its own router.
+
+### A Worker With No Org (`singleTenant`)
+
+Some Workers serve one operator and have no org at all, while their archetype still requires a `tenant` in `pragma.ts`. State that on the Worker, with the reason. Do not invent an org to pass.
+
+```ts no-check
+// apps/kiosk/src/index.ts
+const kiosk = Hera.createWorker<Env>()(
+  service,
+  { search: (ctx, query: Query) => search(ctx.env.KioskStore.getByName("kiosk"), query) },
+  { singleTenant: { because: "Each deployment serves one operator, and its callers have no org." } },
+);
+
+kiosk.dispatch("search", { env, org: null }, query);
+```
+
+- It covers the whole Worker. Every door takes `org: null` and nothing else: a `HeraVerifiedOrg` does not compile and is refused (`invalid_subject`). A Worker that has orgs therefore cannot use it to let one door off.
+- `because` is required. A missing or blank one throws `TypeError` at construction. An option whose type may be `undefined` does not count as the opt-in.
+- `ctx.tenantDo` always refuses. Reach a Durable Object by its fixed name through `ctx.env`, and never by an org id that the caller sent.
 
 `createWorker(service, handlers)` types `env` as `Cloudflare.Env`; `createWorker<Env>()(service, handlers)` takes another type. The spec is matched by shape, so Hera has no dependency on Pragma.
 

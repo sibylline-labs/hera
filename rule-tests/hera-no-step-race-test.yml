@@ -1,0 +1,242 @@
+id: hera-no-step-race
+valid:
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const w = yield* step.do("race", () => Effect.raceAll([slow, fast]))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const w = yield* step.do("call", () => call().pipe(Effect.timeoutOrElse({ duration: "5 seconds", orElse })))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const id = (yield* step.do("a", () => a)).id
+      yield* step.do("race", () => Effect.raceAll([f(id), g(id)]))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const ids = yield* Effect.all(xs.map((x) => step.do(x, () => f(x))))
+      yield* step.do("race", () => Effect.raceAll(ids.map(g)))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.all([step.do("a", () => a), step.do("b", () => b)], { concurrency: "unbounded" })
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.waitForEvent("approval", { type: "approve", timeout: "1 day" })
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a, { config: { timeout: "1 minute" } })
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      Effect.raceFirst(work, Effect.sleep("1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      Effect.raceFirst(work, clock.sleep(ms, signal))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      call().pipe(Effect.timeout("1 second"), Effect.flatMap(() => step.do("a", () => a)))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      report(step.do("a", () => a), Effect.timeout(call(), "1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const race = (step) => step.do("race", () => Effect.raceAll([slow, fast]))
+      yield* race(step)
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a).pipe(Effect.catch(() => step.do("b", () => b.pipe(Effect.timeout("1 second")))))
+    })
+  - |
+    const run = async (event, step) => {
+      const id = await step.do("a", async () => a)
+      await step.do("race", () => Promise.race([f(id), g(id)]))
+    }
+  - |
+    const next = (step) => Effect.timeout(render(step), "1 second")
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      const id = yield* a
+      yield* step.do("race", () => Effect.raceAll([f(id), g(id)]))
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const load = () => step.do("a", () => x)
+      const both = yield* Effect.all([load(), load()])
+      yield* step.do("race", () => Effect.raceAll(both.map(g)))
+    })
+  - |
+    const reply = Effect.timeout(client.do("GET", "/x"), "1 second")
+  - |
+    const rows = db.do(sql, params).pipe(Effect.timeout("1 second"))
+  - |
+    const popup = await Promise.race([page.waitForEvent("popup", { timeout: 100 }), closed])
+invalid:
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAll([step.do("a", () => a), step.do("b", () => b)])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAllFirst([step.do("a", () => a), step.do("b", () => b)])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.race(step.do("a", () => a), step.do("b", () => b))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceFirst(step.waitForEvent("a", { type: "a" }), step.sleep("t", "1 hour"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a).pipe(Effect.raceFirst(step.do("b", () => b)))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a).pipe(Effect.timeout("1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a).pipe(Effect.map(f), Effect.timeoutOption("1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.timeout(step.do("a", () => a), "1 second")
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* pipe(step.do("a", () => a), Effect.timeoutOrElse({ duration: "1 second", orElse }))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* ready.pipe(Effect.flatMap(() => step.do("a", () => a)), Effect.timeout("1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      const b = step.do("b", () => y)
+      yield* Effect.raceAll([a, b])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      yield* Effect.raceAll([other, a])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      yield* a.pipe(Effect.timeout("1 second"))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const runner = (n) => step.do(n, () => x)
+      yield* Effect.raceAll([runner("a"), runner("b")])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const flow1 = Effect.gen(function* () { yield* step.do("a", () => a) })
+      yield* Effect.raceFirst(other, flow1)
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      function runner(n) { return step.do(n, () => x) }
+      yield* Effect.raceAll([runner("a"), runner("b")])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const runner = (step, n) => step.do(n, () => x)
+      const f = (step) => Effect.raceAll([runner(step, "a"), runner(step, "b")])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAll(names.map((n) => step.do(n, () => call(n))))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const all = names.map((n) => step.do(n, () => call(n)))
+      yield* Effect.raceAll(all)
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAll([run.step.do("a", () => a), other])
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAll([s.do("a", () => a), other])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* raceAll([step.do("a", () => a), other])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect["raceAll"]([step["do"]("a", () => a), other])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Promise.any([step.do("a", async () => a), step.do("b", async () => b)])
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("race", () => Effect.raceAll([step.do("a", () => a), step.do("b", () => b)]))
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* step.do("a", () => a)
+    }, Effect.timeout("1 hour"))
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      const b = step.do("b", () => y)
+      const both = [a, b]
+      yield* Effect.raceAll(both)
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      const a = step.do("a", () => x)
+      const m = a.pipe(Effect.map(f))
+      yield* Effect.timeout(m, "1 hour")
+    })
+  - |
+    const one = (step, n) => step.do(n, () => x)
+    const two = (step, n) => one(step, n).pipe(Effect.map(f))
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceAll([two(step, "a"), other])
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.timeout(approval(step), "1 hour")
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* approval(run.step).pipe(Effect.timeoutOption("1 hour"))
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.timeout(approval({ step, id }), "1 hour")
+    })
+  - |
+    import { Hera } from "@sibylline-labs/hera/workflow"
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.timeout(approval({ step: run.step, id }), "1 hour")
+    })
+  - |
+    const run = Hera.fn("W.run")(function* (event, step) {
+      yield* Effect.raceFirst(other, step
+        .sleep("t", "1 hour"))
+    })

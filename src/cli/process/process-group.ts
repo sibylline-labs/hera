@@ -2,19 +2,13 @@ import type { ChildProcess } from "node:child_process";
 import { isPidAlive } from "../fs/lock-helpers.js";
 import { hasHostListener, onHeraSignal, onProcessExit } from "./process-events.js";
 import { psSnapshotWithPgids, subtree } from "./runner.js";
+import { FORWARDED_SIGNALS, holdPendingSignals } from "./signal-hold.js";
 
 /**
  * POSIX platforms place each supervised child in a dedicated process group (`detached: true`
  * without `unref()`), so `-rootPid` reaches reparented descendants atomically in the kernel.
  */
 export const USE_PROCESS_GROUP: boolean = process.platform !== "win32";
-
-const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = [
-  "SIGINT",
-  "SIGTERM",
-  "SIGHUP",
-  "SIGQUIT",
-];
 
 interface LiveChildEntry {
   readonly trackedPids: Set<number>;
@@ -199,6 +193,13 @@ export function releaseSignalHandlers(): void {
   signalHandlers.clear();
 }
 
+/** Releases forwarding outside a signal's dispatch, where one may still be pending. */
+function releaseIdleSignalHandlers(): void {
+  if (signalHandlers.size === 0) return;
+  holdPendingSignals();
+  releaseSignalHandlers();
+}
+
 function ensureSignalHandlers(): void {
   if (signalHandlers.size > 0) return;
   for (const sig of FORWARDED_SIGNALS) {
@@ -228,7 +229,7 @@ export function armSignalForwarding(): void {
 
 /** Removes the handlers again when the spawn threw and no other child is running. */
 export function disarmIdleSignalForwarding(): void {
-  if (liveChildren.size === 0) releaseSignalHandlers();
+  if (liveChildren.size === 0) releaseIdleSignalHandlers();
 }
 
 /** Installs the signal handlers again for supervised children still running, after a release. */
@@ -253,9 +254,7 @@ export function registerLiveChild(
 
 export function unregisterLiveChild(proc: ChildProcess): void {
   liveChildren.delete(proc);
-  if (liveChildren.size === 0) {
-    releaseSignalHandlers();
-  }
+  if (liveChildren.size === 0) releaseIdleSignalHandlers();
 }
 
 export async function interruptTrackedSubtree(

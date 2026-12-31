@@ -21,7 +21,7 @@ Most TypeScript stacks accumulate the same boilerplate in every Worker and CLI: 
 - **One constrained Effect v4 surface** — Domain logic uses a single generator form, `Hera.fn("Service.op")(function* () { ... })`. Raw `Effect.run*` calls, Effect v3 APIs, and hand-rolled context mocks are banned by shipped [`ast-grep` rules](rules/ast-grep/).
 - **Auth and tenancy checked by the compiler** — Ambient context progresses from `HeraPublicCtx` to `HeraAuthedCtx` to `HeraTenantCtx` (plus an optional `HeraAuthorityVerifier` guard). A handler that yields `HeraTenantCtx` will not compile when wired to `Hera.publicRoute`.
 - **SQLite Durable Objects without the footguns** — `TenantDurableObject` and `KeyedDurableObject` create their tables on the first write, never on a read. Transactions are synchronous and can save outgoing messages with your data. One alarm runs every kind of scheduled work, and retries, durable operations (with retention and a retry after a deploy), caching, WebSockets and SQL cost warnings are built in ([guide](docs/guides/durable-objects.md)).
-- **Fail-closed defaults and zero secret leaks** — Value-stripping Schema decoders never echo rejected input, 3-state config readers distinguish `Unconfigured` / `Invalid` / `Valid` secrets and versioned keyrings, errors serialize as RFC 7807 `application/problem+json` (or deterministic CLI exit codes), and credential shapes are scrubbed across logs, CLI output, and OTLP spans.
+- **Fail-closed defaults and zero secret leaks** — Value-stripping Schema decoders never echo rejected input, 3-state config readers distinguish `Unconfigured` / `Invalid` / `Valid` secrets and versioned keyrings, a mistyped whole-number env value answers its default (`HeraConfig.positiveInt`), errors serialize as RFC 7807 `application/problem+json` (or deterministic CLI exit codes), and credential shapes are scrubbed across logs, CLI output, and OTLP spans.
 - **Edge Workers and compiled CLIs in one SDK, cleanly isolated** — Four strict planes (`core`, `server`, `cli`, `testing`) ensure Worker bundles never pull in Node builtins and `bun build --compile` binaries never pull in `cloudflare:workers`. Pure CLI manifests (`/cli/manifest`) and the zero-dependency TUI (`/tui`) keep `--help` and shell completion sub-50ms.
 
 ---
@@ -29,7 +29,7 @@ Most TypeScript stacks accumulate the same boilerplate in every Worker and CLI: 
 ## Use Cases
 
 ### Multi-tenant SaaS backends on Cloudflare Workers & Durable Objects
-Build HTTP APIs, Worker-to-Worker RPC services (typed methods, or HTTP forwarded over a service binding as stream-free envelopes), Queue consumers, and per-tenant SQLite Durable Objects with consistent auth, error contracts, rate limiting, and observability out of the box.
+Build HTTP APIs, Worker-to-Worker RPC services (typed methods, or HTTP forwarded over a service binding as stream-free envelopes), portal pass-throughs that keep every `Set-Cookie`, Queue consumers and schema-checked one-message sends (`Hera.queueSend`), and per-tenant SQLite Durable Objects, and open outbound WebSockets to upstreams ([`HeraWebSocket`](docs/guides/cli-and-http.md#outbound-websockets-herawebsocketsession)), with consistent auth, error contracts, rate limiting, and observability out of the box.
 - **Start with:** [Worker Routes, Routers, Webhooks & RPC](docs/guides/workers-and-routes.md), [Multi-Tenant Durable Objects](docs/guides/durable-objects.md), [Schemas & 3-State Config](docs/guides/schema-and-config.md), [Telemetry](docs/guides/telemetry.md)
 
 ### Durable AI agents on Workers
@@ -159,7 +159,7 @@ Full subpath exports, optional peers, and ambient type requirements live in the 
 
 ### Guides
 - **Core:** [Schemas & 3-State Config](docs/guides/schema-and-config.md) · [Structured Logging](docs/guides/logging.md) · [Caching](docs/guides/caching.md) · [Rate Limiting](docs/guides/rate-limiting.md) · [Feature Flags](docs/guides/flags.md) · [Object Store (R2/S3)](docs/guides/object-store.md) · [Signed Tokens (JWS)](docs/guides/jws.md) · [OpenAPI 3.1](docs/guides/openapi.md) · [Telemetry](docs/guides/telemetry.md) · [HAL Steering](docs/guides/hal.md) · [Decisions](docs/guides/decision.md)
-- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Typed Boundary Primitives & `Hera.createWorker`](docs/guides/v1-boundaries.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Workflows](docs/guides/workflows.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md) · [Ambient Agents](docs/guides/ambient.md)
+- **Workers & Agents:** [Worker Routes, Routers, Doors, Webhooks, RPC & Queue Flows](docs/guides/workers-and-routes.md) · [Typed Boundary Primitives & `Hera.createWorker`](docs/guides/v1-boundaries.md) · [Multi-Tenant Durable Objects](docs/guides/durable-objects.md) · [Workflows](docs/guides/workflows.md) · [Sessionless MCP](docs/guides/mcp.md) · [Agents](docs/guides/agent.md) · [Agent Telemetry](docs/guides/agent-telemetry.md) · [Ambient Agents](docs/guides/ambient.md)
 - **CLI & Testing:** [CLI Runtime, Process Runner, Atomic FS & HTTP](docs/guides/cli-and-http.md) · [Guided Step TUI](docs/guides/tui.md) · [Testing with `HeraTest`](docs/guides/testing.md)
 
 ---

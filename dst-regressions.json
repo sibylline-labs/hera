@@ -46,6 +46,44 @@
         "seed": 1,
         "invariant": "converges-to-a-terminal-state"
       }
+    ],
+    "external-webhook-lifecycle": [
+      {
+        "seed": 7,
+        "invariant": "watermark-is-external"
+      },
+      {
+        "seed": 2,
+        "invariant": "no-filing-after-leaving-open"
+      },
+      {
+        "seed": 3,
+        "invariant": "settled-stays-settled"
+      },
+      {
+        "seed": 9,
+        "invariant": "no-mint-past-an-open-entity"
+      },
+      {
+        "seed": 4,
+        "invariant": "runs-converge"
+      },
+      {
+        "seed": 25,
+        "invariant": "a-run-keeps-its-entity"
+      },
+      {
+        "seed": 11,
+        "invariant": "only-the-holder-closes"
+      },
+      {
+        "seed": 12,
+        "invariant": "settles-only-when-closed-outside"
+      },
+      {
+        "seed": 5,
+        "invariant": "each-item-filed-once"
+      }
     ]
   }
 }

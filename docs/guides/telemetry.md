@@ -1,4 +1,4 @@
-# Telemetry (`HeraTelemetry`, `Hera.worker`)
+# Telemetry (`HeraTelemetry`, `Hera.worker`, `Hera.entry`)
 
 `HeraTelemetry` (`src/core/telemetry/`, exported from `@sibylline-labs/hera`, `@sibylline-labs/hera/core`
 and `@sibylline-labs/hera/telemetry`) traces and logs one invocation at a time (a route request, an
@@ -250,3 +250,62 @@ reaches the runtime (and Cloudflare's log backstop):
 A Durable Object alarm pass that rejects is logged as `hera.alarm.defect` and rethrown as a
 `HeraBoundaryDefect` the same way. Each line carries only `defect_name` and
 `exception_fingerprint`.
+
+## Durable Object entries and `Hera.entry`
+
+`Hera.worker` guards the default export only. A `TenantDurableObject`, a `KeyedDurableObject` and a
+`Hera.agent` host guard the methods the platform calls on them, with nothing to add. A throw in one
+is logged as `hera.entry.defect` (`entrypoint`, `defect_name`, `exception_fingerprint` and the
+object's own log fields), then:
+
+| Method | Answer |
+|---|---|
+| `fetch` | `503 internal_unavailable` problem+json; its `request_id` is on the line too |
+| `webSocketMessage`, `webSocketClose`, `webSocketError` | closes the socket `1011` with the reason `internal error` |
+| `alarm` | rejects with a `HeraBoundaryDefect`, so the platform retries the alarm |
+
+Declare them as methods. A class field (`fetch = async () => ...`) replaces the guard.
+
+`Hera.entry(site, run, onDefect?)` is the same guard for what no base class owns, such as a
+`WorkerEntrypoint` method that does raw work instead of going through `Hera.rpcMethod`. Without
+`onDefect` the caller gets a rejection with a fixed message:
+
+```ts
+import { WorkerEntrypoint } from "cloudflare:workers"
+import { Hera } from "@sibylline-labs/hera"
+
+declare const applyEvent: (event: { readonly id: string }) => Promise<{ readonly applied: boolean }>
+
+export class Billing extends WorkerEntrypoint {
+  applyEvent(event: { readonly id: string }): Promise<{ readonly applied: boolean }> {
+    return Hera.entry({ service: "billing", entrypoint: "rpc.applyEvent" }, () => applyEvent(event))
+  }
+}
+```
+
+A public method of a Durable Object that its Worker calls through a plain stub rejects with its own
+error too, and takes `Hera.entry` the same way.
+
+`onDefect` answers in place of the rejection; it receives the `HeraBoundaryDefect`, never the raw
+value. Pass `logger` to keep your own redaction rules and fields on the line, and `within` inside a
+`runDoor` body so the line exports with that door:
+
+```ts
+import { Hera } from "@sibylline-labs/hera"
+
+declare const accept: (request: Request) => Promise<Response>
+
+export class Room extends Hera.TenantDurableObject {
+  override fetch(request: Request): Promise<Response> {
+    return this.runDoor("room.fetch", [], (within) =>
+      Hera.entry(
+        { service: this.service, entrypoint: "do.fetch", logger: this.logger, within },
+        () => accept(request),
+        () => new Response("room_unavailable", { status: 503 })
+      )
+    )
+  }
+}
+```
+
+A defect one guard has logged passes through the next without a second line.

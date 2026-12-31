@@ -12,6 +12,11 @@ export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024
  */
 export const DEFAULT_HTTP_TIMEOUT_MS = 10_000
 
+/** Default wait for the next body chunk of a `HeraHttp.stream` reply (`60,000ms`). */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000
+
+const IDLE_TIMEOUT_SLUG = "http-idle-timeout"
+
 /**
  * Typed error surfaced on `429 Too Many Requests` responses.
  *
@@ -103,6 +108,9 @@ export class HeraHttpError extends Schema.TaggedError<HeraHttpError>()(
   override get message(): string {
     switch (this.reason) {
       case "Timeout":
+        if (this.slug === IDLE_TIMEOUT_SLUG) {
+          return `HTTP response body sent nothing for ${this.timeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS}ms (${this.method} ${this.url})`
+        }
         return `HTTP request timed out after ${this.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS}ms (${this.method} ${this.url})`
       case "PayloadTooLarge":
         return `HTTP response body exceeded maxBytes (${this.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES} bytes) from ${this.method} ${this.url}`
@@ -131,6 +139,23 @@ export function makeTimeoutHttpError(
     slug: ErrorSlug.make("http-timeout"),
     url,
     method,
+    timeoutMs,
+  })
+}
+
+/** A live body that went silent: `reason: "Timeout"`, told from a late reply by its slug. */
+export function makeIdleTimeoutHttpError(
+  url: string,
+  method: string,
+  timeoutMs: number,
+  status: number
+): HeraHttpError {
+  return new HeraHttpError({
+    reason: "Timeout",
+    slug: ErrorSlug.make(IDLE_TIMEOUT_SLUG),
+    url,
+    method,
+    status,
     timeoutMs,
   })
 }

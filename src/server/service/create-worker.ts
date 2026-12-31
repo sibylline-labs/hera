@@ -17,6 +17,7 @@ import type {
   HeraServiceDoor,
   HeraServiceSpec,
   HeraServiceWorker,
+  HeraSingleTenant,
   HeraStatedDoors,
   HeraTenantDo,
 } from "./types.js"
@@ -58,17 +59,29 @@ function requireStatedExposure(service: string, doors: Readonly<Record<string, H
   )
 }
 
+/** Refuses a `singleTenant` that gives no reason, for a caller the types did not check. */
+function requireReason(service: string, singleTenant: unknown): void {
+  if (singleTenant === undefined) return
+  const because = (singleTenant as Partial<HeraSingleTenant> | null)?.because
+  if (typeof because === "string" && because.trim() !== "") return
+  throw new TypeError(`createWorker("${service}"): \`singleTenant\` must say why the Worker has no org: { because: "..." }`)
+}
+
 /**
- * Only a door that states a platform exposure may run without an org. An unstated exposure is
- * read as a service binding, whose caller always holds one. `HeraDoorOrg` is the same rule as a type.
+ * Which orgs a door takes; `HeraDoorOrg` is the same rule as a type. A `singleTenant` Worker takes
+ * none. Otherwise a door runs without an org when it states a platform exposure or its service
+ * declares no `tenant`. An unstated exposure is read as a service binding, whose caller holds one.
  */
-function runsWithoutOrg(door: HeraServiceDoor): boolean {
-  return door.exposure !== undefined && door.exposure !== "binding"
+function orgRule(service: HeraServiceSpec, singleTenant: boolean, door: HeraServiceDoor): "none" | "optional" | "required" {
+  if (singleTenant) return "none"
+  const platform = door.exposure !== undefined && door.exposure !== "binding"
+  return platform || service.tenant === undefined ? "optional" : "required"
 }
 
 /** The org the invocation proves. A bare `OrgId` proves none: its format says nothing about who sent it. */
-function provenOrg(door: HeraServiceDoor, org: unknown): Effect.Effect<OrgId | null, TenantIdentityError> {
-  if (org === null && runsWithoutOrg(door)) return Effect.succeed(null)
+function provenOrg(rule: ReturnType<typeof orgRule>, org: unknown): Effect.Effect<OrgId | null, TenantIdentityError> {
+  if (org === null && rule !== "required") return Effect.succeed(null)
+  if (rule === "none") return Effect.fail(new TenantIdentityError({ reason: "a singleTenant Worker takes no org" }))
   const orgId = verifiedOrgId(org)
   return orgId !== undefined
     ? Effect.succeed(orgId)
@@ -79,20 +92,26 @@ type CreateWorker<Env extends object> = <
   const S extends HeraServiceSpec,
   Factories extends HeraClientFactories<S, Env>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
+  Single extends HeraSingleTenant | undefined = undefined,
 >(
   service: S & HeraStatedDoors<S>,
   handlers: Handlers & HeraDoorHandlers<S, Env, HeraClientBag<S, Factories>, Handlers>,
-  ...options: HeraCreateWorkerOptions<S, Factories>
-) => HeraServiceWorker<S, Env, Handlers>
+  ...options: HeraCreateWorkerOptions<S, Factories, Single>
+) => HeraServiceWorker<S, Env, Handlers, Single>
 
 function build(
   service: HeraServiceSpec,
   handlers: Readonly<Record<string, AnyHandler>>,
-  options?: { readonly clients?: Readonly<Record<string, HeraClientFactory<object>>> }
+  options?: {
+    readonly clients?: Readonly<Record<string, HeraClientFactory<object>>>
+    readonly singleTenant?: HeraSingleTenant
+  }
 ) {
   const doors = service.doors ?? {}
   const factories = options?.clients ?? {}
+  const singleTenant = options?.singleTenant
   requireStatedExposure(service.name, doors)
+  requireReason(service.name, singleTenant)
   requireSameKeys(service.name, "handlers", doors, handlers)
   requireSameKeys(service.name, "clients", service.clients ?? {}, factories)
 
@@ -103,7 +122,7 @@ function build(
       if (door === undefined || handler === undefined) {
         return yield* Effect.fail(HeraError.notFound("No such door"))
       }
-      const org = yield* provenOrg(door, invocation.org)
+      const org = yield* provenOrg(orgRule(service, singleTenant !== undefined, door), invocation.org)
       const ctx: HeraDoorContext<object, object> = {
         service: service.name,
         door: door.door,
@@ -134,22 +153,25 @@ function build(
  * `env` is `Cloudflare.Env`; for another type call `createWorker<Env>()(service, handlers, options)`.
  *
  * `dispatch` takes a proof of the org (`Hera.verifiedOrg(verifier)`, or an authed route's
- * `ctx.verifiedOrg`), never an `OrgId`.
+ * `ctx.verifiedOrg`), never an `OrgId`. `null` is for a door that has no org (`HeraDoorOrg`);
+ * `options.singleTenant` states that no door of this Worker has one.
  *
  * Handlers and `dispatch` are Effects: run `dispatch` inside `Hera.rpcMethod` or a Hera route,
  * which own the promise boundary. Construction does no I/O and throws `TypeError` when the
- * handlers or clients do not match the spec, or an `open` door leaves out its `exposure`.
+ * handlers or clients do not match the spec, an `open` door leaves out its `exposure`, or
+ * `singleTenant` gives no reason.
  */
 export function createWorker<Env extends object>(): CreateWorker<Env>
 export function createWorker<
   const S extends HeraServiceSpec,
   Factories extends HeraClientFactories<S, Cloudflare.Env>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
+  Single extends HeraSingleTenant | undefined = undefined,
 >(
   service: S & HeraStatedDoors<S>,
   handlers: Handlers & HeraDoorHandlers<S, Cloudflare.Env, HeraClientBag<S, Factories>, Handlers>,
-  ...options: HeraCreateWorkerOptions<S, Factories>
-): HeraServiceWorker<S, Cloudflare.Env, Handlers>
+  ...options: HeraCreateWorkerOptions<S, Factories, Single>
+): HeraServiceWorker<S, Cloudflare.Env, Handlers, Single>
 export function createWorker(...args: ReadonlyArray<unknown>): unknown {
   return args.length === 0 ? build : build(...(args as unknown as Parameters<typeof build>))
 }

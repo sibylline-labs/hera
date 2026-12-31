@@ -31,5 +31,7 @@ describe("DST obligations as a browser bundle", () => {
     expect(attest("runCustodyDst", "vulnerable-pipeline").results[0]).toMatchObject({ status: "fail" });
     expect(attest("runValueConservationDst", "hardened-ledger").results[0]).toMatchObject({ status: "pass", seedsRun: 250 });
     expect(attest("runValueConservationDst", "rounding-bug").results[0]).toMatchObject({ status: "fail", shrunkCounterexample: { invariantViolated: "entries-balance" } });
+    expect(attest("runExternalWebhookLifecycleDst", "hardened-lifecycle").results[0]).toMatchObject({ status: "pass", seedsRun: 250 });
+    expect(attest("runExternalWebhookLifecycleDst", "dual-clock-watermark").results[0]).toMatchObject({ status: "fail", shrunkCounterexample: { invariantViolated: "watermark-is-external" } });
   }, 60_000);
 });

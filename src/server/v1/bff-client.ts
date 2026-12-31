@@ -29,6 +29,21 @@ export interface BffFetcher {
   fetch(request: Request): Promise<Response>
 }
 
+/**
+ * The one raw transport call of `bffClient` and `Hera.bffPassthrough`. A request that cannot be
+ * built fails as a rejected fetch does. The failure is what was thrown, so read only its name.
+ */
+export function fetchOverBinding(
+  binding: BffFetcher,
+  build: () => Request
+): Effect.Effect<Response, unknown> {
+  return Effect.tryPromise({
+    // @pragma-allow boundary-raw-transport: this call is the governed client boundary's transport
+    try: () => binding.fetch(build()),
+    catch: (cause) => cause,
+  })
+}
+
 /** Envelope-locked Effect sender used when a `bffClient` binds a wire envelope (`srn:wire:`). */
 export interface LockedBffSend<WireId extends WireSrn> {
   <Dec extends Schema.Top>(
@@ -187,39 +202,27 @@ function buildBffClient(spec: BffClientSpec<any, any, any, any, any>): unknown {
     const path = request.path.startsWith("/") ? request.path : `/${request.path}`
     const url = `${baseUrl}${path}`
 
-    const fetched = yield* Effect.tryPromise({
-      try: () =>
-        // @pragma-allow boundary-raw-transport: bffClient implements the governed client boundary
-        binding.fetch(
-          new Request(url, {
-            method: request.method,
-            headers,
-            ...(body === undefined ? {} : { body }),
-          })
-        ),
-      catch: (cause) => cause,
-    }).pipe(
+    const failed = (cause: unknown) =>
+      Effect.sync(() => {
+        spec.onTransportError?.({
+          path: stripQuery(path),
+          method: request.method,
+          errorName: extractSafeDefectName(cause),
+        })
+        return { ok: false as const }
+      })
+    const fetched = yield* fetchOverBinding(
+      binding,
+      () =>
+        new Request(url, {
+          method: request.method,
+          headers,
+          ...(body === undefined ? {} : { body }),
+        })
+    ).pipe(
       Effect.map((response) => ({ ok: true as const, response })),
-      Effect.catch((cause) =>
-        Effect.sync(() => {
-          spec.onTransportError?.({
-            path: stripQuery(path),
-            method: request.method,
-            errorName: extractSafeDefectName(cause),
-          })
-          return { ok: false as const }
-        })
-      ),
-      Effect.catchDefect((defect) =>
-        Effect.sync(() => {
-          spec.onTransportError?.({
-            path: stripQuery(path),
-            method: request.method,
-            errorName: extractSafeDefectName(defect),
-          })
-          return { ok: false as const }
-        })
-      )
+      Effect.catch(failed),
+      Effect.catchDefect(failed)
     )
 
     if (!fetched.ok) {

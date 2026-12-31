@@ -24,6 +24,7 @@ import {
   AccountId,
   ActorId,
   authedRoute,
+  bffPassthrough,
   ClusterId,
   DeliveryId,
   EventId,
@@ -94,6 +95,7 @@ describe("@sibylline-labs/hera entrypoint exports", () => {
     expect(Hera.authedRoute).toBe(authedRoute)
     expect(Hera.router).toBe(router)
     expect(Hera.prefixRouter).toBe(prefixRouter)
+    expect(Hera.bffPassthrough).toBe(bffPassthrough)
     expect(typeof HeraWebhook.verifyHmac).toBe("function")
     expect(typeof HeraWebhook.refusalReason).toBe("function")
     expect(typeof HeraWebhook.stripe).toBe("function")

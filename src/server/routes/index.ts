@@ -42,6 +42,16 @@ export {
   matchPrefixRoute,
   prefixRouter,
 } from "./prefix-router.js"
+export {
+  bffPassthrough,
+  type HeraBffCall,
+  type HeraBffForwardOptions,
+  type HeraBffLogEvent,
+  type HeraBffLogger,
+  type HeraBffPassthrough,
+  type HeraBffPassthroughSpec,
+} from "./bff-passthrough.js"
+export type { BffFetcher } from "../v1/bff-client.js"
 export { matchRoutePath } from "./path-match.js"
 export {
   defineEntrypoint,

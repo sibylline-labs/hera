@@ -5,15 +5,12 @@
  *  - A signature decodes to exactly the algorithm's digest length or not at all, so a truncated,
  *    padded or prefixed value is refused before any key is imported, and a short digest cannot
  *    match a prefix.
- *  - A string secret loses ONE trailing line ending (`HeraConfig.stripTrailingNewline`); a second
- *    is part of the secret. An empty string is unset, never a key (a zero-length HMAC key is not
- *    importable anyway).
+ *  - A secret's key bytes come from `macKeys`; an unset secret gives none.
  *  - A timestamp that is absent, not decimal digits, or not finite is never "within tolerance".
  */
 import { Base64, Hex } from "effect/encoding"
-import * as Redacted from "effect/Redacted"
 import * as Result from "effect/Result"
-import { Keyring, stripTrailingNewline } from "../../../core/config/index.js"
+import { macKeys } from "../../../core/crypto/mac-key.js"
 import type {
   HeraWebhookAlgo,
   HeraWebhookEncoding,
@@ -59,15 +56,7 @@ export function decodeSignature(
 }
 
 function keysOf(secret: HeraWebhookSecret): ReadonlyArray<Uint8Array<ArrayBuffer>> {
-  const unwrapped: unknown = Redacted.isRedacted(secret)
-    ? Redacted.value(secret as Redacted.Redacted<unknown>)
-    : secret
-  if (unwrapped instanceof Keyring) {
-    return unwrapped.entries.map((entry) => Uint8Array.from(entry.key))
-  }
-  if (typeof unwrapped !== "string") return []
-  const bytes = new Uint8Array(new TextEncoder().encode(stripTrailingNewline(unwrapped)))
-  return bytes.byteLength === 0 ? [] : [bytes]
+  return macKeys(secret)?.all ?? []
 }
 
 /** Every usable HMAC key in the set, in order; empty when nothing is configured. */

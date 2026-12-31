@@ -1,9 +1,9 @@
-import { HeraError } from "../../core/errors/index.js"
 import { GITLEAKS_SHAPES } from "../../core/logger/gitleaks.js"
 import { createHeraLogger } from "../../core/logger/logger.js"
 import type { LogSink } from "../../core/logger/types.js"
 import { resolveRequestId } from "../routes/headers.js"
 import { safeDefectFields, sanitizeDefect } from "./defect.js"
+import { unavailableResponse } from "./unavailable.js"
 
 /** The `ExecutionContext` surface the guard wraps. */
 export interface HeraWorkerContext {
@@ -69,9 +69,7 @@ export function worker<Env, H extends HeraWorkerHandler<Env>>(handler: H, option
             } catch (defect) {
               const requestId = resolveRequestId(request)
               logger.sync.error("hera.worker.defect", { entrypoint: "fetch", requestId, ...safeDefectFields(defect) })
-              return HeraError.toResponse(
-                new HeraError({ code: "internal_unavailable", httpStatus: 503, publicMessage: "Internal service unavailable", requestId })
-              )
+              return unavailableResponse(requestId)
             }
           },
         }),

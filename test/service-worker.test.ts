@@ -130,6 +130,44 @@ describe("createWorker", () => {
     expect((await outcome(worker.dispatch("tick", { env, org: null }, "OrdersTenant"))) as Array<unknown>).toContain("invalid_subject")
   })
 
+  // admits: algorithmic: the rule reads the spec's `tenant` at run time, which a published `defineService` value's type hides
+  it("runs a service-binding door without an org when the service declares no tenant", async () => {
+    const { tenant: _tenant, ...untenanted } = spec
+    const reach = createWorker<TestEnv>()(untenanted, {
+      rpc: (ctx) => Effect.succeed([ctx.org]),
+      bound: (ctx, binding: keyof TestEnv) => ctx.tenantDo(binding),
+      tick: () => Effect.void,
+    })
+    expect(await outcome(reach.dispatch("rpc", { env, org: null }))).toEqual([null])
+    expect(await outcome(reach.dispatch("rpc", { env, org }))).toEqual([orgId])
+    for (const given of [orgId, { orgId }, undefined]) {
+      expect((await outcome(reach.dispatch("rpc", { env, org: given as unknown as HeraVerifiedOrg }))) as Array<unknown>).toContain("invalid_subject")
+    }
+    expect((await outcome(reach.dispatch("bound", { env, org: null }, "OrdersTenant"))) as Array<unknown>).toContain("invalid_subject")
+    expect(await outcome(reach.dispatch("bound", { env, org: null }, "Foreign"))).toEqual(["forbidden", "binding_not_owned"])
+  })
+
+  // admits: algorithmic: which orgs each rule takes, for a caller tsc did not check or a cast silenced
+  it("takes no org on any door of a singleTenant Worker, and needs one on the same spec without it", async () => {
+    let ran = 0
+    const handlers = {
+      rpc: () => Effect.sync(() => ++ran),
+      bound: () => Effect.sync(() => ++ran),
+      tick: () => Effect.sync(() => ++ran),
+    }
+    const single = createWorker<TestEnv>()(spec, handlers, { singleTenant: { because: "one deployment serves one operator" } })
+    const doors = ["rpc", "bound", "tick"] as const
+    for (const door of doors) {
+      for (const given of [org, orgId, { orgId }, undefined]) {
+        expect((await outcome(single.dispatch(door, { env, org: given as unknown as null }))) as Array<unknown>).toContain("invalid_subject")
+      }
+    }
+    expect((await outcome(createWorker<TestEnv>()(spec, handlers).dispatch("rpc", { env, org: null as unknown as HeraVerifiedOrg }))) as Array<unknown>).toContain("invalid_subject")
+    expect(ran).toBe(0)
+    for (const door of doors) await outcome(single.dispatch(door, { env, org: null }))
+    expect(ran).toBe(3)
+  })
+
   // admits: integration: `verifier` keeps no brand at run time, so its refusal and a payload with a malformed org must both stop short of a proof
   it("proves an org only from a verifier that succeeded with a valid one", async () => {
     const callerOrg = Hera.verifiedOrg(
@@ -217,6 +255,21 @@ describe("createWorker", () => {
     expect(build({ door: "srn:door:acme-hooks/hook", open })).toThrow(/must state its `exposure` \(unstated: hook\)/)
     expect(build({ door: "srn:door:acme-hooks/hook", open, exposure: "binding" })).not.toThrow()
     expect(build({ door: "srn:door:acme-hooks/hook" })).not.toThrow()
+  })
+
+  // admits: algorithmic: a blank string is a `string`, and a widened or JavaScript caller passes tsc with less
+  it("throws at construction when singleTenant gives no reason", () => {
+    const build = (singleTenant: unknown) => () =>
+      (createWorker as unknown as (...args: ReadonlyArray<unknown>) => unknown)(
+        { name: "acme-kiosk", doors: { rpc: { door: "srn:door:acme-kiosk/rpc" } } },
+        { rpc: () => Effect.void },
+        { singleTenant }
+      )
+    for (const given of [true, null, "yes", {}, { because: "" }, { because: " " }, { because: 7 }]) {
+      expect(build(given)).toThrow(/`singleTenant` must say why/)
+    }
+    expect(build({ because: "one operator" })).not.toThrow()
+    expect(build(undefined)).not.toThrow()
   })
 
   // admits: integration: dispatch inside rpcMethod, the documented boundary: a refusal keeps its code and a defect is scrubbed

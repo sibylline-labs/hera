@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
   DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   HeraHttpError,
   makeDecodeHttpError,
   makeRedirectRefusedHttpError,
@@ -24,13 +25,16 @@ import { exchange } from "./exchange.js"
 import { connectionPages } from "./connection-pages.js"
 import { createOnce } from "./create-once.js"
 import { graphql } from "./graphql.js"
+import { logfireQuery } from "./logfire-sql.js"
 import { gunzipBase64Bounded, gunzipBounded } from "./gunzip.js"
 import { toProblemResponse } from "./problem-response.js"
 import { raw } from "./raw.js"
 import { readRefusal, readReply } from "./refusal-read.js"
 import { HeraBodyReadError, readBody } from "./request-body.js"
+import { forward } from "./reverse-forward.js"
 import { sse } from "./sse.js"
 import { HeraSseReadError, sseRead } from "./sse-read.js"
+import { stream } from "./stream.js"
 import { parseRetryAfter } from "./retry-after.js"
 
 /**
@@ -165,6 +169,7 @@ export function del<S extends Schema.Top | undefined = undefined>(
 
 export const HeraHttp = {
   bearerOrigin,
+  forward,
   toProblemResponse,
   readRefusal,
   readReply,
@@ -179,12 +184,14 @@ export const HeraHttp = {
   readBody,
   request,
   requestBytes,
+  stream,
   get,
   post,
   put,
   patch,
   delete: del,
   graphql,
+  logfireQuery,
   createOnce,
   connectionPages,
   RateLimitedError,
@@ -193,4 +200,5 @@ export const HeraHttp = {
   HeraSseReadError,
   DEFAULT_MAX_RESPONSE_BYTES,
   DEFAULT_HTTP_TIMEOUT_MS,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
 } as const

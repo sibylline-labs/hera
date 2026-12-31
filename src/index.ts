@@ -12,19 +12,21 @@ import {
   orgRunDoName,
   parseOrgDoName,
   parseOrgRunDoName,
+  withJurisdiction,
 } from "./server/durable-object/index.js";
 import {
   authedRoute,
+  bffPassthrough,
   defineEntrypoint,
   prefixRouter,
   publicRoute,
   router,
   tenantRoute,
 } from "./server/routes/index.js";
-import { defineEventConsumer, defineEventProducer, queueConsumer, queueProducer } from "./server/queue/index.js";
+import { defineEventConsumer, defineEventProducer, queueConsumer, queueProducer, queueSend } from "./server/queue/index.js";
 import { httpRpcClient, httpRpcMethod, rpcClient, rpcMethod } from "./server/rpc/index.js";
 import { createWorker, verifiedOrg } from "./server/service/index.js";
-import { worker } from "./server/worker/index.js";
+import { entry, worker } from "./server/worker/index.js";
 
 export * from "./core/index.js";
 export * from "./server/index.js";
@@ -47,16 +49,19 @@ export const Hera = {
   tenantRoute,
   router,
   prefixRouter,
+  bffPassthrough,
   rpcMethod,
   rpcClient,
   httpRpcMethod,
   httpRpcClient,
   queueConsumer,
   queueProducer,
+  queueSend,
   defineEventProducer,
   defineEventConsumer,
   defineEntrypoint,
   worker,
+  entry,
   createWorker,
   verifiedOrg,
   TenantDurableObject,
@@ -67,5 +72,6 @@ export const Hera = {
   getTenantRunStub,
   orgRunDoName,
   parseOrgRunDoName,
+  withJurisdiction,
   SyncTx,
 } as const;

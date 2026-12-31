@@ -167,6 +167,10 @@
       "types": "./src/server/workflow/index.ts",
       "default": "./src/server/workflow/index.ts"
     },
+    "./mcp": {
+      "types": "./src/server/mcp/index.ts",
+      "default": "./src/server/mcp/index.ts"
+    },
     "./dst": {
       "types": "./src/testing/dst/index.ts",
       "default": "./src/testing/dst/index.ts"

@@ -1,4 +1,5 @@
 import type * as Effect from "effect/Effect"
+import type * as Redacted from "effect/Redacted"
 import type { HeraConfigError } from "../config/index.js"
 
 /** One public P-256 key of the set, ready for a relying party. Never holds a private member. */
@@ -32,4 +33,23 @@ export interface HeraJwsSigner {
   readonly jwks: HeraJwks
   /** A compact JWS whose protected header is `{ alg: "ES256", kid, typ }`. */
   readonly sign: (input: HeraJwsSignInput) => Effect.Effect<string, HeraConfigError>
+}
+
+export interface HeraJwtSignerOptions {
+  /** `exp - iat`, in whole seconds: the longest life the issuer accepts (GitHub Apps: 600). */
+  readonly lifetimeSeconds: number
+  /** How far before now `iat` is set, so a verifier whose clock is behind accepts it. Default 60. */
+  readonly clockSkewSeconds?: number | undefined
+}
+
+/** The claims a caller sets. `iat` and `exp` are the signer's own. */
+export interface HeraJwtClaims {
+  /** Who signs: a GitHub App's client id or app id. */
+  readonly iss: string
+}
+
+/** Signs RS256 JWTs with one RSA key. Exposes no private key. */
+export interface HeraJwtSigner {
+  /** A compact JWT whose header is `{ alg: "RS256", typ: "JWT" }`. */
+  readonly sign: (claims: HeraJwtClaims) => Effect.Effect<Redacted.Redacted<string>, HeraConfigError>
 }

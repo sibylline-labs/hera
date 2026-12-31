@@ -3,6 +3,7 @@ export {
   orgDoName,
   parseOrgDoName,
   resolveTenantDoOrgId,
+  withJurisdiction,
 } from "./naming.js"
 export {
   getTenantRunStub,
@@ -43,6 +44,11 @@ export {
   type HeraSqlCostSample,
   type HeraSqlCostThresholds,
 } from "./sql/sql-cost.js"
+export {
+  HERA_SQL_COST_VARIABLE,
+  HeraSqlCostDial,
+  type HeraSqlCostDialOptions,
+} from "./sql/sql-cost-dial.js"
 export { normalizeSqlShape, SQL_SHAPE_MAX } from "./sql/sql-shape.js"
 export { type HeraDoorWithin, runDoor, runDoorSync } from "./door.js"
 export { type HeraDoorStorage, type HeraStorageCreationOptions } from "./door-storage.js"

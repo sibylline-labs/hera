@@ -35,9 +35,13 @@ export type {
   HeraRefusalIssue,
   HeraReply,
 } from "./refusal-read.js"
+export type { HeraHttpStreamOptions } from "./stream.js"
 export * from "./client.js"
+export * from "./logfire-sql.js"
 export * from "./graphql-errors.js"
 export * from "./graphql.js"
+export { forward, type HeraForwardOptions, type HeraForwardUpstream } from "./reverse-forward.js"
 export * from "./create-once.js"
 export * from "./connection-pages.js"
 export * from "./oauth2/index.js"
+export * from "./websocket.js"

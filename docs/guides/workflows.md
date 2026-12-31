@@ -87,14 +87,54 @@ A pause, restart or terminate is not a step failure: no handler in `run` sees it
 
 ## Replay and interrupt rules
 
-- **Race inside one step.** `Effect.raceAll` over several `step.do` calls can pick another winner on a replay, where every finished step answers at once. Race the effects inside one step, so the winner is stored.
+- **Race inside one step.** Never race steps, or put `Effect.timeout` around one: a replay can settle it differently. See [below](#race-inside-one-step).
 - **A wait does not unwind `run`.** `Effect.ensuring` and finalizers around `waitForEvent` run when the wait ends, not when it starts.
 - **`terminate({ rollback: true })`** runs the started steps' rollbacks. A plain `terminate()` does not.
 - **A step or rollback cannot start another step.** A rollback that must tell someone makes the call itself.
 - **A defect is retried** under the step's `config`, like a 5xx.
 - **A duplicate `create`** is refused in production with `instance.already_exists`, and ignored by the local engine.
 
-`test/workerd/workflow-conformance.test.ts` holds these on workerd, with 28 cases adapted from alchemy's `WorkflowEngine` suite.
+`test/workerd/workflow-conformance.test.ts` holds these on workerd, with 28 cases adapted from alchemy's `WorkflowEngine` suite and one that shows raced steps changing their winner.
+
+### Race inside one step
+
+On a replay every finished step answers from storage at once, so which one was first is lost. A race over steps that answered `fast` can answer `slow` after a pause, and a step that lost to `Effect.timeout` can answer its result:
+
+```ts
+import * as Effect from "effect/Effect"
+import { HeraError } from "@sibylline-labs/hera/errors"
+import { Hera } from "@sibylline-labs/hera/workflow"
+
+interface Env {
+  readonly QUOTES: { from(supplier: string): Promise<number> }
+}
+
+export class QuoteWorkflow extends Hera.workflow<Env>()({
+  name: "Orders.quote",
+  run: (_event, step, env) => {
+    const from = (supplier: string) =>
+      Effect.tryPromise({ try: () => env.QUOTES.from(supplier), catch: () => HeraError.badGateway() }).pipe(
+        Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.fail(HeraError.badGateway()) }),
+      )
+
+    // Refused, because nothing stores the winner:
+    //   Effect.raceAll([step.do("quote a", () => from("a")), step.do("quote b", () => from("b"))])
+
+    // The step stores the winner, and every replay reads it back.
+    return step.do("quote", () => Effect.raceAll([from("a"), from("b")]))
+  },
+}) {}
+```
+
+The raced effects share the step's attempts: a retry starts the race again. When each effect must be stored on its own, run the steps together with `Effect.all` and choose from the results.
+
+Limit a step with a timeout of its own:
+
+- `config: { timeout }` on `step.do` limits each attempt, and a retry gets the full time again.
+- Inside the body, `Effect.timeoutOrElse`, as above, limits one call. A plain `Effect.timeout` does not compile there, because a step fails only with a Hera error.
+- `timeout` on `step.waitForEvent` limits the wait. To wait for whichever of two events comes first, send both with one `type` and tell them apart by the payload.
+
+The shipped [`hera-no-step-race`](../../rules/ast-grep/hera-no-step-race.yml) lint rule refuses `Effect.race`, `raceFirst`, `raceAll`, `raceAllFirst`, the `timeout` family, `Promise.race` and `Promise.any` over a step. It follows a step by name within one file. In a file that imports `@sibylline-labs/hera/workflow`, it also counts a helper from another file that is handed `step`. It does not see steps pushed into an array, a timeout kept in a const, or a forked step, so keep to the form above there too.
 
 ## 3. What Hera refuses
 

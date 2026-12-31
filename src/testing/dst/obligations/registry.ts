@@ -3,6 +3,11 @@ import type { DstMessage } from "../types.js";
 import { type ActorTurnFencingDstOptions, runActorTurnFencingDst, runActorTurnFencingReport } from "./actor-turn-fencing/index.js";
 import { type CustodyDstOptions, runCustodyDst, runCustodyReport } from "./custody/index.js";
 import { type ErrandCrashRecoveryDstOptions, runErrandCrashRecoveryDst, runErrandCrashRecoveryReport } from "./errand-crash-recovery/index.js";
+import {
+  type ExternalWebhookLifecycleDstOptions,
+  runExternalWebhookLifecycleDst,
+  runExternalWebhookLifecycleReport,
+} from "./external-webhook-lifecycle/index.js";
 import { type PrivateFieldDstOptions, runPrivateFieldDst, runPrivateFieldReport } from "./private-field/index.js";
 import type { DstAttestationV1, ObligationRunOptions } from "./shared/attestation.js";
 import { runValueConservationDst, runValueConservationReport, type ValueConservationDstOptions } from "./value-conservation/index.js";
@@ -95,6 +100,24 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
     mutants: [
       mutant("missing-reconcile-key-bug", "no-double-charge", (o) => runErrandCrashRecoveryReport({ ...o, mode: "missing-reconcile-key-bug" })),
       mutant("orphaned-hold-bug", "converges-to-a-terminal-state", (o) => runErrandCrashRecoveryReport({ ...o, mode: "orphaned-hold-bug" })),
+    ],
+  },
+  {
+    name: "external-webhook-lifecycle",
+    kind: "external-webhook-lifecycle",
+    mode: "hardened-lifecycle",
+    report: (o) => runExternalWebhookLifecycleReport({ ...o, mode: "hardened-lifecycle" } satisfies ExternalWebhookLifecycleDstOptions) as DstReport<DstMessage>,
+    attest: (o) => runExternalWebhookLifecycleDst({ ...o, mode: "hardened-lifecycle" }),
+    mutants: [
+      mutant("dual-clock-watermark", "watermark-is-external", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "dual-clock-watermark" })),
+      mutant("cross-invocation-adopt", "no-filing-after-leaving-open", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "cross-invocation-adopt" })),
+      mutant("stale-echo-reopen", "settled-stays-settled", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "stale-echo-reopen" })),
+      mutant("first-page-shadow", "no-mint-past-an-open-entity", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "first-page-shadow" })),
+      mutant("stuck-run", "runs-converge", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "stuck-run" })),
+      mutant("stale-run-release", "a-run-keeps-its-entity", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "stale-run-release" })),
+      mutant("stale-run-close", "only-the-holder-closes", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "stale-run-close" })),
+      mutant("failed-run-settles", "settles-only-when-closed-outside", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "failed-run-settles" })),
+      mutant("early-item-check", "each-item-filed-once", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "early-item-check" })),
     ],
   },
 ];

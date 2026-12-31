@@ -1,5 +1,5 @@
 import { convert, isQuoted } from "./fx.js";
-import { canonical, isPayable, makeTwinDraws, type Money, type TwinDelay, type TwinOptions } from "./shared.js";
+import { canonical, isPayable, makeTwinCounter, makeTwinDraws, type Money, type TwinDelay, type TwinOptions } from "./shared.js";
 import { bookTransfer, type Timeline } from "./transfer-timeline.js";
 import { makeTwinOutbox, type TwinWebhooks } from "./webhooks.js";
 
@@ -114,11 +114,7 @@ export function makeMoneyRailTwin(options: MoneyRailTwinOptions): MoneyRailTwin 
   const outbox = makeTwinOutbox<MoneyRailEvent>(storage, "rail", now);
   const keyOf = (id: string) => `rail:transfer:${id}`;
   const quoteKey = (id: string) => `rail:quote:${id}`;
-  const count = (key: string): number => {
-    const next = (storage.get<number>(key) ?? 0) + 1;
-    storage.put(key, next);
-    return next;
-  };
+  const count = makeTwinCounter(storage);
 
   const read = (id: string): Transfer | undefined => {
     const row = storage.get<TransferRow>(keyOf(id));

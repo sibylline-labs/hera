@@ -13,7 +13,11 @@ export interface HeraServiceSpec {
   readonly name: string
   readonly tenant?: { readonly keyPattern: string } | undefined
   readonly owns?:
-    | { readonly durableObjects?: ReadonlyArray<HeraServiceDurableObject> | undefined }
+    | {
+        /** Not read. Stated so that a service owning objects and no Durable Object matches. */
+        readonly objects?: ReadonlyArray<unknown> | undefined
+        readonly durableObjects?: ReadonlyArray<HeraServiceDurableObject> | undefined
+      }
     | undefined
   readonly doors?: Readonly<Record<string, HeraServiceDoor>> | undefined
   readonly clients?: Readonly<Record<string, HeraServiceClient>> | undefined
@@ -91,7 +95,7 @@ export interface HeraDoorContext<Env, Clients> {
   /** The door's SRN, as the spec declares it. */
   readonly door: string
   readonly env: Env
-  /** The verified org, or `null` on a platform door (cron, queue, public, webhook) invoked without one. */
+  /** The verified org, or `null` where the invocation had none (`HeraDoorOrg` says which may). */
   readonly org: OrgId | null
   readonly clients: Clients
   readonly tenantDo: HeraTenantDo<Env>
@@ -113,26 +117,48 @@ export type NoOtherKeys<T, Allowed extends string> = {
   readonly [K in Exclude<keyof T, Allowed>]: never
 }
 
+/**
+ * States that a Worker serves one tenant and has no org at all, whatever `tenant` its spec declares.
+ * Every door then takes `org: null` and refuses an org, so a Worker that has orgs cannot use it to
+ * let one door off.
+ */
+export interface HeraSingleTenant {
+  /** Why there is no org to verify. Shown to a reviewer; a blank one throws at construction. */
+  readonly because: string
+}
+
 /** The trailing arguments of `createWorker`: `clients` is required exactly when the spec declares one. */
-export type HeraCreateWorkerOptions<S extends HeraServiceSpec, Factories> = [HeraClientKey<S>] extends [never]
-  ? []
-  : [options: { readonly clients: Factories & NoOtherKeys<Factories, HeraClientKey<S>> }]
+export type HeraCreateWorkerOptions<S extends HeraServiceSpec, Factories, Single = undefined> = [HeraClientKey<S>] extends [never]
+  ? [options?: { readonly clients?: never; readonly singleTenant?: Single }]
+  : [options: { readonly clients: Factories & NoOtherKeys<Factories, HeraClientKey<S>>; readonly singleTenant?: Single }]
+
+/** `true` for each member of `S` whose type has a `tenant`, optional or not. */
+type MayDeclareTenant<S> = S extends unknown ? ("tenant" extends keyof S ? true : never) : never
 
 /**
- * The org an invocation of `Door` takes: `null` is allowed only when the door's type states a
- * platform exposure. The tuple keeps a union of doors from passing when only some of them do.
+ * The org an invocation of `Door` takes. `null` is allowed when the door's type states a platform
+ * exposure, or the spec's type has no `tenant` at all; a type that leaves `tenant` optional may
+ * hide one, so it needs an org. With `singleTenant`, `null` is the only org. The tuples keep a
+ * union from passing when only some of its members do.
  */
-export type HeraDoorOrg<Door> = [Door] extends [{ readonly exposure: HeraPlatformExposure }] ? HeraVerifiedOrg | null : HeraVerifiedOrg
+export type HeraDoorOrg<Door, S = HeraServiceSpec, Single = undefined> = [Single] extends [HeraSingleTenant]
+  ? null
+  : [Door] extends [{ readonly exposure: HeraPlatformExposure }]
+    ? HeraVerifiedOrg | null
+    : [MayDeclareTenant<S>] extends [never]
+      ? HeraVerifiedOrg | null
+      : HeraVerifiedOrg
 
 /** The verified facts of one invocation. */
-export interface HeraDoorInvocation<Env, Door = { readonly exposure: HeraPlatformExposure }> {
+export interface HeraDoorInvocation<Env, Door = { readonly exposure: HeraPlatformExposure }, S = HeraServiceSpec, Single = undefined> {
   readonly env: Env
   /**
    * The org the caller's own boundary verified: `Hera.verifiedOrg(verifier)` or an authed route's
-   * `ctx.verifiedOrg`. An `OrgId` does not compile and is refused. `null` states that a platform
-   * door has none; it does not compile, and is refused, on a service-binding door.
+   * `ctx.verifiedOrg`. An `OrgId` does not compile and is refused. `null` states that there
+   * is none: on a platform door, in a service with no `tenant`, or in a `singleTenant` Worker. It
+   * is refused on any other door.
    */
-  readonly org: HeraDoorOrg<Door>
+  readonly org: HeraDoorOrg<Door, S, Single>
 }
 
 type DoorOf<S extends HeraServiceSpec, K> = K extends keyof NonNullable<S["doors"]> ? NonNullable<S["doors"]>[K] : never
@@ -162,12 +188,12 @@ type ReplyOf<H> = H extends (...args: never) => Effect.Effect<infer A, infer E, 
   : never
 
 /** A Worker wired from its service spec. */
-export interface HeraServiceWorker<S extends HeraServiceSpec, Env, Handlers> {
+export interface HeraServiceWorker<S extends HeraServiceSpec, Env, Handlers, Single = undefined> {
   readonly service: S
   /** Runs one door's handler with its scoped context. Refuses before the handler on a bad org. */
   readonly dispatch: <K extends HeraDoorKey<S> & keyof Handlers>(
     door: K,
-    invocation: HeraDoorInvocation<Env, DoorOf<S, K>>,
+    invocation: HeraDoorInvocation<Env, DoorOf<S, K>, S, Single>,
     ...input: InputOf<Handlers[K]>
   ) => ReplyOf<Handlers[K]>
   /** Answers 404: a Worker reached only through its bindings exports this as its default. */

@@ -2,6 +2,8 @@
 
 `HeraJws` (`src/core/jws/`, exported from `@sibylline-labs/hera` and `/core`) signs compact ES256 JWS tokens under the current version of a [`HeraConfig.keyring`](schema-and-config.md#2-3-state-secret--keyring-configuration-sibylline-labsheraconfig), and gives the public key set that verifies them. It runs on WebCrypto and adds no dependency.
 
+To sign a short-lived RS256 JWT with an RSA key someone else issued, such as a GitHub App's, use [`HeraJws.rs256JwtSigner`](#5-rs256-jwts-from-a-pem-herajwsrs256jwtsigner).
+
 ## 1. Usage
 
 ```ts
@@ -57,3 +59,43 @@ One bad entry fails the whole signer, even when it is not the one that signs: a 
 ## 4. Verifying
 
 Hera has no verify. A relying party uses its own JOSE library with the published set, and must pin `alg` to `ES256` and check `iss`, `aud`, `exp` and `typ`.
+
+## 5. RS256 JWTs from a PEM: `HeraJws.rs256JwtSigner`
+
+A GitHub App proves who it is with a JWT signed by its RSA private key, and exchanges that for an installation token:
+
+```ts
+import * as Effect from "effect/Effect"
+import * as Redacted from "effect/Redacted"
+import * as Schema from "effect/Schema"
+import { Hera, HeraHttp, HeraJws } from "@sibylline-labs/hera"
+
+type Env = { readonly GITHUB_APP_ID: string; readonly GITHUB_APP_PRIVATE_KEY?: string }
+
+const InstallationToken = Schema.Struct({ token: Schema.String })
+
+export const installationToken = Hera.fn("Github.installationToken")(function* (env: Env, installationId: number) {
+  const key = Hera.secret(env, "GITHUB_APP_PRIVATE_KEY", Schema.String)
+  const signer = yield* HeraJws.rs256JwtSigner(key, { lifetimeSeconds: 600 })
+  const jwt = yield* signer.sign({ iss: env.GITHUB_APP_ID })
+  const reply = yield* HeraHttp.post(`https://api.github.com/app/installations/${installationId}/access_tokens`, {
+    headers: {
+      authorization: Redacted.make(`Bearer ${Redacted.value(jwt)}`),
+      accept: "application/vnd.github+json",
+      "user-agent": "my-service",
+    },
+    timeoutMs: 10_000,
+    maxBytes: 65_536,
+    schema: InstallationToken,
+  })
+  return Redacted.make(reply.data.token)
+})
+```
+
+- **The key** is one unencrypted PEM block of an RSA key of 2048 bits or more: PKCS#1 (`BEGIN RSA PRIVATE KEY`, the file GitHub gives you) or PKCS#8 (`BEGIN PRIVATE KEY`). Newlines may be LF, CRLF, or the characters `\n` that some secret stores write.
+- **The token** has the header `{ alg: "RS256", typ: "JWT" }` and the claims `iat`, `exp` and `iss`. It is a bearer credential until `exp`, so `sign` answers it as `Redacted<string>`.
+- **The window** comes from Effect's `Clock`. `iat` is `clockSkewSeconds` (default 60) before now, for a verifier whose clock is behind. `exp` is `lifetimeSeconds` after `iat`, so `exp - iat` never passes the cap you set. GitHub's cap is 10 minutes: `600` with the default skew is good for 9 minutes from now.
+- **A bad option** throws `RangeError` when you make the signer: `lifetimeSeconds` must be a positive whole number, and `clockSkewSeconds` a whole number from 0 to below it.
+- **A failure** is `HeraConfigError`, with the statuses and codes of [section 3](#3-errors). `invalid` means the secret is not such a key, or the runtime refused to sign. The reason names the secret and holds no key material, and the runtime's own error is not attached.
+
+Making a signer imports the key, so sign with one signer where you need several tokens. As above, do not keep one at module scope.

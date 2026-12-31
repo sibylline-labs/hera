@@ -8,12 +8,13 @@ import type { TwinWebhooks } from "../../twins/webhooks.js";
 export function* drain<Event>(
   webhooks: TwinWebhooks<Event>,
   now: () => number,
-  apply: (event: Event) => void,
+  apply: (event: Event) => void | Generator<DstSuspend, void, unknown>,
 ): Generator<DstSuspend, void, unknown> {
   for (let next = webhooks.nextDueAtMs(); next !== undefined; next = webhooks.nextDueAtMs()) {
     yield Math.max(0, next - now());
     for (const { deliveryId, event } of webhooks.due()) {
-      apply(event);
+      const step = apply(event);
+      if (step !== undefined) yield* step;
       yield;
       webhooks.acknowledge(deliveryId);
     }

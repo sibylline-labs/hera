@@ -213,6 +213,20 @@ test("a race returns its first activity, and replays the same winner", async () 
   expect(await flow.settled("race")).toMatchObject({ ...done("fast"), journal: ["raced:fast"] })
 }, T)
 
+// admits: boundary-io: an engine that keeps the winner of raced steps, which would make the `hera-no-step-race` lint rule wrong; only workerd decides what a finished step answers on a replay
+test("a race over steps can replay another winner, so lint refuses it", async () => {
+  await flow.start("race-steps", { scenario: "raceSteps" })
+  await flow.until("race-steps", ({ journal }) => journal.includes("ran:slow"))
+  await flow.call("pause", "race-steps")
+  await flow.until("race-steps", ({ status }) => status === "paused")
+  await flow.call("resume", "race-steps")
+  await flow.send("race-steps", "agent")
+  expect(await flow.settled("race-steps")).toMatchObject({
+    ...done("slow"),
+    journal: ["ran:fast", "won:fast", "ran:slow", "won:slow"],
+  })
+}, T)
+
 // admits: boundary-io: a parent that misses a child's answer while both wait
 test("a parent waits for a child that waits for a signal", async () => {
   await flow.start("parent-waiting", { scenario: "parentOfWaiting" })

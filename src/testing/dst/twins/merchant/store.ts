@@ -1,5 +1,5 @@
 import { hostilePayload } from "../../obligations/custody/hostile-html.js";
-import { makeTwinDraws, type Money } from "../shared.js";
+import { makeTwinCounter, makeTwinDraws, type Money } from "../shared.js";
 import type { CatalogItem, MerchantCheckoutTwinOptions, MerchantOrder, OrderLine } from "./types.js";
 
 export interface StoreLine extends CatalogItem {
@@ -58,11 +58,7 @@ export function makeMerchantStore(options: MerchantCheckoutTwinOptions): Merchan
   const { random, strikes } = makeTwinDraws(options);
   const cartKey = (id: string) => `merchant:cart:${id}`;
   const checkoutKey = (id: string) => `merchant:checkout:${id}`;
-  const count = (key: string): number => {
-    const next = (storage.get<number>(key) ?? 0) + 1;
-    storage.put(key, next);
-    return next;
-  };
+  const count = makeTwinCounter(storage);
   const idFor = (kind: string, key: string | undefined) => `${kind}_${key ?? `unkeyed_${count(`merchant:unkeyed:${kind}`)}`}`;
 
   /** Takes away one line, or part of the only one, when stock runs out at `stage`. */

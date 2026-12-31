@@ -14,7 +14,17 @@ export * from "./door-router.js"
 export * from "./queue-door.js"
 export * from "./bff-response.js"
 export * from "./bff-headers.js"
-export * from "./bff-client.js"
+export {
+  bffClient,
+  type BffClient,
+  type BffClientSpec,
+  type BffFetcher,
+  type BffMethodMap,
+  type BffReservedMethodName,
+  type BffSend,
+  type LockedBffSend,
+  type OpenBffSend,
+} from "./bff-client.js"
 export * from "./rpc-boundary.js"
 export * from "./queue-client.js"
 

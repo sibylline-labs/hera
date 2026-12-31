@@ -4,6 +4,7 @@
  * `node:*`, `cloudflare:workers` or effect import, and it makes no network call.
  */
 export * from "./card-issuer.js";
+export * from "./external-entity.js";
 export { makeMerchantCheckoutTwin, type MerchantCheckoutTwin } from "./merchant/index.js";
 export type { PageToolAnswer, TwinPage, TwinPageElement, TwinPageSnapshot } from "./merchant/page.js";
 export type { CatalogItem, MerchantCheckoutTwinOptions, MerchantFault, MerchantOrder, OrderLine } from "./merchant/types.js";

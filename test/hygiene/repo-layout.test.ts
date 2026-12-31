@@ -189,6 +189,7 @@ describe("SDK repository layout & documentation hygiene", () => {
       "docs/guides/agent-telemetry.md",
       "docs/guides/agent.md",
       "docs/guides/workflows.md",
+      "docs/guides/mcp.md",
       "docs/guides/flags.md",
       "docs/guides/telemetry.md",
       "docs/guides/hal.md",

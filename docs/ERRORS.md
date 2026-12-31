@@ -90,7 +90,7 @@ The platform refused the step itself, for example for a malformed `config`. `det
 
 #### `TenantIdentityError`
 
-`400 invalid_subject`. The invocation's `org` is not a proof (`HeraVerifiedOrg`), so a bare `OrgId` is refused; or it is `null` on a service-binding door (one with `exposure: "binding"`, or with none stated), or `null` where a handler called `tenantDo`. Fix: pass what `Hera.verifiedOrg(verifier(...))` answered, or `ctx.verifiedOrg` in a `Hera.authedRoute` handler. `ctx.verifiedOrg` is refused when the route has no `resolveAuth` and was passed no `tenant`: give it one. A proof built by another installed copy of Hera is refused too. `Hera.verifiedOrg` fails with this error when the verifier's payload has a malformed `orgId`.
+`400 invalid_subject`. The invocation's `org` is not a proof (`HeraVerifiedOrg`), so a bare `OrgId` is refused; or it is `null` on a service-binding door (one with `exposure: "binding"`, or with none stated) of a service that declares a `tenant`; or it is not `null` in a Worker built with `singleTenant`; or it is `null` where a handler called `tenantDo`. Fix: when the Worker has no org at all, build it with [`singleTenant`](guides/v1-boundaries.md#a-worker-with-no-org-singletenant), pass `null` and read the object from `ctx.env`. Otherwise pass what `Hera.verifiedOrg(verifier(...))` answered, or `ctx.verifiedOrg` in a `Hera.authedRoute` handler. `ctx.verifiedOrg` is refused when the route has no `resolveAuth` and was passed no `tenant`: give it one. A proof built by another installed copy of Hera is refused too. `Hera.verifiedOrg` fails with this error when the verifier's payload has a malformed `orgId`.
 
 ### Defining Domain Errors (`HeraError.define`)
 
@@ -304,14 +304,26 @@ Outbound calls fail with tagged errors, not `HeraError`: they describe what an u
 
 | Error | `reason` | `slug` | When |
 |---|---|---|---|
-| `HeraHttpError` | `Timeout` | `http-timeout` | The whole exchange exceeded `timeoutMs` |
+| `HeraHttpError` | `Timeout` | `http-timeout` | The whole exchange exceeded `timeoutMs`, or `HeraHttp.stream` had no accepted reply within `headerTimeoutMs` |
+| `HeraHttpError` | `Timeout` | `http-idle-timeout` | A live `HeraHttp.stream` body sent nothing for `idleTimeoutMs` while a read was waiting. The reader gets it, not the Effect. Reconnect, or raise `idleTimeoutMs` above the upstream's keepalive interval |
 | `HeraHttpError` | `PayloadTooLarge` | `http-payload-too-large` | The body exceeded `maxBytes` |
-| `HeraHttpError` | `NetworkError` | `http-network-error` | `fetch` or the body read threw, or `HeraHttp.graphql` had a credential and a `url` that `HeraHttp.bearerOrigin` refuses (`http:` off loopback): nothing was sent, there is no `status`, and `cause` says why. Use an `https:` URL |
+| `HeraHttpError` | `NetworkError` | `http-network-error` | `fetch` or the body read threw, or `HeraHttp.graphql` had a credential and a `url` that `HeraHttp.bearerOrigin` refuses (`http:` off loopback): nothing was sent, there is no `status`, and `cause` says why. Use an `https:` URL. `HeraHttp.forward` answers the same for a refused `origin`, `path` or header value, with a `cause` that starts `HeraHttp.forward:` ([guide](guides/cli-and-http.md#relaying-a-request-to-another-origin-herahttpforward)) |
 | `HeraHttpError` | `RedirectRefused` | `http-redirect-refused` | `redirect: "refuse"`, `"error"`, or `"manual"` (without `allowRedirect: true`) received a 3xx (or `opaqueredirect`); the body is cancelled unread, `status` holds the 3xx code, and neither `Location` nor `body` is echoed |
-| `HeraHttpError` | `HttpStatusError` | `http-status-error` | Any other non-2xx (`1xx` / `101 Switching Protocols` included, and for `HeraHttp.graphql`, a 3xx too: it never follows redirects); on `1xx` (`100`..`199`), the stream and any runtime `webSocket` handle are closed unread at once with `body: ""`, otherwise `body` holds the bounded text. For `HeraHttp.graphql`, a body that is a JSON object with a non-empty `errors` list also fills `graphqlErrors` (bounded as for `GraphqlError`) |
+| `HeraHttpError` | `HttpStatusError` | `http-status-error` | Any other non-2xx (`1xx` / `101 Switching Protocols` included, and for `HeraHttp.graphql`, a 3xx too: it never follows redirects); on `1xx` (`100`..`199`), the stream and any runtime `webSocket` handle are closed unread at once with `body: ""`, otherwise `body` holds the bounded text. For `HeraHttp.graphql`, a body that is a JSON object with a non-empty `errors` list also fills `graphqlErrors` (bounded as for `GraphqlError`). `HeraHttp.forward` relays every other status and fails with this only for a `1xx` that is not a usable upgrade, or a status over 599 |
 | `HeraHttpError` | `DecodeError` | `http-decode-error` | The body was not JSON, or failed `schema` (GraphQL: not a JSON object, or `data` failed `schema`) |
 | `HeraHttpError` | `GraphqlError` | `http-graphql-error` | A GraphQL reply carried a non-empty or non-list `errors`; entries on `graphqlErrors` hold the upstream's raw message text (at most 20, 500 chars each), while `message` carries the count only |
 | `RateLimitedError` | — | `http-rate-limited` | HTTP `429`; `retryAfterSeconds` / `retryAfterMs` from `Retry-After`, never auto-retried |
+| `HeraHttpError` | `NetworkError` | `ws-url-refused` | `HeraWebSocket.session`: The URL is not `https:`/`wss:` (or loopback), carries userinfo, or `allowUrl` answered `false`; nothing was sent. Fix the configured URL |
+| `HeraHttpError` | `NetworkError` | `ws-connect-failed` | `HeraWebSocket.session`: The upgrade `fetch` threw; `cause` is the thrown error's `name`. Retry |
+| `HeraHttpError` | `HttpStatusError` | `ws-upgrade-refused` | `HeraWebSocket.session`: The reply was not a `101` with a socket. Check `status`; a `3xx` is `http-redirect-refused` and a `429` is `http-rate-limited` |
+| `HeraHttpError` | `NetworkError` | `ws-protocol-mismatch` | `HeraWebSocket.session`: The server selected a subprotocol outside `acceptProtocols`. Fix the requested protocols or the server |
+| `HeraHttpError` | `Timeout` | `ws-handshake-timeout` | `HeraWebSocket.session`: No upgrade reply within `handshakeTimeoutMs`. Retry |
+| `HeraHttpError` | `Timeout` | `ws-session-timeout` | `HeraWebSocket.session`: The session passed `timeoutMs`. Raise it if the work is really that long |
+| `HeraHttpError` | `PayloadTooLarge` | `ws-payload-too-large` | `HeraWebSocket.session`: Inbound frames passed `maxBytes`. Raise the cap if the reply is really that large |
+| `HeraHttpError` | `NetworkError` | `ws-closed-early` | `HeraWebSocket.session`: The socket closed before your effect returned; `cause.closeCode` when a close event said. Treat what was read as partial |
+| `HeraHttpError` | `NetworkError` | `ws-socket-failed` | `HeraWebSocket.session`: `accept` threw or the socket reported an error. Retry |
+| `HeraHttpError` | `NetworkError` | `ws-send-failed` | `HeraWebSocket.session`: `send` threw. Retry the session |
+| `HeraHttpError` | `DecodeError` | `ws-frame-unreadable` | `HeraWebSocket.session`: A frame was neither text nor binary, or its `Blob` could not be read |
 | `HeraSseReadError` | `FrameTooLarge` | `sse-frame-too-large` | `HeraHttp.sseRead` held more than `maxFrameBytes` for one event. Raise the cap only if the upstream's events are really that large |
 | `HeraSseReadError` | `BodyTooLarge` | `sse-body-too-large` | The stream passed `maxBytes`; the events that ended inside the cap were yielded first. Raise the cap for a longer stream |
 | `HeraSseReadError` | `Incomplete` | `sse-incomplete` | The body ended before `sentinel`, or part-way through an event. Treat what was read as a partial answer and retry the request |
@@ -341,8 +353,11 @@ and `exception_fingerprint` only: never a message, a stack or a field the caller
 |---|---|---|---|
 | `hera.telemetry.unconfigured` | warn | `telemetry-unconfigured` | A `HeraTelemetry` instance with no token began its first invocation: nothing exports, loggers keep the console sink |
 | `hera.worker.defect` | error | `worker-defect` | A `Hera.worker` `fetch` (answered `503 internal_unavailable`), `queue` or `scheduled` handler threw (rethrown as `HeraBoundaryDefect`) |
+| `hera.bff.failed` | error | `bff-failed` | `Hera.bffPassthrough` answered its `503`: no binding (`error: "Unbound"`), a rejected call, or a request that could not be built. Carries `error` (the name only), `code`, `method` and the caller's `route` label, no defect fields. Fix: bind the service for that environment, or read the upstream Worker's own log |
+| `hera.bff.upstream_error` | error | `bff-upstream-error` | The Worker behind a `Hera.bffPassthrough` answered a 5xx, returned as it came. Carries `status`, `method` and `route`, no defect fields |
 | `hera.worker.wait_until_rejected` | error | `worker-wait-until-rejected` | A promise passed to a guarded `ctx.waitUntil` rejected |
 | `hera.alarm.defect` | error | `alarm-defect` | A Durable Object alarm pass rejected; rethrown as `HeraBoundaryDefect` so the alarm retries |
+| `hera.entry.defect` | error | `entry-defect` | A Durable Object's `fetch` (answered `503 internal_unavailable`), `webSocketMessage`, `webSocketClose` or `webSocketError` (the socket was closed `1011`) or `alarm` (rethrown as `HeraBoundaryDefect`, so it retries) threw, or a call under `Hera.entry` did; also carries `entrypoint`, and `request_id` for a `fetch`. Fix: find the throw by its `defect_name` and `exception_fingerprint` |
 | `hera.state_outbox.flush_failed` | warn | `state-outbox-flush-failed` | A pass could not deliver some states; carries `failedCount` and the first redacted `reason`, no defect fields. They are retried on their backoff |
 | `hera.state_outbox.stalled` | error | `state-outbox-stalled` | A state failed `stateOutboxAlertAfterAttempts` deliveries or more; at most one line a pass, with `stalledCount` and the most-attempted state's `channel`, `key`, `version`, `attempts` and redacted `lastError`. It is still retried. Fix: restore the receiver that `deliverStateOutboxBatch` calls, or configure one |
 | `hera.operations.retrying` | warn | `operations-retrying` | An operation's attempt failed or timed out and will be retried; carries `channel`, `operationId`, `op`, `attempt`, `nextAttemptAt` and the redacted `reason`, no defect fields |
@@ -362,4 +377,11 @@ when a token is set without `sink.baseUrl`.
 
 `HeraJws.signer` and `sign` fail with it too: `unconfigured` when the keyring secret is unset, `invalid` when an
 entry is not a P-256 PKCS#8 key ([guide](guides/jws.md#3-errors)). Fix: set the secret to `v<N>:<pkcs8 hex>`.
+
+`HeraJws.rs256JwtSigner` and its `sign` fail the same way: `invalid` when the secret is not an unencrypted RSA private
+key PEM of 2048 bits or more ([guide](guides/jws.md#5-rs256-jwts-from-a-pem-herajwsrs256jwtsigner)). Fix: store the
+whole PEM file, its `BEGIN` and `END` lines included.
+
+`HeraMac.sign` and `HeraMac.verify` fail with `HeraError` `503 secret_unconfigured` when the key is unset or empty
+([guide](guides/workers-and-routes.md#a-token-in-the-url-heramac)). Fix: set the secret the key is read from.
 

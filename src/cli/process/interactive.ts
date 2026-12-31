@@ -9,6 +9,7 @@ import {
   signalTrackedSubtree,
   terminateAllLiveChildren,
 } from "./process-group.js";
+import { holdPendingSignals } from "./signal-hold.js";
 import {
   DEFAULT_KILL_GRACE_MS,
   POST_SIGKILL_REAP_POLL_MS,
@@ -66,6 +67,7 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
         stdio: "inherit",
       });
     } catch (err) {
+      holdPendingSignals();
       removeListeners();
       throw err;
     }
@@ -89,6 +91,8 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
 
     const release = (): void => {
       process.removeListener("exit", onExit);
+      // A run that took a signal ends the CLI by it below; any other may still have one pending.
+      if (received === undefined) holdPendingSignals();
       removeListeners();
       restoreTerminal();
       // A signal this run took left forwarding armed: released, it does not count as another listener.
