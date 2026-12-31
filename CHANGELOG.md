@@ -7,6 +7,8 @@ the version is 0.x, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - `HeraRateLimit` from `@sibylline-labs/hera/core`, with `bucket`, `memory`, `keyed` and `refusal`, so a script outside workerd can use it. The root and `/server` keep every member ([guide](docs/guides/rate-limiting.md)).
