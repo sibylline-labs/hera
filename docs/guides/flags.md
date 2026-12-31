@@ -40,7 +40,7 @@ One request answers every flag for a context: `POST {base}/v1/ofrep/v1/evaluate/
 By default a read that fails after the TTL answers the code fallback, so a short Logfire outage flips every flag to it. Set `staleIfErrorMs` (a finite number `>= ttlMs`, else `ofrep` throws a `RangeError`) and a read that is `unreachable` or `rejected` answers the context's last good flags instead, until they are that old. After that it answers the fallback.
 
 ```ts
-import { HeraFlags } from "@sibylline-labs/hera"
+import { Hera, HeraFlags } from "@sibylline-labs/hera"
 import { Redacted } from "effect"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
@@ -50,13 +50,13 @@ declare const orgId: string
 
 const uiFlags = HeraFlags.ofrep({ token, base: "https://logfire-us.pydantic.dev", staleIfErrorMs: 60 * 60_000 })
 
-export const compactLayout = Effect.gen(function* () {
+export const compactLayout = Hera.fn("Flags.compactLayout")(function* () {
   const flag = yield* uiFlags.evaluate("compact-layout", Schema.Boolean, { targetingKey: orgId }, false)
   if (flag.source === "flag" && flag.stale !== undefined) {
     yield* Effect.logWarning("flags.stale").pipe(Effect.annotateLogs({ ...flag.stale }))
   }
   return flag.value
-})
+})()
 ```
 
 **Never set it on a reader of a flag that grants access.** While Logfire cannot answer, an access you turned off stays on for as long as the window. The option covers every flag the reader reads, so give access flags their own reader without it, and a fallback that refuses.
@@ -71,9 +71,9 @@ All state lives in the reader. Hold it in a Durable Object instance or a request
 
 | `reason` | When |
 |---|---|
-| `unconfigured` | no token or base |
+| `unconfigured` | no token or base, or a `base` [`HeraHttp.bearerOrigin`](cli-and-http.md#may-a-bearer-go-here-herahttpbearerorigin) refuses (`http:` off loopback): nothing is fetched |
 | `unreachable` | a transport failure or timeout (`timeoutMs`, default 5 000) |
-| `rejected` | a non-2xx answer, 429 included |
+| `rejected` | a non-2xx answer: a 429, or a redirect, which is never followed. Set `base` to the final host |
 | `unparseable` | the body is not JSON, or not an OFREP bulk answer |
 | `absent` | the flag is missing, answered `FLAG_NOT_FOUND`, or has no value |
 | `errored` | any other OFREP `errorCode` for the flag |

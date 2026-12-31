@@ -1,5 +1,22 @@
 # Typed Boundary Primitives (`@sibylline-labs/hera/v1`)
 
+## How `/v1` and Pragma 2.0 fit together
+
+They are two layers of one model, not two competing API generations.
+
+- **`/v1` descriptors (sections 1-5 and 7)** declare boundaries in source code: objects, wire envelopes, verifiers, doors and clients. Pragma reads them into its `1.0.0-alpha1` graph. That number versions the graph format, not the Pragma package: Pragma 2.0 assembles the same graph.
+- **Pragma 2.0 `pragma.ts` (section 6)** adds directory-level ownership on top: `defineService` states which doors, clients and Durable Objects a service owns, and `Hera.createWorker` wires the Worker from that value.
+
+`pragma lint` checks both together. A service with a `pragma.ts` states its doors and clients there and writes no second `defineDoor` / `defineClient` copy in `src/`; its objects, envelopes and verifiers stay in source. In a `pragma.ts`, `defineDoor` and `defineClient` are imported from `@sibylline-labs/pragma`; the functions of the same names in `@sibylline-labs/hera/v1` are for source without one.
+
+| Hera | Pragma it is tested against | Effect (required / tested) | TypeScript (tested) |
+|---|---|---|---|
+| `main`, unreleased | `2.0.0-alpha13`: the snippets of sections 2-5 and 7, with a `createWorker` estate | `^4.2.2` / `4.2.2` | `5.9.3` |
+| `0.4.1` (first with `Hera.createWorker`) | `2.0.0-alpha2`: `createWorker` types only | `^4.0.0` / `4.0.6` | `5.9.3` |
+
+Pragma is not a dependency of Hera: `createWorker` matches the `defineService` value by shape.
+
+
 `@sibylline-labs/hera/v1` provides encapsulated, zero-runtime-overhead boundary primitives for `@sibylline-labs/pragma` `1.0.0-alpha1`: typed object state machines (`entry` vs `minted`), wire envelopes (`srn:wire:`), anchored verifiers, unified inbound doors (HTTP, webhook, binding, WebSocket, cron/alarm, opaque proxy, queue), and outbound clients (cast-free BFF, Effect RPC, and queue producers).
 
 - **Pure descriptors (`@sibylline-labs/hera/v1/descriptors`)**: zero runtime `effect` imports, zero `src/server/**` imports, zero ambient runtime types — safe for browser bundles and pure TypeScript packages.
@@ -9,7 +26,7 @@
 
 ## 1. Flat 8-Scheme SRN Grammar (`srn:wire:` & `srn:obj:http/raw@1`)
 
-Eight flat SRN schemes cover the entire estate (deployment environment rides as an `env` dimension, never an SRN segment):
+Eight flat SRN schemes cover the entire estate (deployment environment rides as an `env` dimension, never an SRN segment). This is the current SRN grammar.
 
 | Scheme | Format | Role |
 |---|---|---|
@@ -21,6 +38,11 @@ Eight flat SRN schemes cover the entire estate (deployment environment rides as 
 | `secret` | `srn:secret:<owner>/<name>` | Cryptographic root of trust / credential |
 | `flag` | `srn:flag:<owner>/<name>` | Runtime boolean gate / rollout dial |
 | `config` | `srn:config:<owner>/<name>` | Plain runtime configuration |
+
+Two other forms appear in Hera and are not this grammar:
+
+- `srn:entrypoint:`, `srn:service:` and `srn:contract:` are legacy Pragma 0.x forms, used by [`Hera.defineEntrypoint`](workers-and-routes.md#declaring-a-door-heradefineentrypoint).
+- [`HeraSchema.Srn`](schema-and-config.md) validates a runtime resource name (`srn:sibylline:<service>:<env>:<kind>:<id>`). It rejects the `svc`, `door`, `res`, `obj` and `wire` schemes above.
 
 ---
 
@@ -43,10 +65,10 @@ export const Session = defineObject({
   states: {
     cookie: { kind: "entry" },
     presented: { kind: "entry" },
-    ctx: { kind: "minted", owner: "srn:svc:acme-accounts" },
+    ctx: { kind: "minted", owner: "acme-accounts" },
     "ctx-admin": {
       kind: "minted",
-      owner: "srn:svc:acme-accounts",
+      owner: "acme-accounts",
       independent: true,
     },
   },
@@ -62,7 +84,7 @@ export const PortalMeSchema = Schema.Struct({
 export const PortalMe = defineObject({
   id: "srn:obj:acme/portal-me@1",
   states: {
-    received: { kind: "minted", owner: "srn:svc:acme-accounts", terminal: true, schema: PortalMeSchema },
+    received: { kind: "minted", owner: "acme-accounts", terminal: true, schema: PortalMeSchema },
   },
 });
 
@@ -91,6 +113,8 @@ void cookie;
 
 `defineTransition` is a zero-overhead `(d) => d` descriptor; `verifier(spec, impl)` wraps an Effectful implementation under `Hera.fn(spec.name)`, brands its output into the target minted state, preserves typed `HeraError` refusals, and catches defects into `503 internal_unavailable` carrying only the safe class/tag name.
 
+`pragma lint` reads these calls as text. Write `from` and `to` as literal SRNs, `owner` as the bare service name, and `probe` in one of its forms: `deploy:<substrate>/<resource>`, `infra:<check>`, `https://<url>` or `eth_call:<chain>:<address>:<calldata>`.
+
 ```ts
 import * as Effect from "effect/Effect";
 import { HeraError } from "@sibylline-labs/hera";
@@ -105,7 +129,7 @@ const Session = defineObject({
   id: "srn:obj:acme/session@1",
   states: {
     presented: { kind: "entry" },
-    ctx: { kind: "minted", owner: "srn:svc:acme-accounts" },
+    ctx: { kind: "minted", owner: "acme-accounts" },
   },
 });
 
@@ -113,12 +137,12 @@ type Presented = StateOf<typeof Session, "presented", { readonly cookie: string 
 
 const verifyTransition = defineTransition({
   name: "Accounts.verifySession",
-  from: [Session.srn("presented")],
-  to: Session.srn("ctx"),
+  from: ["srn:obj:acme/session#presented@1"],
+  to: "srn:obj:acme/session#ctx@1",
   anchor: {
     allOf: [
       { srn: "srn:secret:acme/session-signing-key", env: "prod" },
-      { srn: "srn:res:cloudflare/do/accounts-org", probe: "do:accounts-org:session-row", env: "prod" },
+      { srn: "srn:res:cloudflare/do/accounts-org", probe: "deploy:cloudflare/accounts-org", env: "prod" },
     ],
   },
   env: "prod",
@@ -136,6 +160,8 @@ export const verifySession = verifier(verifyTransition, (input: Presented) =>
 ## 4. Inbound Doors (`defineDoor`, `doorRouter`, `queueDoor`)
 
 `defineDoor` is a pure `(d) => d` identity helper covering public HTTP, webhooks, service bindings, split WebSocket doors (`via: "https"` upgrade minting a lease + `via: "ws"` frames), cron/alarm doors (`exposure: "cron"`, `via: "cron"`), opaque HTTP proxy passthroughs (`OPAQUE_HTTP_RAW_SRN = "srn:obj:http/raw@1"`), and queue consumers (`exposure: "queue"`, `via: "queue:pull"`).
+
+This is the door declaration for new code. [`Hera.defineEntrypoint`](workers-and-routes.md#declaring-a-door-heradefineentrypoint) is the legacy route descriptor, which Pragma 2.0 does not read.
 
 ```ts
 import * as Effect from "effect/Effect";
@@ -253,7 +279,11 @@ const Session = defineObject({
   states: { cookie: { kind: "entry" } },
 });
 const PortalEnv = defineEnvelope({ id: "srn:wire:acme/portal-result@1" });
+/** @pragma:obj srn:obj:acme/session#cookie@1 */
 type SessionCookie = StateOf<typeof Session, "cookie", string>;
+/** @pragma:obj srn:obj:acme/portal-me#received@1 */
+type PortalMe = { readonly orgId: string };
+/** @pragma:wire srn:wire:acme/portal-result@1 */
 type PortalResult<T> = EnvelopeOf<typeof PortalEnv, BffResult<T>>;
 
 // Curried phantom envelope: omits runtime `envelope`, compiles cast-free.
@@ -263,8 +293,8 @@ export function createPortalClient(getBinding: () => BffFetcher | undefined) {
     to: "srn:door:acme-gateway/dash-bff",
     getBinding,
     calls: (send) => ({
-      me: (cookie: SessionCookie): Effect.Effect<PortalResult<{ readonly orgId: string }>> =>
-        send<{ readonly orgId: string }>({ method: "GET", path: "/v1/portal/me", cookie }),
+      me: (cookie: SessionCookie): Effect.Effect<PortalResult<PortalMe>> =>
+        send<PortalMe>({ method: "GET", path: "/v1/portal/me", cookie }),
     }),
   });
 }
@@ -276,8 +306,8 @@ export function createSingleCallPortalClient(getBinding: () => BffFetcher | unde
     to: "srn:door:acme-gateway/dash-bff",
     getBinding,
     calls: (send) => ({
-      me: (cookie: SessionCookie): Effect.Effect<PortalResult<{ readonly orgId: string }>> =>
-        send<{ readonly orgId: string }, typeof PortalEnv>({
+      me: (cookie: SessionCookie): Effect.Effect<PortalResult<PortalMe>> =>
+        send<PortalMe, typeof PortalEnv>({
           method: "GET",
           path: "/v1/portal/me",
           cookie,
@@ -318,16 +348,43 @@ export default defineService("acme-orders", {
       defineDurableObject({ binding: "OrdersTenant", className: "OrdersTenant", jurisdiction: "us" }),
     ],
   },
-  doors: { rpc: defineDoor({ door: "srn:door:acme-orders/rpc", accepts: ["srn:obj:acme/org#ctx"] }) },
+  doors: { rpc: defineDoor({ door: "srn:door:acme-orders/rpc", accepts: ["srn:obj:acme-orders/caller#presented"] }) },
   clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
 });
 ```
 
 ```ts no-check
+// apps/orders/src/caller.ts
+import { Hera } from "@sibylline-labs/hera";
+import { defineObject, verifier } from "@sibylline-labs/hera/v1";
+import { readOrgToken } from "./org-token";
+
+export const Caller = defineObject({
+  id: "srn:obj:acme-orders/caller",
+  states: { presented: { kind: "entry" }, verified: { kind: "minted", owner: "acme-orders", terminal: true } },
+});
+
+/** The org a caller's token was signed for. */
+export const callerOrg = Hera.verifiedOrg(
+  verifier(
+    {
+      name: "Orders.callerOrg",
+      from: ["srn:obj:acme-orders/caller#presented"],
+      to: "srn:obj:acme-orders/caller#verified",
+      anchor: "srn:secret:acme-orders/org-token-key",
+    },
+    // Checks the signature and expiry, and answers the token's own `{ orgId }` claim.
+    (env: Env, token: string) => readOrgToken(env.ORG_TOKEN_KEY, token),
+  ),
+);
+```
+
+```ts no-check
 // apps/orders/src/index.ts
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { Hera, type OrgId } from "@sibylline-labs/hera";
+import { Hera } from "@sibylline-labs/hera";
 import service from "../pragma";
+import { callerOrg } from "./caller";
 
 const orders = Hera.createWorker<Env>()(
   service,
@@ -344,11 +401,15 @@ const orders = Hera.createWorker<Env>()(
 );
 
 export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
-  total(orgId: OrgId, id: string) {
+  total(token: string, id: string) {
+    const { env } = this;
     return Hera.rpcMethod({
       name: "total",
       service: "orders",
-      handler: () => orders.dispatch("rpc", { env: this.env, org: orgId }, { id }),
+      handler: Hera.fn("orders.entry")(function* () {
+        const org = yield* callerOrg(env, token);
+        return yield* orders.dispatch("rpc", { env, org }, { id });
+      }),
     })();
   }
 }
@@ -359,7 +420,12 @@ export default orders;
 - **Handlers** have one key per door in the spec. A missing key and an extra key do not compile, and throw `TypeError` at construction for a caller TypeScript did not check. Annotate a handler's `input`; the spec does not state its type.
 - **`ctx.clients`** has exactly the clients in the spec. `options.clients` holds one factory for each, and is required when the spec declares any. Annotate the factory's `env`, or TypeScript types the bag before it has read the factories. A client is built when a handler first reads it, once per dispatch.
 - **`ctx.tenantDo(binding)`** answers the stub of `org:<OrgId>`, in the jurisdiction the spec declares. It takes only a namespace of `Env`, and refuses at run time a binding the spec does not own (`forbidden`), a service whose tenant key pattern is not `org:<ulid>` (`forbidden`), and an owned binding that `env` lacks (`durable_object_unavailable`). See [ERRORS](../ERRORS.md#service-worker-codes-heracreateworker).
-- **`org`** is the `OrgId` your own boundary verified, never one read from the input. `dispatch` decodes it again and refuses a malformed one (`invalid_subject`) before the handler runs. Pass `null` for a cron, queue, public or webhook door that has no org. A door with `exposure: "binding"`, or with none stated, refuses `null`.
+- **`org`** is a `HeraVerifiedOrg`: proof that this Worker verified who is calling. An `OrgId` does not compile, and is refused at run time (`invalid_subject`) before the handler runs, because its format says nothing about who sent it. The same goes for an object literal, a spread, a cast and a structured clone. A proof does not cross RPC or a queue, so each Worker verifies its own caller. The handler reads the plain `OrgId` as `ctx.org`. There are two ways to get a proof:
+  - `Hera.verifiedOrg(verifier(...))` answers one when the verifier succeeds. The verifier's payload carries the `orgId` it read from the credential it checked. Never copy an `orgId` the caller sent beside the credential.
+  - `ctx.verifiedOrg` in a `Hera.authedRoute` handler, when the route has a `resolveAuth` or the invocation passes its `tenant`. A route that only inherits an ambient `HeraTenantCtx` gets one that `dispatch` refuses, since `Hera.rpcMethod` fills that context from its caller's input.
+- **When the platform is the credential**, as for a cron trigger or an entrypoint that only one Worker's service binding names, still write the verifier. Anchor it on that resource with a `probe`, for example `{ srn: "srn:res:cloudflare/cron/acme-orders", probe: "deploy:cloudflare/cron/acme-orders" }`, so the trust is stated where a reviewer and `pragma lint` read it.
+- **`null`**: pass it for a door that states `exposure` as `"cron"`, `"queue"`, `"public"` or `"webhook"` and has no org. On a door with `exposure: "binding"`, or with none stated, `null` does not compile and is refused at run time.
+- **`open`** never waives the org. A door that declares `open` must also state its `exposure`, because `createWorker` cannot read the one Pragma takes from the Worker's config. Without it the spec does not compile, and construction throws `TypeError`.
 - **`dispatch`** answers an Effect. Run it inside `Hera.rpcMethod` or a Hera route, which own the promise boundary, the wire envelope and telemetry.
 - **The default export** answers 404 on `fetch`, for a Worker reached only through its bindings. A Worker with a public door exports `Hera.worker({ fetch }, { service })` with its own router.
 

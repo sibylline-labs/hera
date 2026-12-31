@@ -162,6 +162,9 @@ const GATES = {
   "dst-regressions": (ctx) => run(ctx, [bun(), "run", "dst:regressions"]),
   typecheck: (ctx) => run(ctx, [bun(), "run", "typecheck"]),
   lint: (ctx) => run(ctx, [bun(), "run", "lint"]),
+  // By package path: the 0.8 alias the tests read descriptors with also declares a `pragma` bin.
+  // Narrowed to what Hera declares and ships: the walker also reads git-ignored build output under `data/`.
+  pragma: (ctx) => run(ctx, [bun(), join(ctx.root, "node_modules/@sibylline-labs/pragma/bin/pragma.ts"), "lint", "--only", "src,pragma.ts"]),
   secrets: (ctx) => runSecretsGate(ctx),
   test: (ctx) => run(ctx, [bun(), "run", "test"]),
   "npm-pack": (ctx) => runNpmPackGate(ctx),

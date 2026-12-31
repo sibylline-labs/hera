@@ -106,6 +106,7 @@ export type HeraHttpMethodShorthandOptions<
  * When the stream exceeds `maxBytes`, cancels the underlying stream immediately
  * so an unbounded upstream body cannot exhaust memory or hold the socket open.
  * The cancel is not awaited: a source whose own `cancel` never settles cannot hold the read.
+ * An abort cancels the stream and rejects with `signal.reason`, never with the bytes read so far.
  */
 export async function readBytesBounded(
   body: ReadableStream<Uint8Array> | null | undefined,
@@ -134,13 +135,10 @@ export async function readBytesBounded(
 
   try {
     while (true) {
-      if (signal?.aborted) {
-        throw (
-          signal.reason ??
-          new DOMException("The operation was aborted.", "AbortError")
-        )
-      }
-      const { done, value } = await reader.read()
+      // The read an abort cancels resolves as done, or on workerd rejects with a copy of the reason.
+      const { done, value } = await reader
+        .read()
+        .finally(() => signal?.throwIfAborted())
       if (done) {
         break
       }

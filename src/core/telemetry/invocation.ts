@@ -6,6 +6,7 @@ import * as Logger from "effect/Logger"
 import type * as LogLevel from "effect/LogLevel"
 import * as Option from "effect/Option"
 import * as Tracer from "effect/Tracer"
+import { setOwn } from "../errors/field-rules.js"
 import { scrubLogValue } from "../logger/redaction.js"
 import { type TelemetryLogCapture, CurrentTelemetryCapture } from "./capture.js"
 import type { ResolvedTelemetryConfig } from "./config.js"
@@ -109,7 +110,7 @@ export function beginInvocation(
     log(level, entry, timeMs) {
       const attributes: Record<string, unknown> = {}
       for (const [key, value] of Object.entries(entry)) {
-        if (!LINE_FIELDS.has(key) && value !== null && value !== undefined) attributes[key] = value
+        if (!LINE_FIELDS.has(key) && value !== null && value !== undefined) setOwn(attributes, key, value)
       }
       record({
         timeMs,

@@ -1,4 +1,5 @@
 import type * as Effect from "effect/Effect"
+import type { HeraVerifiedOrg } from "../../core/authority/verified-org.js"
 import type { HeraError } from "../../core/errors/index.js"
 import type { OrgId } from "../../core/schema/index.js"
 import type { TenantIdentityError } from "../durable-object/types.js"
@@ -18,9 +19,15 @@ export interface HeraServiceSpec {
   readonly clients?: Readonly<Record<string, HeraServiceClient>> | undefined
 }
 
+/** An exposure whose caller is not another service, so an invocation may have no org. */
+export type HeraPlatformExposure = "public" | "webhook" | "queue" | "cron"
+
 export interface HeraServiceDoor {
   readonly door: string
-  readonly exposure?: "public" | "webhook" | "binding" | "queue" | "cron" | undefined
+  /** Left out, the door is a service binding. A door that declares `open` must state it. */
+  readonly exposure?: HeraPlatformExposure | "binding" | undefined
+  /** Why callers reach the door without a minted state. It never decides whether an org is needed. */
+  readonly open?: { readonly because: string } | undefined
 }
 
 export interface HeraServiceClient {
@@ -111,14 +118,37 @@ export type HeraCreateWorkerOptions<S extends HeraServiceSpec, Factories> = [Her
   ? []
   : [options: { readonly clients: Factories & NoOtherKeys<Factories, HeraClientKey<S>> }]
 
+/**
+ * The org an invocation of `Door` takes: `null` is allowed only when the door's type states a
+ * platform exposure. The tuple keeps a union of doors from passing when only some of them do.
+ */
+export type HeraDoorOrg<Door> = [Door] extends [{ readonly exposure: HeraPlatformExposure }] ? HeraVerifiedOrg | null : HeraVerifiedOrg
+
 /** The verified facts of one invocation. */
-export interface HeraDoorInvocation<Env> {
+export interface HeraDoorInvocation<Env, Door = { readonly exposure: HeraPlatformExposure }> {
   readonly env: Env
   /**
-   * The org the caller's own boundary verified, never one read from the input. `null` states that
-   * a platform door has none; a service-binding door refuses it.
+   * The org the caller's own boundary verified: `Hera.verifiedOrg(verifier)` or an authed route's
+   * `ctx.verifiedOrg`. An `OrgId` does not compile and is refused. `null` states that a platform
+   * door has none; it does not compile, and is refused, on a service-binding door.
    */
-  readonly org: OrgId | null
+  readonly org: HeraDoorOrg<Door>
+}
+
+type DoorOf<S extends HeraServiceSpec, K> = K extends keyof NonNullable<S["doors"]> ? NonNullable<S["doors"]>[K] : never
+
+/**
+ * Makes a door that declares `open` and leaves `exposure` out a compile error at that door. Its
+ * exposure could come from the Worker's config, which `createWorker` cannot read.
+ */
+export type HeraStatedDoors<S extends HeraServiceSpec> = {
+  readonly doors?: {
+    readonly [K in HeraDoorKey<S>]: DoorOf<S, K> extends { readonly open: object }
+      ? DoorOf<S, K> extends { readonly exposure: string }
+        ? unknown
+        : { readonly exposure: HeraPlatformExposure | "binding" }
+      : unknown
+  }
 }
 
 type InputOf<H> = H extends (ctx: never, ...rest: infer Rest) => unknown
@@ -137,7 +167,7 @@ export interface HeraServiceWorker<S extends HeraServiceSpec, Env, Handlers> {
   /** Runs one door's handler with its scoped context. Refuses before the handler on a bad org. */
   readonly dispatch: <K extends HeraDoorKey<S> & keyof Handlers>(
     door: K,
-    invocation: HeraDoorInvocation<Env>,
+    invocation: HeraDoorInvocation<Env, DoorOf<S, K>>,
     ...input: InputOf<Handlers[K]>
   ) => ReplyOf<Handlers[K]>
   /** Answers 404: a Worker reached only through its bindings exports this as its default. */

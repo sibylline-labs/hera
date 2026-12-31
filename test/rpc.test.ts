@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest"
 import {
   createHeraLogger,
   Hera,
+  HeraAuthedCtx,
   type HeraBoundaryDefectLog,
   HeraError,
   HeraLoggerService,
@@ -1095,5 +1096,38 @@ describe("Hera.rpcMethod onDefect in-fiber correlation", () => {
     const span = tel.spans().find((s) => s.name === "rpc.relay.throwInReporter")
     expect(span?.statusCode).toBe(2)
     expect(JSON.stringify(span)).not.toContain("REPORTER_CALLBACK_SECRET_FAILURE")
+  })
+})
+
+const needsAuthed = Effect.map(HeraAuthedCtx, (ctx) => ctx.orgId)
+const needsAuthedResponse = Effect.map(needsAuthed, (orgId) => new Response(orgId))
+
+/** Type-level: no RPC call provides `HeraAuthedCtx`. Never invoked. */
+export function assertRpcHandlerEnvGates(unknownEnv: Effect.Effect<string, never, unknown>): void {
+  // @ts-expect-error rpcMethod refuses a handler requiring HeraAuthedCtx
+  Hera.rpcMethod("authed", { handler: () => needsAuthed })
+  // @ts-expect-error the object form refuses it too
+  Hera.rpcMethod({ name: "authed", handler: () => needsAuthed })
+  // @ts-expect-error a union containing HeraAuthedCtx is refused
+  Hera.rpcMethod("union", { handler: () => Effect.all([needsAuthed, HeraTenantCtx]) })
+  // @ts-expect-error unconstrained unknown could hide HeraAuthedCtx
+  Hera.rpcMethod("unknown", { handler: () => unknownEnv })
+  // @ts-expect-error httpRpcMethod refuses a handler requiring HeraAuthedCtx
+  Hera.httpRpcMethod("authed", { handler: () => needsAuthedResponse })
+}
+
+// admits: integration — the layer a real rpcMethod call builds must match its handler type; no type sees layer contents.
+it("rpcMethod provides HeraTenantCtx and no HeraAuthedCtx", async () => {
+  const method = Hera.rpcMethod("whoami", {
+    handler: () =>
+      Effect.gen(function* () {
+        const authed = yield* Effect.serviceOption(HeraAuthedCtx)
+        const tenant = yield* HeraTenantCtx
+        return { authed: authed._tag, orgId: tenant.orgId }
+      }),
+  })
+  expect(await method(undefined, { orgId: SAMPLE_IDS.orgId })).toEqual({
+    ok: true,
+    value: { authed: "None", orgId: SAMPLE_IDS.orgId },
   })
 })

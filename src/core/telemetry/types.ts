@@ -5,7 +5,8 @@ import type { ErrorMessageMode, RedactionRules } from "../logger/types.js"
 
 /** Where exports go. A token needs its `baseUrl`: Hera never sends one to a default host. */
 export interface HeraTelemetrySink {
-  /** The Logfire base URL (`LOGFIRE_BASE_URL`); records post to `${baseUrl}/v1/traces` and `/v1/logs`. */
+  /** The Logfire base URL (`LOGFIRE_BASE_URL`); records post to `${baseUrl}/v1/traces` and `/v1/logs`.
+   *  `https:`, or `http:` on loopback; any other base is `rejected` and nothing is sent. */
   readonly baseUrl?: string | undefined
   /** The project write token, sent as the `authorization` value. Unset: nothing exports. */
   readonly token?: Redacted.Redacted<string> | undefined

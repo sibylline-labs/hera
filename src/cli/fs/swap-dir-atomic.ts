@@ -77,7 +77,7 @@ function swapError(paths: SwapDirPaths, doing: string, cause: unknown): ErisErro
  * nothing at `target`, and the next run puts the old directory back before it does anything else.
  *
  * One run per `target` at a time (`DirLock`); another fails `lock-held`. A failure, an interruption
- * or SIGINT / SIGTERM / SIGHUP before the swap removes the staged tree and leaves `target` as it was.
+ * or SIGINT / SIGQUIT / SIGTERM / SIGHUP before the swap removes the staged tree and leaves `target` as it was.
  */
 export function swapDirAtomic<E = never, R = never>(
   input: SwapDirInput<E, R>,

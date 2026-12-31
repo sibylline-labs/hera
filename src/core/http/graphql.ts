@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
 import type * as Schema from "effect/Schema"
 import { decodeResult } from "../schema/index.js"
+import { bearerOrigin } from "./bearer-origin.js"
 import {
   type HeraHttpRequestOptions,
   type HttpHeaderValue,
@@ -11,6 +13,7 @@ import {
   HeraHttpError,
   makeDecodeHttpError,
   makeGraphqlHttpError,
+  makeNetworkHttpError,
   makeStatusHttpError,
   type RateLimitedError,
 } from "./errors.js"
@@ -54,6 +57,16 @@ function authorizationHeader(auth: HeraGraphqlAuth): Redacted.Redacted<string> {
   return auth.authorization
 }
 
+/** Header names match in any case, as `Headers` does; an `undefined` value is never sent. */
+function hasCredential(options: Pick<HeraGraphqlOptions<Schema.Top>, "auth" | "headers">): boolean {
+  return (
+    options.auth !== undefined ||
+    Object.entries(options.headers ?? {}).some(
+      ([name, value]) => value !== undefined && name.toLowerCase() === "authorization"
+    )
+  )
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
 
@@ -92,11 +105,21 @@ function withBodyGraphqlErrors<E>(error: E): E | HeraHttpError {
  * entries (even beside partial `data`), and `data` must decode against `schema`. Redirects are
  * never followed: a 3xx is an `HttpStatusError`. `auth`, when given, replaces any `authorization`
  * in `headers`. A non-2xx whose body is a JSON object with a non-empty `errors` list stays an
- * `HttpStatusError` and carries those bounded entries on `graphqlErrors`.
+ * `HttpStatusError` and carries those bounded entries on `graphqlErrors`. With `auth` or an
+ * `authorization` header, a `url` that `bearerOrigin` refuses (`http:` off loopback) is a
+ * `NetworkError` and nothing is sent.
  */
 export function graphql<S extends Schema.Top>(
   options: HeraGraphqlOptions<S>
 ): Effect.Effect<HeraGraphqlResponse<S["Type"]>, RateLimitedError | HeraHttpError> {
+  if (hasCredential(options)) {
+    const origin = bearerOrigin(options.url)
+    if (Result.isFailure(origin)) {
+      return Effect.fail(
+        makeNetworkHttpError(options.url, "POST", `bearerOrigin refused the url: ${origin.failure}`)
+      )
+    }
+  }
   const request: HeraHttpRequestOptions<never> = {
     url: options.url,
     method: "POST",

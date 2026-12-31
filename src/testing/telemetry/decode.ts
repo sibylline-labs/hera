@@ -1,5 +1,7 @@
 /** Captured OTLP/JSON, decoded so a test reads attributes as a plain record. */
 
+import { setOwn } from "../../core/errors/field-rules.js"
+
 export type CapturedValue = string | number | boolean | ReadonlyArray<CapturedValue> | undefined
 
 export interface CapturedEvent {
@@ -51,7 +53,7 @@ function decodeValue(value: unknown): CapturedValue {
 
 export function decodeAttributes(attributes: unknown): Record<string, CapturedValue> {
   const out: Record<string, CapturedValue> = {}
-  for (const entry of list(attributes)) out[String(entry["key"])] = decodeValue(entry["value"])
+  for (const entry of list(attributes)) setOwn(out, String(entry["key"]), decodeValue(entry["value"]))
   return out
 }
 

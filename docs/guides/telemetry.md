@@ -53,7 +53,8 @@ A ring holds the newest `maxBufferedSpans` (48) spans and `maxBufferedLogs` (32)
 `warn`/`error` records are capped at `maxBufferedLogs` too. `debug` never buffers. Defaults:
 `headRate` 0.01, `slowThresholdMs` 1,000. Each exported signal (traces, logs) reports
 one closed outcome to `onExport`: `sent`, `rejected` for any non-2xx, `unreachable`, or
-`unserializable` when its payload threw while it was encoded and nothing was posted. The report
+`unserializable` when its payload threw while it was encoded and nothing was posted. A redirect is
+`rejected` and never followed, so set the sink's `baseUrl` to the final host. The report
 carries counts, never a body or error text. A signal that fails does not stop the other, and an
 `onExport` that throws or rejects is contained.
 
@@ -219,7 +220,7 @@ Values are trimmed and a blank one counts as unset. `options` takes everything e
 (`sampling`, `redaction`, `timeoutMs`). The reader returns the same instance while the values hold, so
 the `hera.telemetry.unconfigured` warn is written once per isolate.
 
-A missing or half-set sink never throws where a request is served: the telemetry is unconfigured, the
+A missing or half-set sink, or a `LOGFIRE_BASE_URL` that is `http:` off loopback, never throws where a request is served: the telemetry is unconfigured, the
 token is sent nowhere, and the warn is written. With no `ENVIRONMENT` and neither sink value (a local
 run) there is no warn either. A deployed Worker must therefore set `ENVIRONMENT`, or a missing sink
 goes unreported.
@@ -230,6 +231,10 @@ A token without `sink.baseUrl` (or with a blank or slash-only URL) throws `HeraC
 `make`: a credential is never sent to a default or relative host. No token is not an error: every
 invocation is a no-op, loggers keep their console sink, and the first `begin` writes one
 `hera.telemetry.unconfigured` warn for that instance.
+
+A `sink.baseUrl` that [`HeraHttp.bearerOrigin`](cli-and-http.md#may-a-bearer-go-here-herahttpbearerorigin)
+refuses (`http:` off loopback, say) does not throw at `make`: every export is reported to `onExport` as
+`rejected` and nothing is sent, so set `onExport` or use `fromEnv`, which reads it as unconfigured.
 
 ## `Hera.worker`
 

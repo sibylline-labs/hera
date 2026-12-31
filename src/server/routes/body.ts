@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect"
+import { grantVerifiedOrg, type HeraVerifiedOrg } from "../../core/authority/verified-org.js"
 import { isEffectResult } from "../../core/fn/callback-result.js"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -16,6 +17,7 @@ import { isThenable } from "../../core/fn/callback-result.js"
 import {
   HeraSchema,
   type HeraSchemaError,
+  type OrgId,
   type RequestId,
 } from "../../core/schema/index.js"
 import {
@@ -110,6 +112,19 @@ export function resolveCandidateTenant<R>(
   return Effect.map(Effect.serviceOption(HeraTenantCtx), (opt) =>
     Option.getOrUndefined(opt)
   )
+}
+
+/**
+ * The route's proof of `orgId`. It proves no org when `resolveCandidateTenant` fell back to the
+ * ambient `HeraTenantCtx`: around a route run inside an RPC method, that is the caller's input.
+ */
+export function routeVerifiedOrg<R>(
+  spec: { readonly resolveAuth?: HeraAuthResolver | undefined },
+  invokeOptions: HeraRouteInvokeOptions<R> | undefined,
+  orgId: OrgId
+): HeraVerifiedOrg {
+  const named = spec.resolveAuth !== undefined || invokeOptions?.tenant !== undefined
+  return grantVerifiedOrg(named ? orgId : undefined)
 }
 
 export interface DecodedRouteParts<

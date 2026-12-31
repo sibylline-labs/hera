@@ -83,12 +83,28 @@ describe("HeraConfig.managedVariables", () => {
       "a slash-only base",
       (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "///", fetch }),
     ],
+    [
+      "a cleartext base off loopback",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "http://example.com", fetch }),
+    ],
+    [
+      "a base with no scheme",
+      (fetch) => HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base: "example.com", fetch }),
+    ],
   ])("%s with a token answers unconfigured and never calls fetch", async (_label, build) => {
     const fake = fakeFetch({ "/v1/variables/limits/": latest({ capacity: 5, refillPerSecond: 2 }) })
     const vars = build(fake.fetch)
     const got = await run(vars.get("limits", Limit, FALLBACK))
     expect(got).toEqual({ value: FALLBACK, source: "fallback", reason: "unconfigured" })
     expect(fake.calls).toEqual([])
+  })
+
+  // admits: boundary-io: a base check that refuses every http: URL, which stops a local Logfire stand-in; the host is a runtime string
+  it.each(["http://localhost:4318", "http://127.0.0.1:4318", "http://[::1]:4318"])("reads from the loopback base %s", async (base) => {
+    const fake = fakeFetch({ "/v1/variables/limits/": latest({ capacity: 5, refillPerSecond: 2 }) })
+    const vars = HeraConfig.managedVariables({ token: Redacted.make(TOKEN), base, fetch: fake.fetch })
+    expect(await run(vars.get("limits", Limit, FALLBACK))).toMatchObject({ source: "variable" })
+    expect(fake.calls.map((c) => c.url)).toEqual([`${base}/v1/variables/limits/`])
   })
 
   // admits: a reason outside the closed set, or a failure that escapes as an error; runtime branches

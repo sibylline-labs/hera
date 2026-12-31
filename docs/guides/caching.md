@@ -92,7 +92,7 @@ export const seats = (orgId: string, ctx: { waitUntil(promise: Promise<unknown>)
 `get` reads the Effect `Clock`, so `HeraTest.advanceClock` expires entries in tests:
 
 ```ts
-import { HeraCache } from "@sibylline-labs/hera"
+import { Hera, HeraCache } from "@sibylline-labs/hera"
 import { HeraTest } from "@sibylline-labs/hera/testing"
 import * as Effect from "effect/Effect"
 
@@ -100,13 +100,13 @@ let lookups = 0
 const cache = HeraCache.make({ ttlMs: 60_000, lookup: (key: string) => Effect.sync(() => (lookups++, key.length)) })
 
 export const expiry = HeraTest.runTest(
-  Effect.gen(function* () {
+  Hera.fn("Cache.expiry")(function* () {
     yield* cache.get("ab") // lookups === 1
     yield* HeraTest.advanceClock("59 seconds")
     yield* cache.get("ab") // still 1: held
     yield* HeraTest.advanceClock("1 second")
     yield* cache.get("ab") // 2: expired and looked up again
-  }),
+  })(),
   HeraTest.layer()
 )
 ```

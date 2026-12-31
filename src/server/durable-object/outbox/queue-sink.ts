@@ -142,6 +142,7 @@ export function queueSink<Env = unknown>(options: HeraOutboxQueueSinkOptions<Env
             ? { body: message.body }
             : { body: message.body, contentType: message.contentType }
         )
+        // @pragma-allow boundary-raw-transport: this sink implements the governed queue boundary
         yield* Effect.tryPromise({ try: () => queue.sendBatch(messages), catch: (err) => err })
       }
     })

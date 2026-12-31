@@ -23,11 +23,13 @@ import {
 } from "./server/routes/index.js";
 import { defineEventConsumer, defineEventProducer, queueConsumer, queueProducer } from "./server/queue/index.js";
 import { httpRpcClient, httpRpcMethod, rpcClient, rpcMethod } from "./server/rpc/index.js";
-import { createWorker } from "./server/service/index.js";
+import { createWorker, verifiedOrg } from "./server/service/index.js";
 import { worker } from "./server/worker/index.js";
 
 export * from "./core/index.js";
 export * from "./server/index.js";
+// `/core` and `/server` both export this name; the root carries the server's, with every member.
+export { HeraRateLimit } from "./server/rate-limit/index.js";
 
 /**
  * Primary runtime namespace for `@sibylline-labs/hera` (Core + Server plane).
@@ -56,6 +58,7 @@ export const Hera = {
   defineEntrypoint,
   worker,
   createWorker,
+  verifiedOrg,
   TenantDurableObject,
   KeyedDurableObject,
   getTenantStub,

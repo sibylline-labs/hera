@@ -1,6 +1,7 @@
+import { Redacted } from "effect"
 import * as Effect from "effect/Effect"
 import { describe, expect, test } from "vitest"
-import type { HeraTelemetryExportReport } from "../src/core/telemetry/index.js"
+import { HeraTelemetry, type HeraTelemetryExportReport } from "../src/core/telemetry/index.js"
 import { makeTelemetryHarness } from "./telemetry-helpers.js"
 
 /** A value whose read throws, which no scrubber can turn into text. */
@@ -76,6 +77,33 @@ describe("an export that fails", () => {
     expect(settled.map((s) => s.status)).toEqual(["fulfilled"])
     expect(tracesPosted).toBe(true)
     expect(calls).toEqual(["logs", "traces"])
+  })
+
+  // admits: integration: the sink's base is an env string; the write token must not leave on a cleartext one, and the refusal must reach the reporter
+  test.each([
+    ["http://example.com", "rejected", []],
+    ["http://localhost:4318", "sent", ["http://localhost:4318/v1/logs"]],
+    ["http://127.0.0.1:4318", "sent", ["http://127.0.0.1:4318/v1/logs"]],
+    ["http://[::1]:4318", "sent", ["http://[::1]:4318/v1/logs"]],
+  ] as const)("a sink at %s is reported as %s", async (baseUrl, outcome, urls) => {
+    const seen: string[] = []
+    const reports: HeraTelemetryExportReport[] = []
+    const pending: Array<Promise<unknown>> = []
+    const telemetry = HeraTelemetry.make({
+      service: "svc",
+      environment: "test",
+      sink: { baseUrl, token: Redacted.make("write-token") },
+      fetch: (async (input: string | URL | Request) => {
+        seen.push(String(input))
+        return new Response("{}")
+      }) as typeof globalThis.fetch,
+      onExport: (report) => void reports.push(report),
+    })
+    const options = { name: "x", source: "external", waitUntil: (p: Promise<unknown>) => void pending.push(p) } as const
+    await Effect.runPromise(HeraTelemetry.run(telemetry, options, Effect.logError("boom")))
+    await Promise.all(pending)
+    expect(seen).toEqual(urls)
+    expect(reports.map((report) => [report.signal, report.outcome])).toEqual([["logs", outcome]])
   })
 
   // admits: boundary-io: a getter in a logged value runs in the caller's fiber, where a throw is a defect

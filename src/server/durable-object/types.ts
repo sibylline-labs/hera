@@ -1,13 +1,14 @@
 import type * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { type HeraTenantDb } from "../../core/context/index.js"
-import {
-  type AnyHeraDefinedError,
+import type {
+  AnyHeraDefinedError,
+  HeraDefinedErrorInstance,
   HeraError,
-  type HeraDefinedErrorInstance,
 } from "../../core/errors/index.js"
 import { type HeraLogger, type LogSink } from "../../core/logger/index.js"
 import { type OrgId, type RequestId } from "../../core/schema/index.js"
+import type { HeraSqlError, SyncTxAsyncViolationError } from "./errors.js"
 import type { HeraSqlCostOptions } from "./sql/sql-cost.js"
 import type { HeraStageState, HeraStateOutboxOptions } from "./outbox/state-types.js"
 import type { HeraEnqueueOperation, HeraOperationOptions } from "./operations/types.js"
@@ -39,61 +40,18 @@ export type {
   OutboxQueueContentType,
 } from "./outbox/types.js"
 
+export {
+  HeraMigrationError,
+  HeraSqlError,
+  SyncTxAsyncViolationError,
+  TenantIdentityError,
+} from "./errors.js"
+
 /** Canonical naming helper for per-org Durable Objects (`org:<OrgId>`). */
 export type OrgDurableObjectName = `org:${string}`
 
 /** Canonical name of one run's Durable Object (`org:<OrgId>:run:<runKey>`), built by `orgRunDoName`. */
 export type OrgRunDurableObjectName = `org:${string}:run:${string}`
-
-/**
- * Typed fail-closed error thrown when a `TenantDurableObject` is instantiated or accessed
- * without a valid `OrgId` in `this.ctx.id.name`, or when `Hera.getTenantStub` is given
- * an invalid `OrgId`.
- */
-export const TenantIdentityError = HeraError.define("TenantIdentityError", {
-  code: "invalid_subject",
-  publicMessage:
-    "Durable Object instance does not have a valid tenant OrgId identity",
-  fields: { reason: Schema.String },
-})
-export type TenantIdentityError = InstanceType<typeof TenantIdentityError>
-
-/** Typed error raised when a declarative SQLite migration fails or violates version ordering. */
-export const HeraMigrationError = HeraError.define("HeraMigrationError", {
-  code: "internal_error",
-  publicMessage: "Durable Object SQLite migration failed",
-  fields: {
-    version: Schema.Number,
-    migrationName: Schema.String,
-    reason: Schema.String,
-  },
-})
-export type HeraMigrationError = InstanceType<typeof HeraMigrationError>
-
-/** Typed error raised when a `SyncTx` SQL query, statement, or row schema decode fails. */
-export const HeraSqlError = HeraError.define("HeraSqlError", {
-  code: "internal_error",
-  publicMessage: "Durable Object SQLite operation failed",
-  fields: { operation: Schema.String, reason: Schema.String },
-})
-export type HeraSqlError = InstanceType<typeof HeraSqlError>
-
-/**
- * Typed error raised when an asynchronous Effect (`Effect.promise`, `Effect.sleep`) is forced
- * into `transactSync` or `transactWithOutbox` at runtime.
- */
-export const SyncTxAsyncViolationError = HeraError.define(
-  "SyncTxAsyncViolationError",
-  {
-    code: "internal_error",
-    publicMessage:
-      "Asynchronous Effect execution is forbidden inside a synchronous SQLite transaction",
-    fields: { operation: Schema.String, reason: Schema.String },
-  }
-)
-export type SyncTxAsyncViolationError = InstanceType<
-  typeof SyncTxAsyncViolationError
->
 
 /**
  * Declarative SQLite migration descriptor executed inside `this.ctx.blockConcurrencyWhile(...)`

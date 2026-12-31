@@ -185,6 +185,7 @@ Cloudflare Durable Object SQLite transactions (`storage.transactionSync(...)`) o
 - `hasSqlTable(storage.sql, name)` and `hasSqlTableTx(db | tx, name)` report whether a table exists. The raw form probes `sqlite_master` and never creates storage; the tx form runs through `query`, so inside `transactSync` it sees the same snapshot as the statements around it (and, like any `db` statement, initialises storage first).
 - Yielding an async `Effect` (such as `Effect.promise` or `Effect.sleep`) is a compile-time error, because the generator may only yield `SyncEffect`s. If one is forced through anyway, the transaction rolls back and fails with `SyncTxAsyncViolationError`.
 - A failed transaction rolls back every statement and every staged outbox record.
+- A failed statement is a `HeraSqlError`. Its `reason` holds SQLite's text, which names tables and columns, so no HTTP or RPC reply carries it; log the error to keep it ([how](logging.md#keeping-an-errors-reason-errormessages)).
 - `transactWithOutbox` is the form to use when the generator enqueues outbox events. When it commits with at least one record enqueued, state staged (`tx.stageState`, §4) or new operation registered (`tx.enqueueOperation`, §12), `TenantDurableObject` automatically multiplexes the next outbox retry timestamp and any domain alarm (`scheduleDomainAlarm`) into Cloudflare's single `storage.setAlarm(...)` slot. A commit that did none of these leaves the alarm alone. `transactSync` commits the same way but never arms the alarm.
 
 ### Ordered enqueues: a per-object sequence (`ordered: true`)
@@ -247,6 +248,7 @@ a number already sent.
 - **A record that keeps failing is dead-lettered.** Each failed record's `attempts` grows by one. When it reaches `outboxMaxAttempts` (default 20, about an hour of capped backoff at the default delays), the record moves from `_hera_outbox` to `_hera_outbox_dead_letter` and the rows behind it drain. Each move writes one `hera.outbox.dead_lettered` line at error, with the object's `orgId`, the `outboxId`, `type`, `attempts` and the redacted `lastError`, never the payload: alert on it. A failed attempt also writes `hera.outbox.flush_failed` at warn, and its backoff counts from when the delivery failed. A row that another drain acknowledged or moved while this one awaited is left alone.
 - **Inspect and replay.** `getDeadLetteredOutboxRecords()` lists the dead letters (`HeraOutboxDeadLetter`, a record plus `deadLetteredAt`). `replayDeadLetteredOutbox(ids?)` moves the named ones, or all of them, back into the outbox with zero attempts, due now and with their original `created_at`, arms the alarm and returns how many it moved. Both are public methods, so an operator can call them over the object's stub. Nothing else removes a dead letter except `purgeStorage()`. A replayed record keeps its id, so consumers that dedupe on it see one delivery.
 - **A failing hook stays due.** If `onDomainAlarm` throws, rejects or fails, the pass logs `hera.alarm.defect` and re-arms the domain slot at `now + alarmErrorBackoffMs`, so the next alarm calls the hook again.
+- **A failed pass backs off.** A row that is already due does not wake the object again before `now + alarmErrorBackoffMs`, so a storage step that keeps failing does not spin. A row due later than now and sooner than that still wakes it on time, under `alarm()` and `runCompositePass()` alike.
 - **The earlier time wins.** When the hook returns a time, a `scheduleDomainAlarm` made while the hook awaited (by a request interleaving with the alarm, say) is never moved later: the slot keeps the earlier of the two.
 - **A wake re-arms a lost alarm.** On construction, under `blockConcurrencyWhile`, an initialised object with pending outbox rows, states or a domain slot arms the platform alarm unless one is already set for then or earlier. A failure logs `hera.alarm.rearm_failed`.
 - **Every alarm time is at least `now + 1`,** by the clock when the alarm is armed, not when the pass started. workerd refuses `setAlarm(t <= 0)`, so a row due at 0 (from a data migration, for example) still arms a positive alarm.
@@ -751,7 +753,7 @@ The declared graph stays readable on the machine (`table`, `pk`, `column`, `stat
 
 ## 10. Plain-Stub Doors (`runDoor`, `propagatingStub`)
 
-These doors are RPC methods behind a binding, reached only through the host Worker. They are not the external doors `Hera.defineEntrypoint` describes. A Durable Object is reached from outside only through the Worker that holds its namespace binding, so declare the external door there: `door` on that Worker's `Hera.router` / `Hera.prefixRouter`, or a module-level `Hera.defineEntrypoint` const in the Worker's module ([guide](workers-and-routes.md#declaring-a-door-heradefineentrypoint)). The object class itself declares none.
+These doors are RPC methods behind a binding, reached only through the host Worker. They are not the external doors that `defineDoor` (or the legacy `Hera.defineEntrypoint`) describes. A Durable Object is reached from outside only through the Worker that holds its namespace binding, so declare the external door for that Worker: `defineDoor` in new code ([guide](v1-boundaries.md#4-inbound-doors-definedoor-doorrouter-queuedoor)), or the legacy `Hera.defineEntrypoint` where it is already used ([guide](workers-and-routes.md#declaring-a-door-heradefineentrypoint)). The object class itself declares none.
 
 A door is a public method a Worker calls through a plain Workers RPC stub that answers a raw value,
 not a `HeraRpcResult` envelope (`Hera.rpcMethod` covers the envelope case). `this.runDoor(name,
@@ -903,6 +905,7 @@ Some work is a line of external calls that must all happen: delete an org's rows
 Declare each kind under `static operations` with `HeraOperation.define`, and register one by id inside a transaction:
 
 ```ts
+import { Hera } from "@sibylline-labs/hera";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HeraOperation, type HeraOperations, TenantDurableObject } from "@sibylline-labs/hera/durable-object";
@@ -922,7 +925,7 @@ export class OrgDO extends TenantDurableObject.configure<Env>({
       result: Schema.Struct({ receipt: Schema.String }),
       attemptTimeoutMs: 30_000,
       run: ({ org }, ctx, self: OrgDO) =>
-        Effect.gen(function* () {
+        Hera.fn("Org.delete")(function* () {
           const receipt = yield* ctx.memoize(
             "cancel-billing",
             Schema.String,
@@ -930,7 +933,7 @@ export class OrgDO extends TenantDurableObject.configure<Env>({
           );
           yield* ctx.memoize("remove-files", Schema.Void, Effect.tryPromise(() => self.env.FILES.removeAll(org)));
           return { receipt };
-        }),
+        })(),
     }),
   };
   declare readonly operations: HeraOperations<typeof OrgDO.operations>;

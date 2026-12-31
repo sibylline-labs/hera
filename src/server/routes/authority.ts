@@ -12,6 +12,7 @@ import {
 import { type AnyHeraDefinedError, HeraError } from "../../core/errors/index.js"
 import { HeraHttpError, RateLimitedError } from "../../core/http/errors.js"
 import { cleanAuthorityFields, cleanAuthorityText, isUnsafeAuthorityText } from "./authority-redact.js"
+import type { HeraAuthedRouteAllowedEnv } from "./env.js"
 import type { HeraAuthedRouteContext, HeraAuthedRouteSpec } from "./types.js"
 
 /**
@@ -53,7 +54,7 @@ export interface HeraAuthorityRouteSpec<
   readonly handler: (
     ctx: HeraAuthedRouteContext<ParamsSchema, QuerySchema, HeadersSchema, BodySchema>,
     authority: HeraAuthorityCtx<NoInfer<V>>
-  ) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R & HeraAuthedRouteAllowedEnv<R>>
 }
 
 /**

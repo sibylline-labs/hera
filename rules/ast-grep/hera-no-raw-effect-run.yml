@@ -3,10 +3,12 @@ language: TypeScript
 severity: error
 message: >-
   Do not call raw Effect runners (Effect.runPromise, Effect.runSync, Effect.runFork,
-  Effect.runCallback, Effect.runPromiseExit, Effect.runSyncExit) in application code.
-  Declare handlers with Hera.publicRoute, Hera.authedRoute, Hera.rpcMethod, Hera.queueConsumer,
-  Hera.TenantDurableObject, or HeraCli.verb so boundary error/defect mapping,
-  request_id correlation, and structured logging are enforced automatically.
+  Effect.runCallback, Effect.runPromiseExit, Effect.runSyncExit, or the With form of any
+  of them) in application code, under any name: a renamed namespace, a named import, a
+  computed access or a destructuring. Declare handlers with Hera.publicRoute, Hera.authedRoute,
+  Hera.rpcMethod, Hera.queueConsumer, Hera.TenantDurableObject, or HeraCli.verb so boundary
+  error/defect mapping, request_id correlation, and structured logging are enforced
+  automatically.
 files:
   - "src/**/*.ts"
   - "apps/**/*.ts"
@@ -30,11 +32,134 @@ ignores:
   - "src/server/agent/tool/registration.ts"
   - "src/server/agent/host/**"
   - "src/testing/**"
+utils:
+  effect-module:
+    kind: import_statement
+    has: { field: source, regex: '^["'']effect/Effect["'']$' }
+  barrel-module:
+    kind: import_statement
+    has: { field: source, regex: '^["'']effect["'']$' }
+  barrel-namespace:
+    kind: identifier
+    pattern: $BARREL
+    inside:
+      kind: program
+      stopBy: end
+      has:
+        matches: barrel-module
+        has:
+          stopBy: end
+          kind: namespace_import
+          has: { kind: identifier, pattern: $BARREL }
+  # What names the Effect module: its usual name, an import alias, or an awaited import.
+  effect-import-call:
+    kind: await_expression
+    has:
+      kind: call_expression
+      all:
+        - has: { field: function, regex: '^import$' }
+        - has:
+            field: arguments
+            has: { regex: '^["'']effect/Effect["'']$' }
+  effect-namespace:
+    any:
+      - regex: '^Effect$'
+      - matches: effect-import-call
+      - kind: parenthesized_expression
+        has: { matches: effect-import-call }
+      - kind: identifier
+        pattern: $DYN
+        inside:
+          kind: program
+          stopBy: end
+          has:
+            stopBy: end
+            kind: variable_declarator
+            all:
+              - has: { field: name, pattern: $DYN }
+              - has: { field: value, matches: effect-import-call }
+      - kind: identifier
+        pattern: $NS
+        inside:
+          kind: program
+          stopBy: end
+          has:
+            any:
+              - matches: effect-module
+                has:
+                  stopBy: end
+                  kind: namespace_import
+                  has: { kind: identifier, pattern: $NS }
+              - matches: barrel-module
+                has:
+                  stopBy: end
+                  kind: import_specifier
+                  all:
+                    - has: { field: name, regex: '^Effect$' }
+                    - has: { field: alias, pattern: $NS }
+      - kind: member_expression
+        all:
+          - has: { field: property, regex: '^Effect$' }
+          - has: { field: object, matches: barrel-namespace }
+  runner-name:
+    regex: '^run(Promise|PromiseExit|Sync|SyncExit|Fork|Callback)(With)?$'
+  runner-literal:
+    regex: '^["''`]run(Promise|PromiseExit|Sync|SyncExit|Fork|Callback)(With)?["''`]$'
 rule:
   any:
-    - pattern: Effect.runPromise($$$)
-    - pattern: Effect.runSync($$$)
-    - pattern: Effect.runFork($$$)
-    - pattern: Effect.runCallback($$$)
-    - pattern: Effect.runPromiseExit($$$)
-    - pattern: Effect.runSyncExit($$$)
+    # The member itself, not the call: with explicit type arguments after `await`, `void` or an
+    # operator, the parser puts that expression in the callee slot.
+    - kind: member_expression
+      all:
+        - has: { field: object, matches: effect-namespace }
+        - has: { field: property, matches: runner-name }
+      not: { inside: { kind: type_query, stopBy: end } }
+    - kind: subscript_expression
+      all:
+        - has: { field: object, matches: effect-namespace }
+        - has: { field: index, matches: runner-literal }
+      not: { inside: { kind: type_query, stopBy: end } }
+    # `const { runPromise } = Effect`, also as an assignment or a parameter default.
+    - any:
+        - kind: shorthand_property_identifier_pattern
+          matches: runner-name
+        - kind: object_assignment_pattern
+          has: { field: left, matches: runner-name }
+        - kind: pair_pattern
+          has:
+            field: key
+            any:
+              - matches: runner-name
+              - matches: runner-literal
+              - kind: computed_property_name
+                has: { matches: runner-literal }
+      inside:
+        kind: object_pattern
+        inside:
+          any:
+            - kind: variable_declarator
+              has: { field: value, matches: effect-namespace }
+            - kind: assignment_expression
+              has: { field: right, matches: effect-namespace }
+            - kind: required_parameter
+              has: { field: value, matches: effect-namespace }
+            - kind: object_assignment_pattern
+              has: { field: right, matches: effect-namespace }
+            - kind: assignment_pattern
+              has: { field: right, matches: effect-namespace }
+    # A runner imported or re-exported by name is reported where it is named; types are not.
+    - kind: import_specifier
+      has: { field: name, any: [ { matches: runner-name }, { matches: runner-literal } ] }
+      not: { regex: '^type\s' }
+      inside:
+        stopBy: end
+        matches: effect-module
+        not: { regex: '^import\s+type\b' }
+    - kind: export_specifier
+      has: { field: name, any: [ { matches: runner-name }, { matches: runner-literal } ] }
+      not: { regex: '^type\s' }
+      inside:
+        stopBy: end
+        kind: export_statement
+        has: { field: source, regex: '^["'']effect/Effect["'']$' }
+        not: { regex: '^export\s+type\b' }

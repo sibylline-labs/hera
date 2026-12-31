@@ -36,6 +36,8 @@ Every later scrub in the process prints such a token as `<redacted:custom-token>
 - Ambient `HeraCliCtx` (`cwd`, `env`, `stdout`, `stderr`, `isJson`, `clock`, `logger`, `erisHome`, `docsBase`, `docsPath`) and `Runner.live`.
 - Deterministic exit code mapping (`0` success, `1` operational, `2` usage, `3` precondition, `124` timeout) and a stderr failure block with automatic credential scrubbing (`scrubFreeText`): `ERROR <what>`, `slug: <slug>`, one `fix: <line>` row per non-blank line of `fix` (none when `fix` is absent or blank), and two `docs:` lines.
 
+`HeraCli.verb` is overloaded. With `handler` (and `args`, a schema) it builds a verb you can call, as in the examples of this section. With `load` (and `summary`, `flags`) it declares a lazy verb for a manifest that `HeraCli.program` runs, as in the plugin example further down; that value is a declaration, not a function.
+
 **Eris conventions are the defaults, on purpose.** The CLI plane grew out of [eris](https://github.com/sibylline-labs/eris), its first consumer, and keeps eris's names: the error type is `ErisError`, the home directory resolves from `erisHome`, then `ERIS_HOME`, then `~/.eris`, the lock directory is `.eris-lock`, the staging prefix is `.eris-pull.`, a failure with no `fix` prints no `fix:` line, `docsBase` defaults to eris's public docs (`DEFAULT_ERIS_DOCS_BASE`), and an error with no `docs` links `docs/ERRORS.md#<slug>` (`DEFAULT_ERROR_DOCS_PATH`). Another CLI passes its own `erisHome` and sets `fix` on every error it raises. It names its docs once with `docs: { base, path }` on `HeraCli.verb`, which covers the errors the verb builds itself; a per-run `docsBase` or `docsPath` in `HeraCliCtxInput` wins over it.
 
 The handler's error channel is `ErisError`. Build one with `ErisError.operational`, `usage`, `precondition`, or `timeout` (each takes a slug and `{ what, fix?, docs? }`), or map an HTTP failure with `ErisError.fromHttpError`. A verb called with raw args resolves to its exit code.
@@ -268,8 +270,8 @@ export const login = fn("Auth.login")(function* () {
 
 The CLI gets the terminal back however the child ends: the modes it had before (a child killed in raw mode leaves echo off) and the foreground.
 
-- **Ctrl-C and Ctrl-\\** go to the child, from the terminal itself. The CLI keeps running and answers the child's exit status, so check for `signal: "SIGINT"` if Ctrl-C should end the CLI too.
-- **SIGTERM or SIGHUP sent to the CLI** stops the child and its descendants (`SIGTERM`, then `SIGKILL` after `killGraceMs`, default 2 s), restores the terminal, and then ends the CLI by the same signal, unless the CLI has its own listener for it. Interrupting the fiber stops the child the same way.
+- **Ctrl-C and Ctrl-\\** go to the child, from the terminal itself. The CLI keeps running and answers the child's exit status, so check for `signal: "SIGINT"` if Ctrl-C should end the CLI too. This holds when the CLI sees the child exit before its own signal: `runInteractive` returns 100 ms after the child ends, and a Ctrl-C after it returns is the CLI's. While a `writePair`, `stagePair` or `swapDirAtomic` stage is live, either key removes the stage and ends the CLI.
+- **SIGTERM or SIGHUP sent to the CLI** stops the child and its descendants (`SIGTERM`, then `SIGKILL` after `killGraceMs`, default 2 s), restores the terminal, and then ends the CLI by the same signal, unless the CLI has its own listener for it. Interrupting the fiber stops the child the same way. A signal that the CLI's own listener handles leaves supervised children covered for the next one.
 - **`process.exit` while the child runs** sends it `SIGTERM`.
 
 A mode the child sets on purpose, such as `stty -echo`, is undone too. Taking the foreground back from a job-control shell that was killed needs `perl` on the machine. Run one interactive child at a time.
@@ -283,10 +285,14 @@ A test provides `HeraTest.runner()` instead of starting processes: see [testing]
 A mid-write crash, a signal or a concurrent CLI invocation must never leave a half-written file or a readable secret:
 
 - **`HeraCli.writeFileAtomic(file, data, opts?)`**: Replaces one file atomically. It writes a crypto-random sibling temp (`.<name>.<12 hex>.tmp`, opened `wx`), fsyncs it, gives it its final mode and renames it over the target. `mode` is `"preserve"` by default (the existing target's mode, or the umask default for a new file) or an explicit number such as `0o600`. `mkdir: true` (or `{ mode }`) creates the parent first, and `encoding` applies to string data. On any thrown step the temp is removed, the target is untouched and the original error is rethrown. The call is synchronous, so only SIGKILL can leave a temp behind.
-- **`HeraCli.writePair(dir, env, secret, opts?, devVars?)` / `HeraCli.stagePair(dir, opts?)` (`AtomicPairWriter`)**: Writes `.env`, `.secret.env` and, when bytes are given, `.dev.vars` as one set: either every new file lands, or the previous set stays byte-identical (bytes, mode, mtime). Files are staged in `<dir>/.eris-pull.XXXXXX/` under their final basenames, so a stage left by SIGKILL is hidden by the bare `.env` / `.secret.env` / `.dev.vars` patterns a `.gitignore` already carries. `.env` gets the umask default and the secret files `0600`. The existing set is snapshotted into the stage's `prev/` and the renames run synchronously; a failed rename rolls the earlier ones back. The result is `{ ok: true, envPath, secretPath, devVarsPath? }` or `{ ok: false, message, critical, stage? }`; `critical` means a rollback failed and the stage was kept so the operator can recover from `prev/`. SIGINT, SIGTERM and SIGHUP remove the stage and still end the process by the signal. `stagePair` creates the stage first and returns `{ commit, discard }`, so a caller can fetch the contents after the stage exists. `opts.faults` fails a named step (tests only). `HeraCli.writePairEffect({ dir, env, secret, devVars?, options? })` (also `AtomicPairWriter.write`) is the Effect form; it fails with an `ErisError` whose slug is `pair-writer-failed`, or `pair-writer-rollback-failed` for a critical result.
+- **`HeraCli.writePair(dir, env, secret, opts?, devVars?)` / `HeraCli.stagePair(dir, opts?)` (`AtomicPairWriter`)**: Writes `.env`, `.secret.env` and, when bytes are given, `.dev.vars` as one set: either every new file lands, or the previous set stays byte-identical (bytes, mode, mtime). Files are staged in `<dir>/.eris-pull.XXXXXX/` under their final basenames, so a stage left by SIGKILL is hidden by the bare `.env` / `.secret.env` / `.dev.vars` patterns a `.gitignore` already carries. `.env` gets the umask default and the secret files `0600`. The existing set is snapshotted into the stage's `prev/` and the renames run synchronously; a failed rename rolls the earlier ones back. The result is `{ ok: true, envPath, secretPath, devVarsPath? }` or `{ ok: false, message, critical, stage? }`; `critical` means a rollback failed and the stage was kept so the operator can recover from `prev/`. SIGINT, SIGQUIT (Ctrl-\\), SIGTERM and SIGHUP remove the stage and still end the process by the signal. A signal sent during the synchronous rename set does not stop it: the set is written, then the process ends by the signal ([late signals](#a-signal-that-arrives-late)). `stagePair` creates the stage first and returns `{ commit, discard }`, so a caller can fetch the contents after the stage exists. `opts.faults` fails a named step (tests only). `HeraCli.writePairEffect({ dir, env, secret, devVars?, options? })` (also `AtomicPairWriter.write`) is the Effect form; it fails with an `ErisError` whose slug is `pair-writer-failed`, or `pair-writer-rollback-failed` for a critical result.
 - **`HeraCli.swapDirAtomic({ target, files, verify })`**: Replaces a whole directory as one unit; see [below](#replacing-a-directory-swapdiratomic).
 - **`HeraCli.withDirLock` (`DirLock`)**: Takes `<dir>/.eris-lock`, a directory holding a `pid` file, and releases it when the wrapped Effect succeeds, fails, or is interrupted. A lock is reclaimed when its holder PID is dead (`isPidAlive`), fails an optional `isHolderLive?: (pid: number) => boolean` predicate on `DirLockOptions` (so a crashed daemon whose PID was recycled by the OS to an unrelated live process is treated as stale even under a large `maxAgeMs`; throwing from `isHolderLive` propagates without breaking the lock), or the lock is older than `maxAgeMs` (default 30 s). Breaking a stale lock and releasing one remove the lock only while it is still the lock observed (same directory inode, same `pid`): every removal runs under a sibling `<lock>.break` mutex, re-checks that identity before moving the directory aside, and re-reads both the moved directory's inode and `pid` file afterwards (restoring the directory on any mismatch), so a contender acting on an old observation never removes another holder's lock, and a release never removes a lock taken since. A `.break` mutex left by a process that died inside it is cleared by the next remover. Contention fails with an `ErisError` whose slug is `lock-held`.
 - **`forEachBounded` deadlines**: `deadlineMs` and `defaultDeadlineMs` are milliseconds; `deadlineEnvVar` names an env var read as integer seconds, as eris's `ERIS_BATCH_TIMEOUT` is (`60` is 60 000 ms). An unset, non-integer, zero or negative value falls back to the default (60 s).
+
+#### A signal that arrives late
+
+A signal that arrives while synchronous code runs is read on a later turn of the event loop. The writers keep their listeners for two turns after they finish, so such a signal is not dropped: with no listener of your own, the process ends by it. The write is not undone. One case still loses it: calling `process.exit()` within those two turns, for example straight after `await writePair(...)`, or as `process.exit(await runProgram(...))` around a verb that ends on a write. Set `process.exitCode` and let the process end by itself where that signal matters.
 
 ```ts
 import { HeraCli } from "@sibylline-labs/hera/cli";
@@ -333,7 +339,7 @@ export const pull = (target: string, manifest: string, policy: string) =>
 - **Files**: keys are `/`-separated paths relative to the directory. Directories are created `0700` and files `0600`. The new directory holds exactly `files`; nothing is carried over from the old one.
 - **Reading several files**: resolve `target` once (`realpathSync`) and read below the result, or a swap between two reads can mix old and new. A replaced tree stays for `graceMs` (default 10 minutes) for such a reader. A later swap removes it.
 - **The first swap over a real directory** moves it aside, then renames the link in, back to back. SIGKILL or a power cut between the two leaves nothing at `target`. The next `swapDirAtomic` on that `target` puts the old directory back before it does anything else, even if it then fails. Later swaps have no such moment.
-- **Failure, interruption, SIGINT, SIGTERM and SIGHUP** before the swap remove the staged tree and leave `target` as it was. What SIGKILL leaves behind, a later swap clears; an abandoned tree waits out `graceMs` first.
+- **Failure, interruption, SIGINT, SIGQUIT, SIGTERM and SIGHUP** before the swap remove the staged tree and leave `target` as it was. What SIGKILL leaves behind, a later swap clears; an abandoned tree waits out `graceMs` first. A synchronous `verify` can finish before the signal is read: the swap then happens, and the process ends by the signal afterwards ([late signals](#a-signal-that-arrives-late)).
 - **One run at a time**: the run holds a `DirLock` named `.<name>.swap-lock` in the parent directory, `verify` included. A second run on the same `target` fails with `lock-held`. A lock whose holder is alive is honoured for an hour.
 - **Deletes**: only `.<name>.tree.<12 hex>` entries beside `target`, and their `.link` and `.prev` forms. Do not use those names for anything else.
 
@@ -385,6 +391,20 @@ export const digestAsset = Hera.fn("Upstream.digestAsset")(function* (url: strin
 });
 ```
 
+### May a Bearer Go Here (`HeraHttp.bearerOrigin`)
+
+`bearerOrigin(url)` answers `Result<URL, HeraBearerOriginRefusal>`. It accepts `https:` on any host, and `http:` only when the WHATWG `URL.hostname` is `localhost`, `127.0.0.1` or `[::1]`. So `127.1`, `[0:0:0:0:0:0:0:1]` and `LOCALHOST` pass, because the parser rewrites them to those names, while `localhost.`, `0.0.0.0` and `[::ffff:127.0.0.1]` do not.
+
+The refusal is `"unparseable"`, `"protocol"` (not `http:` or `https:`) or `"host"` (`http:` off loopback). It is not applied to `HeraHttp.request` for you: call it before you attach a token, send to the `URL` it returns, and pass `redirect: "refuse"`. `HeraFlags.ofrep`, `HeraConfig.managedVariables` and telemetry export run it on their configured base; `HeraHttp.graphql` (with a credential) and `HeraOAuth2` run it on their own URLs.
+
+```ts
+import * as Result from "effect/Result";
+import { HeraHttp } from "@sibylline-labs/hera";
+
+export const originFor = (configured: string): URL | undefined =>
+  Result.getOrUndefined(HeraHttp.bearerOrigin(configured));
+```
+
 ### Bounded gzip Decode (`HeraHttp.gunzipBounded`)
 
 `gunzipBounded(bytes, limit)` decodes gzip through `DecompressionStream` and `readBytesBounded`,
@@ -433,7 +453,7 @@ export const DecisionRoute = Hera.publicRoute({
   method: "POST",
   path: "/device/decision",
   handler: ({ request }) =>
-    Effect.gen(function* () {
+    Hera.fn("Device.decide")(function* () {
       if (request.headers.get("origin") !== "https://dash.example") {
         return yield* Effect.fail(HeraError.forbidden());
       }
@@ -441,7 +461,7 @@ export const DecisionRoute = Hera.publicRoute({
         Effect.mapError(() => HeraError.badRequest("Invalid request", { code: "invalid_request" }))
       );
       return { user_code: String(body["user_code"] ?? "") };
-    }),
+    })(),
 });
 ```
 
@@ -583,6 +603,7 @@ export const readOrg = Hera.fn("Accounts.readOrg")(function* (accounts: Fetcher,
 - A non-2xx (other than `429`) stays `reason: "HttpStatusError"` with its `status` and bounded `body`. When that body is a JSON object with a non-empty `errors` list (Linear answers `RATELIMITED` with a 400 this way), the same bounded entries are on `graphqlErrors`, so branch on `graphqlErrors?.some((e) => e.code === "RATELIMITED")` instead of re-parsing `body`.
 - `auth` is `{ bearer: Redacted<string> }` (sent as `Authorization: Bearer <token>`) or `{ authorization: Redacted<string> }` (sent as the raw value, for example a Linear personal API key). The value is unwrapped only when the request is built, and it replaces any `authorization` in `headers`.
 - Redirects are never followed: a 3xx fails `HttpStatusError`, so the credential never reaches, and `data` never comes from, an origin other than `url`.
+- With `auth`, or an `authorization` header, a `url` that [`HeraHttp.bearerOrigin`](#may-a-bearer-go-here-herahttpbearerorigin) refuses (`http:` off loopback, say) fails `reason: "NetworkError"` with no `status`, and nothing is sent. A call with neither is not checked, and a credential under another header name is yours to check.
 - `graphqlErrors[].message` is the upstream's own text. It can echo a variable value, so log it only where that value may appear.
 
 The success value is `{ data, status, headers }`.
@@ -701,6 +722,7 @@ export const allProjects = Hera.fn("Linear.allProjects")(function* (maxPages: nu
 - **Refresh rotates.** A refresh may return a new refresh token. Persist the returned `refreshToken` before you use `accessToken`.
 - **Revoke** answers `"revoked"` on 2xx and `"already_invalid"` on 400/401 (the token no longer works, so a retry loop on it would never end). A 400/401 with `error=invalid_client` stays an `invalid_client` failure, because the endpoint rejected the client and the token may still be live. Revoke sends no client credentials unless `revokeClientAuth: true`.
 - **Redirects are never followed.** A 3xx from the token or revoke endpoint fails `upstream`, so the client secret, code and tokens are only ever sent to the configured URLs.
+- **Cleartext is refused.** A `tokenUrl` or `revokeUrl` that [`HeraHttp.bearerOrigin`](#may-a-bearer-go-here-herahttpbearerorigin) refuses (`http:` off loopback, say) fails `upstream` with `upstream: "NetworkError"` and no `status`, and nothing is sent.
 - `oauthCode` is kept only when it is a registered RFC 6749 / RFC 7009 code; any other `error` string is dropped.
 
 ```ts

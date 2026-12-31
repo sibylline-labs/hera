@@ -19,21 +19,13 @@ const H0 = [2, 3, 5, 7, 11, 13, 17, 19].map((prime) => Math.floor((Math.sqrt(pri
 
 const rotr = (x: number, n: number): number => (x >>> n) | (x << (32 - n));
 
-function utf8(text: string): Uint8Array {
-  const bytes: Array<number> = [];
-  for (const char of text) {
-    const code = char.codePointAt(0)!;
-    if (code < 0x80) bytes.push(code);
-    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
-    else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
-    else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
-  }
-  return Uint8Array.from(bytes);
-}
-
-/** SHA-256 of a string as lowercase hex, in plain JS: a run in a browser needs no `crypto` or `node:*` for it. */
+/**
+ * SHA-256 of a string's UTF-8 bytes as lowercase hex, in plain JS: a run in a browser needs no
+ * `crypto` or `node:*` for it. A lone surrogate encodes as U+FFFD, as every standard encoder does,
+ * so an id hashed here matches one another tool hashed.
+ */
 export function sha256HexSync(text: string): string {
-  const data = utf8(text);
+  const data = new TextEncoder().encode(text);
   const padded = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
   padded.set(data);
   padded[data.length] = 0x80;

@@ -103,6 +103,21 @@ describe("authority route redaction edge cases", () => {
     expectAbsent(out, upstream, "sib_live_upstreamTokenValue")
   })
 
+  // admits: algorithmic — the held credential is removed before any shape rewrite: a shape scrub
+  // run first rewrites the inner token, the exact match misses, and the affixes reach the wire.
+  it("strips a credential that wraps a credential shape whole", async () => {
+    const prefix = "zzprefix-"
+    const suffix = "-zzsuffix"
+    const cred = prefix + ["ghp", "_", "a".repeat(36)].join("") + suffix
+    const verifier = HeraAuthorityVerifier.layer({
+      verify: () => Effect.fail(refuseAuthority("grant-unknown", { what: `upstream said ${cred}`, fix: `rotate ${cred}` })),
+    })
+    const out = await guarded(cred, verifier)
+    expect(out.status).toBe(403)
+    expect(out.body.slug).toBe("grant-unknown")
+    expectAbsent(out, cred, prefix, suffix)
+  })
+
   // admits: algorithmic — a failure outside the catalogue is the typed retryable 503, not a defect.
   it("maps an uncatalogued verifier failure to the retryable 503", async () => {
     const cred = "opaque_uncatalogued_77"

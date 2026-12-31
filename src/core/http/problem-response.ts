@@ -1,3 +1,4 @@
+import { setOwn } from "../errors/field-rules.js"
 import { HeraError } from "../errors/index.js"
 import { type HeraSchemaError, isHeraSchemaError } from "../schema/index.js"
 
@@ -15,7 +16,7 @@ export function toProblemResponse(
     : error
   const headers: Record<string, string> = {}
   new Headers(init?.headers).forEach((value, key) => {
-    headers[key] = value
+    setOwn(headers, key, value)
   })
   return HeraError.toResponse(heraError, { headers })
 }

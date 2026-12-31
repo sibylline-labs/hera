@@ -263,7 +263,7 @@
     "@earendil-works/pi-schema": "1.12.0",
     "@earendil-works/pi-telemetry": "1.12.0",
     "@effect/tsgo": "0.81.1",
-    "@sibylline-labs/pragma": "2.0.0-alpha6",
+    "@sibylline-labs/pragma": "2.0.0-alpha13",
     "@total-typescript/ts-reset": "0.6.1",
     "@types/bun": "1.5.0",
     "@types/node": "^22.13.0",

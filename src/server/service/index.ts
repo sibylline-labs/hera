@@ -1,4 +1,5 @@
 export { createWorker } from "./create-worker.js"
+export { type HeraOrgVerifier, verifiedOrg } from "./verified-org.js"
 export { DurableObjectNotOwnedError, DurableObjectUnavailableError } from "./errors.js"
 export type {
   HeraClientBag,
@@ -8,11 +9,14 @@ export type {
   HeraDoorHandler,
   HeraDoorHandlers,
   HeraDoorInvocation,
+  HeraDoorOrg,
+  HeraPlatformExposure,
   HeraServiceClient,
   HeraServiceDoor,
   HeraServiceDurableObject,
   HeraServiceSpec,
   HeraServiceWorker,
+  HeraStatedDoors,
   HeraTenantDo,
   HeraTenantDoError,
 } from "./types.js"

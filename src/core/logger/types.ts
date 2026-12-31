@@ -48,6 +48,8 @@ export interface ScrubbedError {
   readonly status?: number
   readonly retryAfterSeconds?: number
   readonly cause?: unknown
+  /** The fields a `HeraError.define` class names `internal`, scrubbed; only under `errorMessages: "scrubbed"`. */
+  readonly internal?: unknown
 }
 
 /**

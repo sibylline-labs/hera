@@ -22,12 +22,12 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-/** Writes a CLI that has `defaultRunner`, `Effect`, `Fiber`, `existsSync` and `spawnSync` in scope, and answers its path. */
+/** Writes a CLI that has `defaultRunner`, `Effect`, `Fiber`, `existsSync`, `spawnSync` and `ChildProcess` in scope, and answers its path. */
 function writeCli(name: string, body: string): string {
   const file = path.join(dir, `${name}.mjs`)
   fs.writeFileSync(
     file,
-    `import { spawnSync } from "node:child_process"
+    `import { ChildProcess, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
@@ -219,6 +219,146 @@ process.kill(process.pid, "SIGTERM")`
       if (isPidAlive(pid)) process.kill(pid, "SIGKILL")
     }
   }, 40_000)
+})
+
+describe("Runner.runInteractive and a signal handled after the child's exit", () => {
+  // A terminal signals the CLI and its child together, and the CLI may handle the child's exit first.
+  // The CLI forces that order: it signals itself one event-loop turn after the child's "close".
+  const script = (signal: NodeJS.Signals, pidFile: string | undefined): string => `
+const supervised = ${JSON.stringify(pidFile ?? null)}
+if (supervised !== null) {
+  void defaultRunner.runPromise({ cmd: process.execPath, args: ["-e", ${JSON.stringify(
+    `require("node:fs").writeFileSync(process.argv[1], String(process.pid)); ${FOREVER}`
+  )}, supervised] })
+  while (!existsSync(supervised)) await new Promise((r) => setTimeout(r, 10))
+}
+let sent
+const signalled = new Promise((resolve) => { sent = resolve })
+const emit = ChildProcess.prototype.emit
+ChildProcess.prototype.emit = function (event, ...args) {
+  if (event === "close") setImmediate(() => { process.kill(process.pid, "${signal}"); sent() })
+  return emit.call(this, event, ...args)
+}
+await Effect.runPromise(defaultRunner.runInteractive({ cmd: "sh", args: ["-c", "exit 0"] }))
+// Only a CLI that is still alive a turn after the signal gets this far.
+await signalled
+await new Promise((r) => setImmediate(r))
+console.log("WENT-ON")
+process.kill(process.pid, "${signal}")
+setInterval(() => {}, 1000)`
+
+  // admits: boundary-io: signal disposition and delivery order against a child's exit are process state.
+  test.each(
+    (["SIGINT", "SIGQUIT"] as const).flatMap((signal) =>
+      [false, true].map((supervise) => ({ signal, supervise, mode: supervise ? "with" : "without" }))
+    )
+  )("$signal is the child's, $mode a supervised child; the next one ends the CLI", async ({ signal, supervise }) => {
+    const slug = `late-${signal}-${supervise}`
+    const pidFile = supervise ? path.join(dir, `${slug}.pid`) : undefined
+    const file = writeCli(slug, script(signal, pidFile))
+    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const pid = pidFile === undefined ? undefined : Number(fs.readFileSync(pidFile, "utf8"))
+    try {
+      expect({ out: run.stdout, signal: run.signal }).toEqual({ out: "WENT-ON\n", signal })
+      if (pid !== undefined) await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 5_000 })
+    } finally {
+      if (pid !== undefined && isPidAlive(pid)) process.kill(pid, "SIGKILL")
+    }
+  }, 30_000)
+})
+
+describe("a signal the CLI's own listener handles", () => {
+  // admits: boundary-io: signal listeners and delivery are process state; a child left unforwarded outlives its CLI.
+  test.each([
+    { handled: "SIGINT", fatal: "SIGTERM" },
+    { handled: "SIGQUIT", fatal: "SIGHUP" },
+    { handled: "SIGHUP", fatal: "SIGQUIT" },
+    { handled: "SIGTERM", fatal: "SIGINT" }
+  ] as const)("$handled leaves $fatal forwarded to the supervised child", async ({ handled, fatal }) => {
+    const pidFile = path.join(dir, `handled-${handled}.pid`)
+    const recordPid = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${FOREVER}`
+    const file = writeCli(
+      `handled-${handled}`,
+      `
+void defaultRunner.runPromise({ cmd: process.execPath, args: ["-e", ${JSON.stringify(recordPid)}] })
+while (!existsSync(${JSON.stringify(pidFile)})) await new Promise((r) => setTimeout(r, 10))
+await new Promise((resolve) => {
+  process.once("${handled}", () => setImmediate(resolve))
+  process.kill(process.pid, "${handled}")
+})
+console.log("WENT-ON")
+process.kill(process.pid, "${fatal}")
+setInterval(() => {}, 1000)`
+    )
+    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const pid = Number(fs.readFileSync(pidFile, "utf8"))
+    try {
+      expect({ out: run.stdout, signal: run.signal }).toEqual({ out: "WENT-ON\n", signal: fatal })
+      await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 5_000 })
+    } finally {
+      if (isPidAlive(pid)) process.kill(pid, "SIGKILL")
+    }
+  }, 30_000)
+
+  // admits: boundary-io: the forwarding and interactive listeners meet on one process; each must not count the other as the CLI's own.
+  test("SIGTERM during an interactive child beside a supervised one ends the CLI", async () => {
+    const pidFile = path.join(dir, "beside.pid")
+    const mark = path.join(dir, "beside.mark")
+    const recordPid = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${FOREVER}`
+    const file = writeCli(
+      "beside",
+      `
+void defaultRunner.runPromise({ cmd: process.execPath, args: ["-e", ${JSON.stringify(recordPid)}] })
+while (!existsSync(${JSON.stringify(pidFile)})) await new Promise((r) => setTimeout(r, 10))
+void Effect.runPromise(defaultRunner.runInteractive({ cmd: "sh", args: ["-c", ${JSON.stringify(`: > "${mark}"; exec sleep 60`)}] }))
+  .then(() => console.log("WENT-ON"))
+while (!existsSync(${JSON.stringify(mark)})) await new Promise((r) => setTimeout(r, 10))
+process.kill(process.pid, "SIGTERM")
+setInterval(() => {}, 1000)`
+    )
+    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const pid = Number(fs.readFileSync(pidFile, "utf8"))
+    try {
+      expect({ out: run.stdout, signal: run.signal }).toEqual({ out: "", signal: "SIGTERM" })
+      await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 5_000 })
+    } finally {
+      if (isPidAlive(pid)) process.kill(pid, "SIGKILL")
+    }
+  }, 30_000)
+})
+
+describe("a signal that arrives while the child starts", () => {
+  // admits: boundary-io: signal delivery against listener installation is process state.
+  // Registering a listener for the signal stalls, and the child signals its CLI as soon as it runs, so
+  // a listener installed after the spawn is always too late.
+  test.each([
+    { mode: "runInteractive", signal: "SIGTERM", ends: "exec sleep 60 >/dev/null 2>&1", expected: { out: "", signal: "SIGTERM" } },
+    { mode: "runInteractive", signal: "SIGINT", ends: "exit 5", expected: { out: "EXIT 5\n", signal: null } },
+    { mode: "runPromise", signal: "SIGTERM", ends: "exec sleep 60 >/dev/null 2>&1", expected: { out: "", signal: "SIGTERM" } }
+  ] as const)("$mode handles $signal and leaves no child", async ({ mode, signal, ends, expected }) => {
+    const pidFile = path.join(dir, `starting-${mode}-${signal}.pid`)
+    const child = `echo $$ > "${pidFile}"; kill -s ${signal.slice(3)} $PPID; ${ends}`
+    const call = mode === "runPromise" ? "defaultRunner.runPromise(spec)" : "Effect.runPromise(defaultRunner.runInteractive(spec))"
+    const file = writeCli(
+      `starting-${mode}-${signal}`,
+      `
+const on = process.on.bind(process)
+process.on = (event, listener) => {
+  if (event === "${signal}") Bun.sleepSync(500)
+  return on(event, listener)
+}
+const spec = ${JSON.stringify({ cmd: "sh", args: ["-c", child], killGraceMs: 300 })}
+console.log("EXIT " + (await ${call}).exitCode)`
+    )
+    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const pid = Number(fs.readFileSync(pidFile, "utf8"))
+    try {
+      expect({ out: run.stdout, signal: run.signal }).toEqual(expected)
+      await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 5_000 })
+    } finally {
+      if (isPidAlive(pid)) process.kill(pid, "SIGKILL")
+    }
+  }, 30_000)
 })
 
 describe("HeraTest.runner", () => {

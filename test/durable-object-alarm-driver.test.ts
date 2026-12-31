@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import { describe, expect, it } from "vitest"
 import {
@@ -245,7 +246,7 @@ describe("purgeStorage", () => {
     expect(harness.abortCalls).toEqual([])
   })
 
-  // admits: a request that awaited across the purge re-creating the emptied storage; runtime state, not a type
+  // admits: integration: a request that awaited across the purge re-creating the emptied storage; runtime state, not a type
   it("refuses every statement after the purge and re-initialises nothing", async () => {
     const { tenantDo } = make()
     await run(tenantDo.db.transactSync((tx) => tx.exec("INSERT INTO items (id) VALUES ('a')")))
@@ -261,8 +262,10 @@ describe("purgeStorage", () => {
     ]
     for (const effect of refused) {
       const exit = await Effect.runPromiseExit(effect as Effect.Effect<unknown, unknown, never>)
-      expect(exit._tag).toBe("Failure")
-      expect(JSON.stringify(exit)).toContain("Storage was purged")
+      expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : exit).toMatchObject({
+        _tag: "HeraSqlError",
+        reason: expect.stringContaining("Storage was purged"),
+      })
     }
     expect(tenantDo.isInitialized()).toBe(false)
     await expect(run(tenantDo.jobs.schedule("work", T0 + 5_000))).rejects.toThrow()

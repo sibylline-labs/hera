@@ -28,6 +28,7 @@ describe("HeraAmbientCtx & Capability Gates", () => {
     actorId: ActorId.make(`act_${ULID_BASE}`),
   }
 
+  // admits: integration — tsc over the real route helpers is the type rung; no runtime test sees a refused handler type.
   it("enforces compile-time capability gates on Hera.publicRoute, Hera.authedRoute, and Hera.tenantRoute", () => {
     const publicEffect = Effect.gen(function* () {
       const ctx = yield* HeraPublicCtx
@@ -48,15 +49,15 @@ describe("HeraAmbientCtx & Capability Gates", () => {
     const validPublic = Hera.publicRoute(publicEffect)
     const validPublicFn = Hera.publicRoute(() => publicEffect)
     const validAuthedFromPublic = Hera.authedRoute(publicEffect)
-    const validAuthed = Hera.authedRoute(authedEffect)
-    const validAuthedFn = Hera.authedRoute(() => authedEffect)
+    const validAuthed = Hera.authedRoute(tenantEffect)
+    const validAuthedFn = Hera.authedRoute(() => tenantEffect)
     const validTenant = Hera.tenantRoute(tenantEffect)
     const validTenantFn = Hera.tenantRoute(() => tenantEffect)
 
     expect(validPublic).toBe(publicEffect)
     expect(typeof validPublicFn).toBe("function")
     expect(validAuthedFromPublic).toBe(publicEffect)
-    expect(validAuthed).toBe(authedEffect)
+    expect(validAuthed).toBe(tenantEffect)
     expect(typeof validAuthedFn).toBe("function")
     expect(validTenant).toBe(tenantEffect)
     expect(typeof validTenantFn).toBe("function")
@@ -74,8 +75,11 @@ describe("HeraAmbientCtx & Capability Gates", () => {
     // @ts-expect-error HeraTenantCtx handler function cannot be passed to Hera.publicRoute
     Hera.publicRoute(() => tenantEffect)
 
-    // @ts-expect-error HeraTenantCtx effect cannot be passed to Hera.authedRoute
-    Hera.authedRoute(tenantEffect)
+    // @ts-expect-error no route provides HeraAuthedCtx, so the authedRoute gate refuses it
+    Hera.authedRoute(authedEffect)
+
+    // @ts-expect-error no route provides HeraAuthedCtx, so the authedRoute gate refuses a handler requiring it
+    Hera.authedRoute(() => authedEffect)
 
     // @ts-expect-error HeraAuthedCtx effect cannot be passed to Hera.tenantRoute
     Hera.tenantRoute(authedEffect)
@@ -404,6 +408,19 @@ export function assertPublicRouteSpecCapabilityGates(): void {
   >
   // @ts-expect-error spec-form Hera.publicRoute refuses a pre-typed HeraPublicRouteSpec<..., HeraTenantCtx>
   Hera.publicRoute(preCastTenantSpec)
+
+  // Spec-form authed routes provide HeraTenantCtx, never HeraAuthedCtx:
+  Hera.authedRoute({ name: "Spec.authedTenant", handler: () => Effect.all([tenantEffect, publicEffect, legacyCtxEffect, customEffect]) })
+
+  // @ts-expect-error spec-form Hera.authedRoute refuses a handler requiring HeraAuthedCtx
+  Hera.authedRoute({ name: "Spec.authedAuthed", handler: () => authedEffect })
+
+  // @ts-expect-error spec-form Hera.authedRoute refuses a union containing HeraAuthedCtx
+  Hera.authedRoute({ handler: () => Effect.all([tenantEffect, authedEffect]) })
+
+  const indirectAuthedSpec = { name: "Spec.indirectAuthed", handler: () => authedEffect }
+  // @ts-expect-error spec-form Hera.authedRoute refuses an indirect spec requiring HeraAuthedCtx
+  Hera.authedRoute(indirectAuthedSpec)
 
   const unknownReqEffect = null as unknown as Effect.Effect<Response, never, unknown>
   // @ts-expect-error spec-form Hera.publicRoute refuses unconstrained unknown in R

@@ -15,6 +15,10 @@
     ],
     "value-conservation": [
       {
+        "seed": 208180719,
+        "invariant": "no-phantom-money"
+      },
+      {
         "seed": 34,
         "invariant": "entries-balance"
       },

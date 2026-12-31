@@ -25,7 +25,7 @@ The words Hera's docs and code use in a particular way, in plain terms. Each ent
 - **Schema**: a description of a data shape that both checks input and gives you the TypeScript type.
 - **Decode**: check unknown input against a schema and get a typed value or an error. **Value-stripping** means the error names the field and the expected type, never the rejected value. [More](guides/schema-and-config.md#value-stripping-decoding-heraschemadecode-heraschemadecoderesult)
 - **Branded ID**: a string type the compiler keeps apart from other strings, so an order ID cannot be passed as an org ID. [More](guides/schema-and-config.md#1-branded-identifiers--eris-primitives-sibylline-labsheraschema)
-- **SRN**: a structured name for a resource, such as `srn:svc:billing`. The guides show more than one format; the `/v1` building blocks use the one linked here. [More](guides/v1-boundaries.md#1-flat-8-scheme-srn-grammar-srnwire--srnobjhttpraw1)
+- **SRN**: a structured name for a resource, such as `srn:svc:billing`. The current format is the one the `/v1` building blocks and Pragma 2.0 use, linked here; `HeraSchema.Srn` and the legacy door descriptor use older forms. [More](guides/v1-boundaries.md#1-flat-8-scheme-srn-grammar-srnwire--srnobjhttpraw1)
 - **3-state config**: a secret is `Unconfigured` (not set), `Invalid` (set but malformed) or `Valid`. [More](guides/schema-and-config.md#2-3-state-secret--keyring-configuration-sibylline-labsheraconfig)
 - **Redacted**: a wrapper that keeps a secret from printing. You unwrap it at the point of use.
 - **Keyring**: several numbered versions of one key, so that a key can be replaced while old data still opens.

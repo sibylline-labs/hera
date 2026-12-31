@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type * as Schema from "effect/Schema"
 import { decodeResult } from "../schema/index.js"
+import { bearerOrigin } from "./bearer-origin.js"
 import {
   type HeraHttpBytesRequestOptions,
   type HeraHttpBytesResponse,
@@ -163,6 +164,7 @@ export function del<S extends Schema.Top | undefined = undefined>(
 }
 
 export const HeraHttp = {
+  bearerOrigin,
   toProblemResponse,
   readRefusal,
   readReply,

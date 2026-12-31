@@ -1,9 +1,15 @@
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
+import * as Schema from "effect/Schema"
 import { describe, expect, it } from "vitest"
-import { createWorker, Hera, type HeraServiceSpec, type OrgId } from "../src/index.js"
+import { createWorker, Hera, HeraError, type HeraServiceDoor, type HeraServiceSpec, type HeraVerifiedOrg, OrgId } from "../src/index.js"
 import { SAMPLE_IDS } from "../src/testing/index.js"
+import { verifier } from "../src/server/v1/index.js"
+import { proveOrg } from "./fixtures/verified-org.js"
+import { hooks } from "./fixtures/pragma-estate/apps/acme-hooks/src/index.js"
 
-const org = SAMPLE_IDS.orgId
+const orgId = SAMPLE_IDS.orgId
+const org = proveOrg(orgId)
 
 /** A namespace that answers each lookup with the jurisdictions and name it was asked for. */
 function recordingNamespace(jurisdictions: ReadonlyArray<string> = []): DurableObjectNamespace {
@@ -71,9 +77,9 @@ describe("createWorker", () => {
   // admits: integration: the object name and jurisdiction a binding resolves to come from the spec at run time; its type carries neither
   it("addresses the org's own object in the jurisdiction the spec declares", async () => {
     const at = { env, org }
-    expect(await outcome(worker.dispatch("rpc", at, "OrdersTenant"))).toEqual({ jurisdictions: ["us"], name: `org:${org}` })
-    expect(await outcome(worker.dispatch("rpc", at, "EuTenant"))).toEqual({ jurisdictions: ["eu"], name: `org:${org}` })
-    expect(await outcome(worker.dispatch("rpc", at, "GlobalTenant"))).toEqual({ jurisdictions: [], name: `org:${org}` })
+    expect(await outcome(worker.dispatch("rpc", at, "OrdersTenant"))).toEqual({ jurisdictions: ["us"], name: `org:${orgId}` })
+    expect(await outcome(worker.dispatch("rpc", at, "EuTenant"))).toEqual({ jurisdictions: ["eu"], name: `org:${orgId}` })
+    expect(await outcome(worker.dispatch("rpc", at, "GlobalTenant"))).toEqual({ jurisdictions: [], name: `org:${orgId}` })
   })
 
   // admits: algorithmic: the refusal order of a lookup; a binding the env holds but the service does not own must not resolve
@@ -87,25 +93,89 @@ describe("createWorker", () => {
     ])
   })
 
-  // admits: algorithmic: which doors may run without an org, and that a malformed one never reaches a handler
-  it("refuses a malformed org, and a missing one on a service-binding door", async () => {
+  // admits: algorithmic: which values prove an org, for a caller tsc did not check or a cast silenced; a refused one never reaches a handler
+  it("refuses every org no verifier proved, and a missing one on a service-binding door", async () => {
     let ran = 0
     const counting = createWorker<TestEnv>()(spec, {
-      rpc: () => Effect.sync(() => ++ran),
+      rpc: (ctx) => Effect.sync(() => [ctx.org, ++ran]),
       bound: () => Effect.sync(() => ++ran),
       tick: (ctx) => Effect.sync(() => [ctx.org, ++ran]),
     })
-    const refused = (org: unknown, door: "rpc" | "bound" | "tick" = "rpc") =>
-      outcome(counting.dispatch(door, { env, org: org as OrgId }))
-    for (const malformed of ["", "acme", `org:${org}`, `${org}:run:1`, 7, undefined]) {
-      expect((await refused(malformed)) as Array<unknown>).toContain("invalid_subject")
-      expect((await refused(malformed, "tick")) as Array<unknown>).toContain("invalid_subject")
+    const refused = (given: unknown, door: "rpc" | "bound" | "tick" = "rpc") =>
+      outcome(counting.dispatch(door, { env, org: given as HeraVerifiedOrg }))
+    const Rebuilt = org.constructor as new (value: unknown) => object
+    const forged: ReadonlyArray<unknown> = [
+      orgId,
+      { orgId },
+      { ...org, orgId },
+      Object.assign(Object.create(org) as object, { orgId }),
+      Object.assign(Object.create(Object.getPrototypeOf(org) as object) as object, { orgId }),
+      new Rebuilt(orgId),
+      new Proxy(org, {}),
+      structuredClone(org),
+      "",
+      `org:${orgId}`,
+      7,
+      undefined,
+    ]
+    for (const given of forged) {
+      expect((await refused(given)) as Array<unknown>).toContain("invalid_subject")
+      expect((await refused(given, "tick")) as Array<unknown>).toContain("invalid_subject")
     }
     expect((await refused(null)) as Array<unknown>).toContain("invalid_subject")
     expect((await refused(null, "bound")) as Array<unknown>).toContain("invalid_subject")
     expect(ran).toBe(0)
-    expect(await refused(null, "tick")).toEqual([null, 1])
+    expect(await refused(org)).toEqual([orgId, 1])
+    expect(await refused(null, "tick")).toEqual([null, 2])
     expect((await outcome(worker.dispatch("tick", { env, org: null }, "OrdersTenant"))) as Array<unknown>).toContain("invalid_subject")
+  })
+
+  // admits: integration: `verifier` keeps no brand at run time, so its refusal and a payload with a malformed org must both stop short of a proof
+  it("proves an org only from a verifier that succeeded with a valid one", async () => {
+    const callerOrg = Hera.verifiedOrg(
+      verifier(
+        {
+          name: "Orders.callerOrg",
+          from: ["srn:obj:acme-orders/caller#presented"],
+          to: "srn:obj:acme-orders/caller#verified",
+          anchor: "srn:secret:acme-orders/caller-key",
+        },
+        (token: string) => (token.startsWith("signed:") ? Effect.succeed({ orgId: token.slice(7) as OrgId }) : Effect.fail(HeraError.unauthorized()))
+      )
+    )
+    const reach = (token: string) =>
+      outcome(Effect.flatMap(callerOrg(token), (proven) => worker.dispatch("rpc", { env, org: proven }, "OrdersTenant")))
+    expect(await reach(`signed:${orgId}`)).toMatchObject({ name: `org:${orgId}` })
+    expect((await reach(orgId)) as Array<unknown>).toContain("unauthorized")
+    expect((await reach("signed:acme")) as Array<unknown>).toContain("invalid_subject")
+  })
+
+  // admits: integration: an RPC method builds its tenant context from its caller's input, and an authed route with no `resolveAuth` reads that context
+  it("takes a route's proof when the route resolved its caller, not when it inherited an RPC input", async () => {
+    const handler = (ctx: { readonly verifiedOrg: HeraVerifiedOrg }) =>
+      worker.dispatch("rpc", { env, org: ctx.verifiedOrg }, "OrdersTenant")
+    const request = () => new Request("https://orders.test/")
+    const resolved = Hera.authedRoute({
+      resolveAuth: (_request, base) => ({ requestId: base.requestId, orgId, actorId: Option.none(), service: "orders" }),
+      handler,
+    })
+    expect(await (await resolved(request())).json()).toMatchObject({ name: `org:${orgId}` })
+
+    const inherited = Hera.authedRoute({ handler })
+    const laundered = await Hera.rpcMethod({
+      name: "launder",
+      service: "orders",
+      input: Schema.Struct({ orgId: OrgId }),
+      handler: () => inherited.toEffect(request()),
+    })({ orgId })
+    expect(laundered).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
+  })
+
+  // admits: integration: a published `defineService` value keeps an open webhook's and a cron's exposure at run time, so both run with no org
+  it("runs an open webhook door and a cron door without an org", async () => {
+    const at = { env: { HooksTenant: recordingNamespace(), REGION: "us" }, org: null }
+    expect(await outcome(hooks.dispatch("hook", at, { id: "dlv_1" }))).toEqual({ org: null, id: "dlv_1" })
+    expect(await outcome(hooks.dispatch("sweep", at))).toBe("us")
   })
 
   // admits: algorithmic: a client is built on first read, once per invocation, so an unread one with no binding breaks nothing
@@ -137,6 +207,18 @@ describe("createWorker", () => {
     expect(() => untyped({ ...spec, clients: { ledger: { to: "srn:svc:acme-ledger" } } }, handlers)).toThrow(/clients .*missing: ledger/)
   })
 
+  // admits: algorithmic: a widened spec or a JavaScript caller passes tsc with an open door whose exposure only the Worker's config states
+  it("throws at construction when an open door leaves out its exposure", () => {
+    const build = (door: HeraServiceDoor) => {
+      const widened: HeraServiceSpec = { name: "acme-hooks", doors: { hook: door } }
+      return () => (createWorker as unknown as (...args: ReadonlyArray<unknown>) => unknown)(widened, { hook: () => Effect.void })
+    }
+    const open = { because: "signed by its sender" }
+    expect(build({ door: "srn:door:acme-hooks/hook", open })).toThrow(/must state its `exposure` \(unstated: hook\)/)
+    expect(build({ door: "srn:door:acme-hooks/hook", open, exposure: "binding" })).not.toThrow()
+    expect(build({ door: "srn:door:acme-hooks/hook" })).not.toThrow()
+  })
+
   // admits: integration: dispatch inside rpcMethod, the documented boundary: a refusal keeps its code and a defect is scrubbed
   it("crosses an rpcMethod with its refusal's code, and a defect as unavailable", async () => {
     const call = (binding: string) =>
@@ -146,7 +228,7 @@ describe("createWorker", () => {
         handler: () => worker.dispatch("rpc", { env, org }, binding as keyof TestEnv),
       })()
     expect(await call("Foreign")).toMatchObject({ ok: false, status: 403, code: "forbidden" })
-    expect(await call("OrdersTenant")).toMatchObject({ ok: true, value: { name: `org:${org}` } })
+    expect(await call("OrdersTenant")).toMatchObject({ ok: true, value: { name: `org:${orgId}` } })
     const dying = createWorker<TestEnv>()(
       { name: "acme-notes", doors: { rpc: { door: "srn:door:acme-notes/rpc" } } },
       { rpc: () => Effect.die(new Error("token=hunter2")) }

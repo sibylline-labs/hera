@@ -36,7 +36,12 @@ export interface HeraR2S3Config {
   readonly accountId: string
   readonly bucket: string
   readonly credentials: HeraS3Credentials
-  /** Default `https://<accountId>.r2.cloudflarestorage.com` (a jurisdictional bucket overrides it). */
+  /**
+   * Default `https://<accountId>.r2.cloudflarestorage.com` (a jurisdictional bucket overrides it).
+   * Not held to `HeraHttp.bearerOrigin`: a request carries a signature over itself, never the secret
+   * key, and a local S3 server is often `http:` on a name that is not loopback. Object bytes and the
+   * signature are readable on an `http:` endpoint, so use `https:` for anything else.
+   */
   readonly endpoint?: string | undefined
   readonly timeoutMs?: number | undefined
   /** Largest `get` body read, bytes (default 32 MiB); a larger object fails `upstream_error`. */

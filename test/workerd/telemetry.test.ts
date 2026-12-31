@@ -13,13 +13,17 @@ const outDir = join(repoRoot, "data", "scratch", "workerd-telemetry")
 const SECRET = "ghp" + "_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xYz123"
 const CALLER_TRACE = "e".repeat(32)
 
+const ELSEWHERE = "https://elsewhere.test/otlp"
+
 interface Post {
+  readonly url: string
   readonly path: string
   readonly body: Record<string, unknown>
 }
 
 const posts: Array<Post> = []
 let stdio = ""
+let redirect: number | undefined
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
@@ -36,7 +40,12 @@ beforeAll(async () => {
     scriptPath: join(outDir, "telemetry-worker.js"),
     compatibilityDate: "2026-07-01",
     outboundService: async (request) => {
-      posts.push({ path: new URL(request.url).pathname, body: (await request.json()) as Record<string, unknown> })
+      // A followed 301 or 302 arrives as a bodyless GET.
+      const body = (request.method === "GET" ? {} : await request.json()) as Record<string, unknown>
+      posts.push({ url: request.url, path: new URL(request.url).pathname, body })
+      if (redirect !== undefined && request.url !== ELSEWHERE) {
+        return new Response(null, { status: redirect, headers: { location: ELSEWHERE } })
+      }
       return new Response("{}", { status: 200 })
     },
     handleRuntimeStdio(stdout, stderr) {
@@ -111,6 +120,20 @@ describe("HeraTelemetry on workerd", () => {
     const failing = await call("/error", { traceparent: `00-${CALLER_TRACE}-${"f".repeat(16)}-01` })
     expect(spans(failing.posts).length).toBeGreaterThan(0)
     expect(spans(failing.posts).map((s) => s.traceId)).not.toContain(CALLER_TRACE)
+  })
+
+  // admits: boundary-io: a telemetry payload handed to a host the sink was never configured for; only the runtime's fetch follows a redirect
+  test.each([301, 302, 307, 308])("a %i to another host makes one request and reports rejected", async (status) => {
+    await call("/reports")
+    redirect = status
+    try {
+      const { posts: sent } = await call("/warn")
+      expect(sent.map((p) => p.url)).toEqual(["https://logfire.test/v1/logs"])
+    } finally {
+      redirect = undefined
+    }
+    const reported = (await (await mf!.dispatchFetch("http://worker/reports")).json()) as Array<Json>
+    expect(reported.map((r) => [r.signal, r.outcome])).toEqual([["logs", "rejected"]])
   })
 
   // admits: a raw exception message reaching workerd's log backstop; only workerd stdio shows it

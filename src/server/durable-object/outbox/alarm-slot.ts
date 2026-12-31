@@ -26,18 +26,22 @@ export function clampAlarmAt(atMs: number, nowMs: number): number {
   return Math.max(Math.round(atMs), nowMs + 1)
 }
 
-/** The earliest of the outbox's next send, the state outbox's, the domain slot, the earliest named job and the earliest operation. */
+/**
+ * The earliest of the outbox's next send, the state outbox's, the domain slot, the earliest named job
+ * and the earliest operation. With `afterMs`, only times later than it count.
+ */
 export function computeCompositeAlarmAt(
   sqlStorage: SqlStorage,
-  ordering: HeraOutboxOrdering
+  ordering: HeraOutboxOrdering,
+  afterMs = -Infinity
 ): number | null {
   const times = [
     readNextOutboxRetryAt(sqlStorage, ordering),
     readNextStateOutboxRetryAt(sqlStorage),
     readDomainAlarmAt(sqlStorage),
     readEarliestJobAt(sqlStorage),
-    readNextOperationAt(sqlStorage),
-  ].filter((at): at is number => at !== null)
+    readNextOperationAt(sqlStorage, afterMs),
+  ].filter((at): at is number => at !== null && at > afterMs)
   return times.length === 0 ? null : Math.min(...times)
 }
 

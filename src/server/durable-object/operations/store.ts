@@ -118,12 +118,15 @@ export function readDueOperations(sql: SqlStorage, nowMs: number, limit: number)
 }
 
 /** When a pending operation is next due or a completed one expires, whichever is first; `null` when neither is to come. */
-export function readNextOperationAt(sql: SqlStorage): number | null {
+export function readNextOperationAt(sql: SqlStorage, afterMs = -Infinity): number | null {
+  const after = Math.max(afterMs, Number.MIN_SAFE_INTEGER)
   const at = rows(
     sql,
     `SELECT min(at) AS at FROM (
-       SELECT min(next_attempt_at) AS at FROM _hera_operations WHERE status = 'pending'
-       UNION ALL SELECT min(expires_at) FROM _hera_operations WHERE expires_at IS NOT NULL)`
+       SELECT min(next_attempt_at) AS at FROM _hera_operations WHERE status = 'pending' AND next_attempt_at > ?
+       UNION ALL SELECT min(expires_at) FROM _hera_operations WHERE expires_at IS NOT NULL AND expires_at > ?)`,
+    after,
+    after
   )[0]?.at
   return typeof at === "number" && Number.isFinite(at) ? at : null
 }

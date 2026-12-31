@@ -68,8 +68,8 @@ export function* pay(context: DstContext<undefined>, book: Book, env: ValueConse
     if (answer.status === "accepted") ledger.setMeta("transfer-of", answer.transfer.id, message.id);
     yield;
   }
-  if (answer?.status === "refused") releasePay(book, message.id);
-  else if (answer?.status === "no-answer" && rail.findTransfer(key) === undefined) releasePay(book, message.id);
+  // Release only while the rail holds nothing under the key: another copy may have sent since this one asked.
+  if (answer !== undefined && answer.status !== "accepted" && rail.findTransfer(key) === undefined) releasePay(book, message.id);
   yield* follow(book, rail, env);
   return ledger.meta<PayMeta>("pay", message.id)!.state;
 }

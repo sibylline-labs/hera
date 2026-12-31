@@ -355,6 +355,12 @@ describe("@sibylline-labs/hera/http — whole-exchange timeout, maxBytes streami
     }
   });
 
+  // admits: boundary-io: the header name comes from the caller's init; assigning __proto__ set the record's prototype and lost the header.
+  it("toProblemResponse keeps a header named __proto__", () => {
+    const res = toProblemResponse(HeraError.notFound("missing"), { headers: [["__proto__", "h"]] });
+    expect(res.headers.get("__proto__")).toBe("h");
+  });
+
   it("preserves toProblemResponse and constants", async () => {
     expect(DEFAULT_MAX_RESPONSE_BYTES).toBe(64 * 1024);
     expect(DEFAULT_HTTP_TIMEOUT_MS).toBe(10_000);

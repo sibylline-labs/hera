@@ -1,12 +1,11 @@
 import type { TelemetryLogCapture } from "../telemetry/capture.js"
 import type { AmbientCorrelation } from "./ambient.js"
 import { SPAN_ID, TRACE_ID } from "../telemetry/traceparent.js"
-import { isSecretKey, scrubInternal, scrubLogString } from "./redaction.js"
+import { scrubLogMetadata, scrubLogString } from "./redaction.js"
 import {
   type InternalLoggerState,
   type LogEntry,
   type LogLevel,
-  REDACTED_VALUE,
   RESERVED_LOG_KEYS,
 } from "./types.js"
 
@@ -105,18 +104,10 @@ function safePinned(
 
 function scrubFields(
   state: InternalLoggerState,
-  fields: Readonly<Record<string, unknown>>,
-  out: Record<string, unknown>
-): void {
-  const seen = new WeakSet<object>()
-  for (const [k, v] of Object.entries(fields)) {
-    if (RESERVED_LOG_KEYS.has(k)) {
-      continue
-    }
-    out[scrubLogString(k, state.rules)] = isSecretKey(k, state.rules)
-      ? REDACTED_VALUE
-      : scrubInternal(v, state.whitelist, 1, seen, state.rules)
-  }
+  fields: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+  const entries = Object.entries(fields).filter(([k]) => !RESERVED_LOG_KEYS.has(k))
+  return scrubLogMetadata(Object.fromEntries(entries), { ...state.rules, whitelistedErrorCodes: state.whitelist })
 }
 
 /** Hands the entry to the invocation's capture, then to the sink unless the capture replaces it. */
@@ -152,21 +143,21 @@ function writeEntry(
   }
 
   // Pinned fields are scrubbed on their own, so a call whose fields cannot be read still writes them.
-  let pinned: Record<string, unknown> = {}
+  let pinned: Record<string, unknown>
   try {
-    scrubFields(state, { ...state.pinnedFields, ...options.pinned }, pinned)
+    pinned = scrubFields(state, { ...state.pinnedFields, ...options.pinned })
   } catch {
     pinned = safePinned(state, options)
   }
 
-  let fields: Record<string, unknown> = {}
+  let fields: Record<string, unknown>
   try {
     // Reading the call's fields runs its getters and Proxy traps, so it sits inside the guard.
     const call =
       options.callCorrelation === true && metadata !== undefined
         ? takeCallCorrelation(metadata, slots)
         : (metadata ?? {})
-    scrubFields(state, { ...ambient.fields, ...state.boundFields, ...call }, fields)
+    fields = scrubFields(state, { ...ambient.fields, ...state.boundFields, ...call })
   } catch {
     fields = { log_error: "unserializable_metadata" }
   }

@@ -20,9 +20,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AtomicPairWriter, type PairStep, writePair } from "../src/cli/fs/index.js";
 import { ErisError } from "../src/cli/errors/index.js";
+
+import { isPidAlive } from "../src/cli/fs/lock-helpers.js";
 
 const REPO = resolve(import.meta.dirname, "..");
 const HOLD = join(REPO, "test", "fixtures", "pair-writer-hold.ts");
@@ -266,7 +268,7 @@ describe("AtomicPairWriter.write (Effect)", () => {
 /** Starts the hold fixture and resolves once the write is parked at `step`. */
 async function holdWriteAt(
   step?: PairStep,
-  opts: { devVars?: boolean; siblingListener?: boolean; settlingListener?: boolean } = {},
+  opts: { devVars?: boolean; siblingListener?: boolean; settlingListener?: boolean; child?: "first" | "last" } = {},
 ) {
   const argv = [
     HOLD,
@@ -275,6 +277,7 @@ async function holdWriteAt(
     ...(opts.devVars ? ["--dev-vars"] : []),
     ...(opts.siblingListener ? ["--sibling-listener"] : []),
     ...(opts.settlingListener ? ["--settling-listener"] : []),
+    ...(opts.child ? [`--child-${opts.child}`] : []),
   ];
   const child = spawn("bun", argv, { cwd: REPO, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
@@ -325,6 +328,18 @@ describe("writePair: a signal mid-write", () => {
     expect(stages()).toEqual([]);
   });
 
+  // admits: boundary-io: a signal missing from the stage guard strands plaintext secret bytes; only a real signal shows it.
+  it("SIGQUIT with the secret staged: the process dies by the signal, the pair is intact, no stage is left", async () => {
+    seedPair();
+    const { child, exited } = await holdWriteAt("write-secret");
+    expect(filesUnder(join(dir, stages()[0] ?? ""))).toContain(".secret.env");
+    child.kill("SIGQUIT");
+    const { code, signal } = await exited;
+    expect(signal ?? String(code)).toBe("SIGQUIT");
+    expectPreviousPair();
+    expect(stages()).toEqual([]);
+  });
+
   // admits: boundary-io: a write left running on a deleted stage strands plaintext secret bytes if the exit is skipped.
   it("SIGTERM with a sibling listener: the stage is removed and the process still ends by the signal's exit", async () => {
     seedPair();
@@ -334,6 +349,41 @@ describe("writePair: a signal mid-write", () => {
     const { code, signal } = await exitWithin(exited, () => child.kill("SIGKILL"));
     expect(signal === "SIGTERM" || code === 143).toBe(true);
     expectPreviousPair();
+    expect(stages()).toEqual([]);
+  });
+
+  // admits: boundary-io: the stage guard and child forwarding each taking the other for a host listener orphans the child.
+  it.each(["first", "last"] as const)(
+    "SIGTERM with a supervised child started %s: the child ends, no stage is left, the process dies by the signal",
+    async (order) => {
+      seedPair();
+      const { child, exited } = await holdWriteAt(undefined, { child: order });
+      const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+      expect(isPidAlive(pid)).toBe(true);
+      child.kill("SIGTERM");
+      try {
+        expect((await exitWithin(exited, () => child.kill("SIGKILL"))).signal).toBe("SIGTERM");
+        await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 3000 });
+      } finally {
+        if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+      }
+      expectPreviousPair();
+      expect(stages()).toEqual([]);
+    },
+  );
+
+  // admits: boundary-io: with a host listener the child is left to the exit handler, which only a real exit runs.
+  it("SIGTERM with a supervised child and a host listener: exit 143, the child ends, no stage is left", async () => {
+    seedPair();
+    const { child, exited } = await holdWriteAt(undefined, { child: "first", siblingListener: true });
+    const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+    child.kill("SIGTERM");
+    try {
+      expect((await exitWithin(exited, () => child.kill("SIGKILL"))).code).toBe(143);
+      await vi.waitFor(() => expect(isPidAlive(pid)).toBe(false), { timeout: 3000 });
+    } finally {
+      if (isPidAlive(pid)) process.kill(pid, "SIGKILL");
+    }
     expect(stages()).toEqual([]);
   });
 
@@ -348,6 +398,42 @@ describe("writePair: a signal mid-write", () => {
     expect(signal === "SIGTERM" || code === 143).toBe(true);
     expect(out).not.toContain("completed");
     expect(stages()).toEqual([]);
+  });
+
+  // admits: boundary-io: a signal dropped at guard release exits 0; only a real process shows it, and only node's poll phase separates two loop turns from one.
+  it.each(["bun", "node"] as const)(
+    "SIGINT inside the rename set, under %s: the write completes and the process ends by the signal",
+    (runtime) => {
+      writeFileSync(join(dir, ".env"), "OLD=1\n");
+      const flags = [dir, "rename-plain", "--self-signal=SIGINT", "--in-io"];
+      // node gets a bundle on stdin: it cannot resolve the sources' `.js` specifiers.
+      const run =
+        runtime === "bun"
+          ? spawnSync("bun", [HOLD, ...flags], { cwd: REPO, encoding: "utf8" })
+          : spawnSync(process.execPath, ["--input-type=module", "-", ...flags], {
+              cwd: REPO,
+              encoding: "utf8",
+              input: spawnSync("bun", ["build", HOLD, "--target=node"], { cwd: REPO, encoding: "utf8" }).stdout,
+            });
+      expect({ signal: run.signal, status: run.status }).toEqual({ signal: "SIGINT", status: null });
+      expect(readFileSync(join(dir, ".env"), "utf8")).toBe("NEW=2\n");
+      expect(readdirSync(dir).filter((name) => name.startsWith(".eris-pull."))).toEqual([]);
+    },
+  );
+
+  // admits: boundary-io: a `once` listener is gone before a later Hera listener runs, which then re-raises and kills the host's shutdown.
+  it("SIGINT inside the rename set with a host `once` listener: the host's shutdown finishes", () => {
+    const argv = [HOLD, dir, "rename-plain", "--self-signal=SIGINT", "--once-listener"];
+    const run = spawnSync("bun", argv, { cwd: REPO, encoding: "utf8" });
+    expect({ signal: run.signal, status: run.status }).toEqual({ signal: null, status: 0 });
+    expect(run.stdout).toContain("cleanup done\n");
+  });
+
+  // admits: integration: detaching late stacks listeners across writes awaited back to back, and node warns at eleven.
+  it("back-to-back writes leave at most one released guard's listeners", async () => {
+    const before = process.listenerCount("SIGINT");
+    for (let i = 0; i < 12; i++) await writePair(dir, "A=1\n", "S=1\n");
+    expect(process.listenerCount("SIGINT") - before).toBeLessThanOrEqual(1);
   });
 
   // admits: boundary-io: a staged name the bare gitignore patterns miss, exposing plaintext after SIGKILL; only git can judge it.

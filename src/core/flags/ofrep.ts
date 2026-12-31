@@ -11,15 +11,17 @@
  *    the flags held with that ETag. Logfire's ETag is per context, so it is held per context.
  *  - `staleIfErrorMs` is off by default. Set, a read that is `unreachable` or `rejected` answers the
  *    context's last good flags until that age, marked `stale`, and writes no fallback line.
- *  - The token goes only to `base`: a missing or blank `base` answers `unconfigured` and never
- *    fetches, and no token or body reaches a reason.
+ *  - The token goes only to `base`: a missing or blank `base`, or one `bearerOrigin` refuses (`http:`
+ *    off loopback), answers `unconfigured` and never fetches, and no token or body reaches a reason. A
+ *    redirect is never followed: it is `rejected`, so no other host can answer a flag.
  *  - All state lives in the returned reader; `ofrep()` itself does no I/O.
  */
 
-import { Redacted } from "effect"
+import { Redacted, Result } from "effect"
 import * as Effect from "effect/Effect"
 import { HERA_CACHE_DEFAULT_MAX_ENTRIES } from "../cache/index.js"
 import { lastGoodCache, outageOf } from "../config/last-good.js"
+import { bearerOrigin } from "../http/bearer-origin.js"
 import { request } from "../http/client.js"
 import { contextFromKey, contextKey, decodeBulk, requestBody } from "./ofrep-wire.js"
 import { fromSource } from "./reader.js"
@@ -37,14 +39,13 @@ interface Held {
 }
 
 export function ofrep(options: HeraOfrepOptions): HeraFlagReader {
-  const trimmedBase = options.base?.trim().replace(/\/+$/, "")
-  const base = trimmedBase ? trimmedBase : undefined
+  const base = options.base?.trim().replace(/\/+$/, "") ?? ""
   const ttlMs = options.ttlMs ?? FLAGS_DEFAULT_TTL_MS
   const timeoutMs = options.timeoutMs ?? FLAGS_DEFAULT_TIMEOUT_MS
   const maxContexts = options.maxContexts ?? HERA_CACHE_DEFAULT_MAX_ENTRIES
   const token = options.token
   const warnOptions = { warnWindowMs: ttlMs, maxContexts }
-  if (token === undefined || base === undefined) {
+  if (token === undefined || Result.isFailure(bearerOrigin(base))) {
     return fromSource(() => Effect.succeed(UNCONFIGURED), warnOptions)
   }
 
@@ -74,6 +75,8 @@ export function ofrep(options: HeraOfrepOptions): HeraFlagReader {
       },
       body: JSON.stringify(requestBody(ctx)),
       timeoutMs,
+      // Never followed: another host's body would be read as Logfire's answer. A 304 also fails here, status kept.
+      redirect: "manual",
       fetch: options.fetch,
     }).pipe(
       Effect.map((res): HeraFlagSnapshot => {

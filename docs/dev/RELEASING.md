@@ -19,7 +19,22 @@ While `@sibylline-labs/hera` is on `0.x`:
 
 ## Cutting a release
 
-From a clean checkout of `sibylline-labs/hera` on `main`:
+Cut the changelog heading first, in a change that lands before the tag, so the tagged tree
+(and the `CHANGELOG.md` in the npm tarball) names its own version:
+
+1. In [CHANGELOG.md](../../CHANGELOG.md), put `## [X.Y.Z] - YYYY-MM-DD` directly under
+   `## [Unreleased]`, so every entry now sits under the new version and `[Unreleased]` is empty.
+2. Keep under `[Unreleased]` only entries that the tagged commit does not contain.
+3. Merge it, then tag that commit or a later one that adds nothing to the release.
+
+**Who, and which number.** The maintainer who pushes the tag writes the heading; a feature change only adds its
+entry under `[Unreleased]`. The number follows the [stability policy](#0x-stability-policy) applied to those
+entries: a **Breaking** or `### Removed` entry takes the next minor (`0.x.0`), anything else the next patch.
+
+`release.yml` does not read the changelog (the GitHub release notes are generated), so nothing
+fails if this step is missed. A pre-release tag gets no heading of its own.
+
+Then, from a clean checkout of `sibylline-labs/hera` on `main`:
 
 ```bash
 git tag v0.2.1 && git push origin v0.2.1

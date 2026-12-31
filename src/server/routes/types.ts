@@ -2,12 +2,11 @@ import type * as Effect from "effect/Effect"
 import type * as Layer from "effect/Layer"
 import type * as Option from "effect/Option"
 import type * as Schema from "effect/Schema"
+import type { HeraVerifiedOrg } from "../../core/authority/verified-org.js"
 import type {
   HeraActorKind,
-  HeraAuthedCtx,
   HeraCtx,
   HeraCtxShape,
-  HeraPublicCtx,
   HeraTenantCtx,
   HeraTenantCtxShape,
 } from "../../core/context/index.js"
@@ -22,6 +21,13 @@ import type {
   OrgId,
   RequestId,
 } from "../../core/schema/index.js"
+import type {
+  HeraAuthedRouteAllowedEnv,
+  HeraAuthedRouteEnv,
+  HeraPublicRouteAllowedEnv,
+  HeraPublicRouteEnv,
+  HeraTenantRouteEnv,
+} from "./env.js"
 
 /**
  * Structured, redacted log record emitted when an unhandled defect (`Cause.die`
@@ -128,6 +134,12 @@ export interface HeraAuthedRouteContext<
   > {
   readonly tenant: HeraTenantCtxShape
   readonly orgId: OrgId
+  /**
+   * Proof of `orgId`, for a `Hera.createWorker` `dispatch`. It proves no org, so `dispatch` refuses
+   * it, when neither `resolveAuth` nor the invocation's `tenant` named the tenant: an ambient
+   * `HeraTenantCtx` can come from an RPC method, which reads it from its caller's input.
+   */
+  readonly verifiedOrg: HeraVerifiedOrg
   readonly actorId: Option.Option<ActorId>
   readonly actorKind: HeraActorKind | undefined
   readonly scopes: ReadonlyArray<string>
@@ -147,18 +159,6 @@ export interface HeraRouteInvokeOptions<R = never> {
   /** `"external"` (default) ignores the caller's `traceparent`; `"internal"` (a trusted binding) parents under it. */
   readonly trace?: HeraTelemetrySource | undefined
 }
-
-/**
- * Compile-time capability filter for `Hera.publicRoute` spec handlers: allows any Effect
- * requirement `R` (`never`, `HeraPublicCtx`, `HeraCtx`, or custom `invokeOptions.layer` services)
- * except `HeraAuthedCtx`, `HeraTenantCtx`, and unconstrained `unknown`.
- */
-export type HeraPublicRouteAllowedEnv<R> =
-  0 extends 1 & R
-    ? R
-    : [unknown] extends [R]
-      ? never
-      : Exclude<R, HeraAuthedCtx | HeraTenantCtx>
 
 /**
  * Declarative specification for `Hera.publicRoute`.
@@ -251,7 +251,7 @@ export interface HeraAuthedRouteSpec<
   ) => Effect.Effect<
     A,
     E,
-    R
+    R & HeraAuthedRouteAllowedEnv<R>
   >
 }
 
@@ -283,6 +283,10 @@ export interface HeraRoute<A = unknown, R = never> {
   >
 }
 
-export type HeraPublicRouteEnv = HeraPublicCtx
-export type HeraAuthedRouteEnv = HeraPublicCtx | HeraAuthedCtx
-export type HeraTenantRouteEnv = HeraPublicCtx | HeraTenantCtx
+export type {
+  HeraAuthedRouteAllowedEnv,
+  HeraAuthedRouteEnv,
+  HeraPublicRouteAllowedEnv,
+  HeraPublicRouteEnv,
+  HeraTenantRouteEnv,
+}

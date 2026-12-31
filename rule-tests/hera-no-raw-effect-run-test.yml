@@ -13,6 +13,35 @@ valid:
       output: HealthSchema,
       handler: () => getHealth(),
     });
+  - |
+    import { Effect } from "effect";
+    import { Hera } from "@sibylline-labs/hera";
+    export const carry = Hera.fn("Bridge.carry")(function* () {
+      return yield* Effect.context<never>();
+    });
+  - |
+    import { Effect } from "effect";
+    export const program = Effect.provide(Effect.succeed(1), layer);
+  - |
+    import { Effect } from "effect";
+    export type Runner = typeof Effect.runPromise;
+  - |
+    import type { runSync } from "effect/Effect";
+    import { type runFork } from "effect/Effect";
+    export type { runPromise } from "effect/Effect";
+  - |
+    import * as Eff from "effect/Effect";
+    export type Runner = typeof Eff.runPromise;
+    export type Sync = typeof Eff["runSync"];
+  - |
+    import * as Eff from "other";
+    export const run = (x) => Eff.runPromise(x);
+  - |
+    const { runPromise } = runner;
+    export const table = { runPromise: Effect.map };
+  - |
+    import { Effect } from "effect";
+    export const pick = (name, x) => [Effect[name](x), Effect["map"](x)];
 invalid:
   - |
     import { Effect } from "effect";
@@ -34,3 +63,127 @@ invalid:
     export async function exitHandler() {
       return await Effect.runPromiseExit(Effect.succeed("done"));
     }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runPromiseWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runSyncWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runForkWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runCallbackWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runPromiseExitWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function bridge(ctx) {
+      return Effect.runSyncExitWith(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export const run = (ctx) => Effect.runPromiseWith(ctx);
+  - |
+    import { Effect } from "effect";
+    export function typed(ctx) {
+      return Effect.runForkWith<Db>(ctx)(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export const typedPlain = () => Effect.runPromise<number, never>(Effect.succeed(1));
+  - |
+    import { Effect } from "effect";
+    export function callback() {
+      Effect.runCallback(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export function syncExit() {
+      return Effect.runSyncExit(Effect.succeed(1));
+    }
+  - |
+    import { Effect } from "effect";
+    export async function load(x) {
+      return await Effect.runPromise<number>(x);
+    }
+  - |
+    import { Effect } from "effect";
+    export async function carry(ctx, x) {
+      const a = await Effect.runPromiseWith<Db>(ctx)(x);
+      return a;
+    }
+  - |
+    import { Effect } from "effect";
+    export const fire = (x) => void Effect.runPromise<number>(x);
+  - |
+    import { Effect } from "effect";
+    export const sum = (x) => 1 + Effect.runSync<number>(x);
+  - |
+    import { Effect } from "effect";
+    export const run = (x) =>
+      Effect
+        // boundary
+        .runPromise(x);
+  - |
+    import { Effect } from "effect";
+    export const piped = (x) => x.pipe(Effect.runPromise);
+  - |
+    import * as Eff from "effect/Effect";
+    export const run = (x) => Eff.runPromise(x);
+  - |
+    import { Effect as E } from "effect";
+    E.runFork(E.succeed(1));
+  - |
+    import * as F from "effect";
+    F.Effect.runSync(F.Effect.succeed(1));
+  - |
+    import { runPromise } from "effect/Effect";
+  - |
+    import { map, runSync as rs } from "effect/Effect";
+  - |
+    export { runFork } from "effect/Effect";
+  - |
+    import { "runPromise" as r } from "effect/Effect";
+  - |
+    export const run = (x) => Effect["runPromise"](x);
+  - |
+    import * as Eff from "effect/Effect";
+    export const bridge = (c) => Eff['runPromiseWith'](c);
+  - |
+    export const run = (x) => Effect[`runSyncExit`](x);
+  - |
+    const { runPromise } = Effect;
+  - |
+    import * as Eff from "effect/Effect";
+    const { runSync: rs } = Eff;
+  - |
+    const { runFork = fallback } = Effect;
+  - |
+    const { "runCallback": run } = Effect;
+  - |
+    let runPromise;
+    ({ runPromise } = Effect);
+  - |
+    export function f({ runPromise } = Effect) {}
+  - |
+    export const f = ({ runPromise } = Effect) => 1;
+  - |
+    const { runPromise } = await import("effect/Effect");
+  - |
+    const E = await import("effect/Effect");
+    E.runPromise(x);
+  - |
+    (await import("effect/Effect")).runPromise(x);

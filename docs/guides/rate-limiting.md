@@ -1,6 +1,6 @@
 # Rate Limiting (`HeraRateLimit`)
 
-`HeraRateLimit` (`src/core/rate-limit/`, `src/server/rate-limit/`, exported from `@sibylline-labs/hera` and `@sibylline-labs/hera/server`) is one token bucket with three places to keep it, plus a keyed, bounded map of them. Every limiter refuses with the catalog code `rate_limited` (HTTP 429) and a `retryAfter` in whole seconds, rounded up and never below 1, so a route boundary answers with `Retry-After` and `retry_after` without extra code ([ERRORS.md](../ERRORS.md)).
+`HeraRateLimit` (`src/core/rate-limit/`, `src/server/rate-limit/`, exported from `@sibylline-labs/hera`, `@sibylline-labs/hera/server` and, without `sqlStore` and `binding`, `@sibylline-labs/hera/core`) is one token bucket with three places to keep it, plus a keyed, bounded map of them. Every limiter refuses with the catalog code `rate_limited` (HTTP 429) and a `retryAfter` in whole seconds, rounded up and never below 1, so a route boundary answers with `Retry-After` and `retry_after` without extra code ([ERRORS.md](../ERRORS.md)).
 
 | Member | Keeps the bucket | Returns | Use it for |
 |---|---|---|---|
@@ -12,11 +12,21 @@
 
 A limit is `{ capacity, refillPerSecond }`: a bucket holds at most `capacity` tokens and refills continuously. A key never held starts full. A spend larger than `capacity` can never be admitted, so `memory` and `sqlStore` die with a `RangeError` for it rather than refuse.
 
+Outside workerd (a bun or Node script), import from `/core`: the root and `/server` import `cloudflare:workers`. `/core` holds `bucket`, `memory`, `keyed` and `refusal`.
+
+```ts
+import { HeraRateLimit } from "@sibylline-labs/hera/core"
+
+const polite = HeraRateLimit.memory({ capacity: 10, refillPerSecond: 1 })
+```
+
 ---
 
 ## 1. Pure arithmetic: `bucket`
 
-`refill`, `waitMs`, `take` and `drained` are pure arithmetic. A clock reading earlier than the bucket's stamp neither adds nor removes tokens, and `tokens` may go negative: a drained bucket pays its debt back before it admits again.
+`refill`, `waitMs`, `take`, `give` and `drained` are pure arithmetic. A clock reading earlier than the bucket's stamp neither adds nor removes tokens, and `tokens` may go negative: a drained bucket pays its debt back before it admits again.
+
+`give(bucket, tokens, now)` hands tokens back, for a spend that reserved more than it used: it refills to `now`, adds `tokens`, and never lifts the bucket above `capacity`. At the bucket's own stamp, `give(take(b, n), n, b.updatedAt)` restores `b` (up to floating-point rounding for fractional counts). `tokens` may be zero or larger than `capacity`; a negative or non-finite `tokens` throws `RangeError`.
 
 ```ts
 import { HeraRateLimit } from "@sibylline-labs/hera"
@@ -26,7 +36,8 @@ const perToken = HeraRateLimit.bucket({ capacity: 600, refillPerSecond: 10 })
 const now = Date.now()
 const current = perToken.refill(undefined, now) // { tokens: 600, updatedAt: now }
 const wait = perToken.waitMs(current) // 0: admitted
-const next = perToken.take(current)
+const next = perToken.take(current, 50) // reserve the worst case
+const settled = perToken.give(next, 50 - 12, Date.now()) // 12 were used: refund the rest
 const exhausted = perToken.drained(30, now) // next token in exactly 30 s
 
 // The refusal every limiter raises, for a wait you computed yourself.
@@ -164,17 +175,17 @@ export const spend = Hera.fn("Gates.spend")(function* (orgId: string) {
 
 ```ts
 import * as Effect from "effect/Effect"
-import { HeraRateLimit } from "@sibylline-labs/hera"
+import { Hera, HeraRateLimit } from "@sibylline-labs/hera"
 import { HeraTest } from "@sibylline-labs/hera/testing"
 
 const limiter = HeraRateLimit.memory({ capacity: 1, refillPerSecond: 1 })
 
 export const refills = HeraTest.runTest(
-  Effect.gen(function* () {
+  Hera.fn("Limiter.refills")(function* () {
     yield* limiter.take()
     yield* HeraTest.advanceClock("1 second")
     yield* limiter.take() // admitted: one token refilled
-  }),
+  })(),
   HeraTest.layer()
 )
 ```

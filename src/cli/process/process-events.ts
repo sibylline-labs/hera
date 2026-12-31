@@ -26,3 +26,26 @@ export function onProcessSignal(
   const emitter: NodeJS.EventEmitter = process;
   emitter.on(sig, listener);
 }
+
+const heraListeners = new WeakSet<ProcessSignalListener>();
+
+/** `onProcessSignal` for Hera's own cleanup listeners, which `hasHostListener` does not count. */
+export function onHeraSignal(sig: NodeJS.Signals, listener: ProcessSignalListener): void {
+  heraListeners.add(listener);
+  onProcessSignal(sig, listener);
+}
+
+/**
+ * `onHeraSignal` ahead of the listeners already there, so a host's `once` listener is still
+ * installed, and counted, when Hera's runs.
+ */
+export function prependHeraSignal(sig: NodeJS.Signals, listener: ProcessSignalListener): void {
+  heraListeners.add(listener);
+  const emitter: NodeJS.EventEmitter = process;
+  emitter.prependListener(sig, listener);
+}
+
+/** Whether a listener that did not come from `onHeraSignal` is installed for `sig`. */
+export function hasHostListener(sig: NodeJS.Signals): boolean {
+  return process.listeners(sig).some((listener) => !heraListeners.has(listener));
+}

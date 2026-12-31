@@ -6,6 +6,7 @@ import {
   renderFailureBlock,
   scrubFreeText,
 } from "../src/cli/errors/index.js";
+import { expectLinearTime } from "./fixtures/linear-time.js";
 import { AWS_EXAMPLE_KEY, GITHUB_TOKEN_A, JWT_HS256 } from "./fixtures/provider-tokens.js";
 
 const ORG = "01HZY3N8Q2W5K7M9P1R3T5V7X9";
@@ -147,12 +148,10 @@ describe("registerTokenPrefixes", () => {
   // admits: algorithmic: catastrophic backtracking on long runs with registered prefixes and markers;
   // linear-time regex execution is invisible to static types.
   test.each([
-    `acme_${"a".repeat(69)}!`.repeat(800),
-    `acme_${ORG}_${SHORT_SLACK}_${SHORT_GH}_TAIL99 `.repeat(600),
-  ])("a 60 KB adversarial registered-prefix input scrubs in under 200 ms (%#)", (raw) => {
-    const start = performance.now();
-    scrubFreeText(raw);
-    expect(performance.now() - start).toBeLessThan(200);
+    (k: number) => `acme_${"a".repeat(69)}!`.repeat(800 * k),
+    (k: number) => `acme_${ORG}_${SHORT_SLACK}_${SHORT_GH}_TAIL99 `.repeat(600 * k),
+  ])("a 60 KB adversarial registered-prefix input scrubs in linear time (%#)", (build) => {
+    expectLinearTime(build, scrubFreeText);
   });
 
   // admits: algorithmic: a registered shape cutting a credential a built-in class takes whole, so

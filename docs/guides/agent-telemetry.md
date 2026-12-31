@@ -99,6 +99,7 @@ telemetry.invokeAgent({
 | A span still open at a flush | Its ended GenAI children are held to the next flush, when its own fate is known; spans dropped by earlier flushes are remembered (up to `4 × maxBufferedSpans`) so a later child re-parents past them |
 | Logfire unreachable or refusing | The batch is dropped and reported to `onExport` as `unreachable` or `rejected`; nothing throws into the agent |
 | `baseUrl` or `token` missing | `unconfigured`: nothing is sent, and no default host is used |
+| `baseUrl` that [`HeraHttp.bearerOrigin`](cli-and-http.md#may-a-bearer-go-here-herahttpbearerorigin) refuses (`http:` off loopback) | `rejected`: nothing is sent |
 | Encoding throws | `unserializable`: the batch is dropped |
 | Every GenAI span of a flush refused by a full buffer | `overflowed`: nothing is posted, and `dropped` counts them |
 

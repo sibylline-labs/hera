@@ -87,6 +87,14 @@ describe("HeraFlags.ofrep", () => {
       "a slash-only base",
       (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "///", fetch }),
     ],
+    [
+      "a cleartext base off loopback",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "http://example.com", fetch }),
+    ],
+    [
+      "a base with no scheme",
+      (fetch) => HeraFlags.ofrep({ token: Redacted.make(TOKEN), base: "example.com", fetch }),
+    ],
   ])("%s with a token answers unconfigured and never calls fetch", async (_label, build) => {
     const fake = fakeFetch(logfire)
     const flags = build(fake.fetch)
@@ -102,6 +110,15 @@ describe("HeraFlags.ofrep", () => {
     expect(JSON.stringify([value, lines])).not.toContain(TOKEN)
     expect(fake.calls).toEqual([])
   })
+
+  // admits: boundary-io: a base check that refuses every http: URL, which stops a local Logfire stand-in; the host is a runtime string
+  it.each(["http://localhost:4318", "http://127.0.0.1:4318", "http://[::1]:4318"])("reads from the loopback base %s", async (base) => {
+    const fake = fakeFetch(logfire)
+    const flags = HeraFlags.ofrep({ token: Redacted.make(TOKEN), base, fetch: fake.fetch })
+    expect((await runLogged(flags.bool(PROBE_FLAG, orgA, false))).value).toBe(true)
+    expect(fake.calls.map((c) => c.url)).toEqual([`${base}/v1/ofrep/v1/evaluate/flags`])
+  })
+
   // admits: the org's override ignored, or one org's answer served to another; runtime targeting
   it("answers the targeted value for a matching org and the default for another", async () => {
     const { flags, calls } = reader(logfire)

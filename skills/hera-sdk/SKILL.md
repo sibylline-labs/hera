@@ -11,7 +11,7 @@ Hera is the opinionated Effect v4 LTS runtime for Sibylline TypeScript services,
 
 Every pattern in Hera rests on five invariants:
 1. **Four isolated planes (`src/core/`, `src/server/`, `src/cli/`, `src/testing/`)**: The root `@sibylline-labs/hera` entrypoint exports Core and Server primitives; product wire contracts live in their own package, which takes Hera as a peer; standalone CLIs import from `@sibylline-labs/hera/cli` (zero `cloudflare:workers` imports); test suites import from `@sibylline-labs/hera/testing`. Every source file is ≤ 300 lines with pure leaf helpers extracted into dedicated modules.
-2. **Constrained Effect surface**: Service authors use **`Hera.fn("Service.op")(function* () { ... })`** for 100% of effectful logic. Raw `Effect.gen`, raw `Effect.fn`, multi-step `Effect.flatMap` chains, and raw `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` calls in application code are banned by `ast-grep`.
+2. **Constrained Effect surface**: Service authors use **`Hera.fn("Service.op")(function* () { ... })`** for 100% of effectful logic. Raw `Effect.gen`, raw `Effect.fn`, multi-step `Effect.flatMap` chains, and raw `Effect.run*` calls (the `With` forms included) in application code are banned by `ast-grep`.
 3. **Effect v4 LTS only**: Effect v3 APIs (`Context.GenericTag`, `Effect.Tag`, `Effect.Service`, `Effect.provideService`, `Effect.catchAll`, `Layer.effectContext`, `Schema.struct`, `Schema.TaggedError`, `Data.TaggedError`, `@effect/schema`) are banned by `hera-no-effect-v3`.
 4. **Type-level auth & tenancy progression**: Context is split into `HeraPublicCtx`, `HeraAuthedCtx`, and `HeraTenantCtx`. A function requiring `HeraTenantCtx` (`orgId: OrgId`) **cannot compile** when wired to `Hera.publicRoute`.
 5. **Single-threaded Durable Object transactions**: Inside `this.db.transactSync(function* (tx) { ... })` and `this.db.transactWithOutbox(function* (tx) { ... })`, `tx` executes synchronously inside `storage.transactionSync` (forbidding async Promise/Effect yields) and `transactWithOutbox` stages outbox messages atomically via `tx.enqueueOutbox(...)` in the same SQLite commit.
@@ -30,7 +30,7 @@ import {
   OrgId,
 } from "@sibylline-labs/hera";
 
-export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/);
+export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/u);
 export type OrderId = typeof OrderId.Type;
 
 export class OrderQuotaExceededError extends HeraError.define(
@@ -79,7 +79,7 @@ export const createOrderRoute = Hera.authedRoute({
 });
 ```
 
-`HeraError.define` takes the catalog `code`, an optional `status` and `publicMessage`, and the schema `fields`. An instance is constructed from the fields alone. An `authedRoute` spec uses `scopes` (all required), `anyOfScopes` (at least one), and `actorKind` (one kind or an array).
+`HeraError.define` takes the catalog `code`, an optional `status` and `publicMessage`, and the schema `fields`. An instance is constructed from the fields alone. Every field reaches the caller except those named in `internal: ["reason"]`; name each one that holds caught error text. An `authedRoute` spec uses `scopes` (all required), `anyOfScopes` (at least one), and `actorKind` (one kind or an array).
 
 ---
 
@@ -103,7 +103,7 @@ const apiKey = process.env.BILLING_API_KEY!;
 import * as Schema from "effect/Schema";
 import { Hera, HeraConfig, HeraSchema, OrgId } from "@sibylline-labs/hera";
 
-export const InvoiceId = HeraSchema.brandedId("InvoiceId", /^inv_[0-9A-HJKMNP-TV-Z]{26}$/);
+export const InvoiceId = HeraSchema.brandedId("InvoiceId", /^inv_[0-9A-HJKMNP-TV-Z]{26}$/u);
 export type InvoiceId = typeof InvoiceId.Type;
 
 export const OrderInput = Schema.Struct({
@@ -128,7 +128,7 @@ export const loadBillingSecrets = Hera.fn("BillingConfig.load")(function* () {
 
 Hera provides distinct request/invocation context tags so route auth is verified at compile time:
 - **`HeraPublicCtx`**: `{ requestId, service, logger, now }`
-- **`HeraAuthedCtx`**: `{ ...HeraPublicCtx, orgId, actorId, actorKind, scopes, productCtx }`
+- **`HeraAuthedCtx`**: `{ ...HeraPublicCtx, orgId, actorId, actorKind, scopes, productCtx }` (no route provides it; `Hera.authedRoute` refuses it at compile time, so read `HeraTenantCtx` in route handlers)
 - **`HeraTenantCtx`**: `{ orgId, requestId, actorId, actorKind, scopes, service, db, logger, scheduleDomainAlarm, now }`
 
 `ctx.logger` emits structured JSON logs carrying `ts`, `level`, `service`, `msg`, `request_id`, `org_id`, `actor_id`, and `fields` with automatic recursive secret/PII redaction.
@@ -162,7 +162,7 @@ export const auditTenantMutation = Hera.fn("AuditService.auditTenantMutation")(
 
 ### `Hera.fn` & `HeraError`
 
-All effectful functions use `Hera.fn("Service.method")(function* (...) { ... })`. Domain errors use `HeraError.define("Tag", { code, status?, publicMessage?, fields? })` or the status factories (`HeraError.badRequest`, `HeraError.unauthorized`, `HeraError.forbidden`, `HeraError.notFound`, `HeraError.conflict`, `HeraError.rateLimited`, `HeraError.serviceUnavailable`). Route boundaries translate `HeraError` instances into RFC 7807 problem details (`application/problem+json`: `type`, `title`, `status`, `detail`, plus `code` and `request_id` extension members); RPC methods return an `{ ok: false, status, code, … }` POJO instead.
+All effectful functions use `Hera.fn("Service.method")(function* (...) { ... })`. Domain errors use `HeraError.define("Tag", { code, status?, publicMessage?, fields?, internal? })` or the status factories (`HeraError.badRequest`, `HeraError.unauthorized`, `HeraError.forbidden`, `HeraError.notFound`, `HeraError.conflict`, `HeraError.rateLimited`, `HeraError.serviceUnavailable`). Route boundaries translate `HeraError` instances into RFC 7807 problem details (`application/problem+json`: `type`, `title`, `status`, `detail`, plus `code` and `request_id` extension members); RPC methods return an `{ ok: false, status, code, … }` POJO instead.
 
 ```typescript
 // # WRONG — raw Effect.gen, multi-step Effect.flatMap, Data.TaggedError, and Effect.runPromise
@@ -208,7 +208,7 @@ export const getUserRoute = Hera.authedRoute({
 
 ### Doors (`Hera.defineEntrypoint`, `door` on `Hera.router` / `Hera.prefixRouter`)
 
-Every external door states its auth in code. `Hera.defineEntrypoint({ door, exposure?, auth: [{ kind, gate?, verified_by?, because? }], principals, impact_floor?, calls? })` returns a frozen descriptor; pass it as `door` to `Hera.router(routes, { door })` or `Hera.prefixRouter(rows, { door })` (read back as `.door`), or, for a route built per request, export it as a module-level `const`. Values must be literals: `@sibylline-labs/pragma` reads `defineEntrypoint` calls statically into `srn:entrypoint:<service>/<door>` nodes and fails its auth gates on a door with no `auth` / `principals`, an unjustified `none`, or a `delegated` door with no `verified_by`. Omit `exposure` when the Worker's `cloudflare.config.ts` derives it. A Durable Object's door is declared on its host Worker, not the class. Guide: `docs/guides/workers-and-routes.md#declaring-a-door-heradefineentrypoint`.
+**Declare a new door with `defineDoor`** (below). `Hera.defineEntrypoint` is the legacy descriptor, for code that already uses it; Pragma 2.0 does not read it. `Hera.defineEntrypoint({ door, exposure?, auth: [{ kind, gate?, verified_by?, because? }], principals, impact_floor?, calls? })` returns a frozen descriptor; pass it as `door` to `Hera.router(routes, { door })` or `Hera.prefixRouter(rows, { door })` (read back as `.door`), or, for a route built per request, export it as a module-level `const`. Values must be literals: Pragma 0.x reads `defineEntrypoint` calls statically into `srn:entrypoint:<service>/<door>` nodes and fails its auth gates on a door with no `auth` / `principals`, an unjustified `none`, or a `delegated` door with no `verified_by`. Omit `exposure` when the Worker's `cloudflare.config.ts` derives it. A Durable Object's door is declared on its host Worker, not the class. Guide: `docs/guides/workers-and-routes.md#declaring-a-door-heradefineentrypoint`.
 
 ```typescript
 import { Hera } from "@sibylline-labs/hera";
@@ -225,11 +225,11 @@ export const webhookGithub = Hera.defineEntrypoint({
 
 For Pragma 1.0 boundaries, prefer `@sibylline-labs/hera/v1` (or pure zero-`effect` `@sibylline-labs/hera/v1/descriptors` in browser/shared packages): `defineObject` (`entry` vs `minted` states with `terminal?`/`independent?`, entry-only `.wrap`), `defineEnvelope` (`srn:wire:<owner>/<name>[@<ver>]` + optional `refusals`), `(d) => d` identity descriptors (`defineTransition`, `defineDoor`, `defineClient`), and Effectful server boundaries (`verifier`, `doorRouter`, `queueDoor`, `rpcBoundary`, `queueClient`, and cast-free `bffClient`). Guide: `docs/guides/v1-boundaries.md`.
 
-For a service with a Pragma 2.0 `pragma.ts`, wire the Worker with `Hera.createWorker<Env>()(service, handlers, { clients })` and write no `defineDoor` / `defineClient` copy in `src/`. Handlers have one key per door; `ctx.clients` has only the declared clients (annotate each factory's `env`); `yield* ctx.tenantDo("Binding")` is the verified org's instance of an owned Durable Object. `dispatch(door, { env, org }, input)` is an Effect: run it inside `Hera.rpcMethod` or a route. `org: null` is for cron, queue, public and webhook doors only. `Minted<Obj, State>` comes only from a `verifier`, never a cast; `CustodyTagged<Tag>` is opaque. Guide: `docs/guides/v1-boundaries.md`, sections 6 and 7.
+For a service with a Pragma 2.0 `pragma.ts`, wire the Worker with `Hera.createWorker<Env>()(service, handlers, { clients })` and write no `defineDoor` / `defineClient` copy in `src/`. Handlers have one key per door; `ctx.clients` has only the declared clients (annotate each factory's `env`); `yield* ctx.tenantDo("Binding")` is the verified org's instance of an owned Durable Object. `dispatch(door, { env, org }, input)` is an Effect: run it inside `Hera.rpcMethod` or a route. `org` is a `HeraVerifiedOrg`, never an `OrgId`, which does not compile and is refused at run time (`invalid_subject`). In a `Hera.authedRoute` with a `resolveAuth`, pass `ctx.verifiedOrg`. In an RPC entrypoint, take the caller's credential, not its org id, and run `const org = yield* callerOrg(env, token)` with `const callerOrg = Hera.verifiedOrg(verifier({ name, from, to, anchor }, (env: Env, token: string) => ...))`, whose payload carries the `orgId` read from that credential. When the platform vouches for the caller (a cron, an entrypoint one binding names), still write the verifier, anchored on that `srn:res:` with a `probe`. A proof does not cross RPC or a queue. `org: null` compiles only on a door that states `exposure` as cron, queue, public or webhook, and a door that declares `open` must state its `exposure`. `Minted<Obj, State>` comes only from a `verifier`, never a cast; `CustodyTagged<Tag>` is opaque. Guide: `docs/guides/v1-boundaries.md`, sections 6 and 7.
 
 ### Cloudflare Worker RPC (`Hera.rpcMethod`, `Hera.rpcClient`)
 
-`Hera.rpcMethod` spec: `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler: (input, ctx) => Effect }` (no `output` schema; `ctx` is `{ method, service, requestId, heraCtx, tenant? }`). A `createHeraLogger({ ... }).layer` in `layer` becomes the call's logger, with the call's ids bound over it, and `onDefect` runs inside the calling fiber before the RPC span exits so `.sync` log lines carry `request_id`, `org_id`, `trace_id` and `span_id`. The wire result is `{ ok: true, value }` (Structured-Clone types `Date`, `Map`, `Set`, `RegExp`, `bigint`, `ArrayBuffer` / typed views, `undefined`, and cyclic references preserved; custom class instances normalized to plain objects; `Redacted` masked) or `{ ok: false, status, code, error, message, requestId?, retryAfter?, issues?, fields? }`.
+`Hera.rpcMethod` spec: `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler: (input, ctx) => Effect }` (no `output` schema; `ctx` is `{ method, service, requestId, heraCtx, tenant? }`). No RPC call provides `HeraAuthedCtx`, so a handler that requires it does not compile; read `HeraTenantCtx` or `ctx.tenant`. A `createHeraLogger({ ... }).layer` in `layer` becomes the call's logger, with the call's ids bound over it, and `onDefect` runs inside the calling fiber before the RPC span exits so `.sync` log lines carry `request_id`, `org_id`, `trace_id` and `span_id`. The wire result is `{ ok: true, value }` (Structured-Clone types `Date`, `Map`, `Set`, `RegExp`, `bigint`, `ArrayBuffer` / typed views, `undefined`, and cyclic references preserved; custom class instances normalized to plain objects; `Redacted` masked) or `{ ok: false, status, code, error, message, requestId?, retryAfter?, issues?, fields? }`.
 
 `Hera.rpcClient(binding | () => binding, { service?, codes?, onTransportError?, retry? })` turns each method of a service binding or DO stub into an `Effect`. A wire failure is rehydrated into `HeraError`; a rejected call becomes `503 <service>_unavailable` with `fields.retryable`. Retry is opt-in: `retry: { attempts, backoff?, timeoutMs?, isRetryable?, onRetry? }` re-runs a rejected or timed-out call with full-jitter backoff on the Effect `Clock`, a fresh stub per attempt, and never retries an `{ ok: false }` refusal or an `overloaded`/`remote` error (`timeoutMs` only for calls safe to apply twice). It does **not** forward `HeraCtx`: the callee takes its tenant from `input.orgId` or the invoke `meta`.
 
@@ -401,7 +401,7 @@ await Effect.runPromise(Effect.provide(createOrder(input), fakeLayer));
 import { Hera, HeraSchema, HeraTenantCtx } from "@sibylline-labs/hera";
 import { HeraTest } from "@sibylline-labs/hera/testing";
 
-const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/);
+const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/u);
 
 const createOrder = Hera.fn("OrderService.createOrder")(function* (input: {
   readonly orderId: typeof OrderId.Type;
@@ -476,7 +476,7 @@ Hera enforces a zero-drift AST-grep ruleset (`ast-grep scan` & `ast-grep test` i
 
 | Rule ID | What It Bans | What to Use Instead |
 |---|---|---|
-| `hera-no-raw-effect-run` | `Effect.runPromise`, `Effect.runSync`, `Effect.runFork`, `Effect.runCallback`, `Effect.runPromiseExit`, `Effect.runSyncExit` outside Hera boundaries | `Hera.publicRoute`, `Hera.authedRoute`, `Hera.rpcMethod`, `Hera.TenantDurableObject`, `HeraCli.verb`, or `HeraTest.runTest` in tests |
+| `hera-no-raw-effect-run` | `Effect.runPromise`, `Effect.runSync`, `Effect.runFork`, `Effect.runCallback`, `Effect.runPromiseExit`, `Effect.runSyncExit`, and the `With` form of each (`Effect.runPromiseWith`, …), also through a renamed namespace, a named import, `Effect["runPromise"]` or destructuring, outside Hera boundaries | `Hera.publicRoute`, `Hera.authedRoute`, `Hera.rpcMethod`, `Hera.TenantDurableObject`, `HeraCli.verb`, or `HeraTest.runTest` in tests |
 | `hera-no-effect-v3` | `Context.GenericTag`, `Context.Tag`, `Effect.Tag`, `Effect.Service`, `Effect.provideService`, `Effect.catchAll`, `Layer.effectContext`, `Schema.struct`, `Schema.TaggedError`, `Data.TaggedError`, `@effect/schema` | Effect v4 `Context.Service<Self, Shape>()("id")`, `HeraError.define`, `Effect.provide(Service.layer(...))`, `Effect.catch` / `Effect.catchTag`, `Layer.effect`, `import * as Schema from "effect/Schema"` with `Schema.Struct` |
 | `hera-single-fn-syntax` | Raw `Effect.gen`, raw `Effect.fn`, `Effect.fnUntraced`, and multi-step `Effect.flatMap` pipelines in application code | `Hera.fn("Service.operation")(function* () { ... })` |
 | `hera-no-hand-rolled-ctx` | `headers.get("X-Request-Id")`, `headers.get("Authorization")`, `console.log(JSON.stringify({ level, ... }))`, and `Layer.succeed(HeraCtx \| HeraTenantCtx \| HeraAuthedCtx \| HeraPublicCtx, ...)` | `yield* HeraTenantCtx.current` (`HeraAuthedCtx.current` / `HeraPublicCtx.current`), `ctx.logger.info(...)`, and `HeraTest.layer(...)` |
@@ -512,6 +512,7 @@ Hera enforces a zero-drift AST-grep ruleset (`ast-grep scan` & `ast-grep test` i
 | A hand-written "last good value" kept for when an upstream is down, or a SQLite table for it in a Durable Object | `staleIfErrorMs` (and `staleMs` with `scheduleRefresh`) on `HeraCache.make`; in a Durable Object `HeraDurableCache.tiered({ db: this.db, namespace, schema, ttlMs, staleIfErrorMs, lookup })`, which survives evictions. Never on a lookup that grants access ([guide](../../docs/guides/caching.md#serving-stale-answers)) |
 | `jose` `CompactSign`, or a hand-rolled `importKey` / `exportKey("jwk")` pair, to sign ES256 under a keyring and publish its key set | `const signer = yield* HeraJws.signer(Hera.keyring(env, KEY))`, then `yield* signer.sign({ payload, typ })` and `signer.jwks`. Claims stay yours to set and check ([guide](../../docs/guides/jws.md)) |
 | A `crypto.subtle.digest("SHA-256", …)` plus a `toString(16).padStart(2, "0")` loop to hash a token, or `===` (or a hand-written XOR loop) to compare a bearer token or a stored hash | `await sha256Hex(token)` and `constantTimeEqual(presentedHash, storedHash)` from `@sibylline-labs/hera/core`, after refusing an unset secret ([guide](../../docs/guides/workers-and-routes.md#hashing-and-comparing-a-stored-token-sha256hex-constanttimeequal)) |
+| A local `LOOPBACK_HOSTS` set or `url.startsWith("https://")` before attaching a token | `HeraHttp.bearerOrigin(url)`: `Result<URL, "unparseable" \| "protocol" \| "host">`; send to the returned `URL` with `redirect: "refuse"` ([guide](../../docs/guides/cli-and-http.md#may-a-bearer-go-here-herahttpbearerorigin)) |
 | `ctx.acceptWebSocket` with hand-written `serializeAttachment` casts, a `JSON.parse` in `webSocketMessage`, or a `getWebSockets(tag)` count in `webSocketClose` | `HeraDurableSocket.make({ ctx: this.ctx, attachment, inbound, autoResponse?, replay? })`, one per object, after your own auth check: `accept`, `broadcast`, `closeTagged`, and `onMessage` / `onClose` / `onError` as the bodies of the three handlers; release state only for `orphanedTags` ([guide](../../docs/guides/durable-objects.md#14-hibernating-websockets-heradurablesocket)) |
 | A CLI whose verbs restate their surface (a flag table + a `USAGE` string + a `Schema.Struct` + glue), hand-written completion, or help patched by string replace | One spec per verb: `HeraCli.verb({ summary, ...HeraCli.args({ flags, operands }), json, load: () => import("./x.js").then((m) => m.handler) })`, composed with `HeraCli.plugin` / `HeraCli.compose` and run by `HeraCli.program`; routing, strict argv, `--help`, `eris-help/1`, docs and completion derive from it; an extension adds flags and `HeraCli.on(hookPoint, fn)` ([guide](../../docs/guides/cli-and-http.md#declaring-a-cli-once-heracliprogram)) |
 | A CLI verb that checks a grant or token by hand before doing a privileged act, or a handler that can run without the check | `HeraCli.verb({ name, args, authority: { verb: "domain:action", credential, params, verifier }, handler: (args, ctx, authority) => ... })`: the `HeraAuthorityVerifier` port runs first, the handler gets `HeraAuthorityCtx<"domain:action">` only on a grant, a refusal exits 3 with the verifier's code; `HeraTest.authority(spec)` in tests ([guide](../../docs/guides/cli-and-http.md#authority-guarded-verbs-authority)) |

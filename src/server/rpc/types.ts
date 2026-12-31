@@ -20,6 +20,7 @@ import type {
   OrgId,
   RequestId,
 } from "../../core/schema/index.js"
+import type { HeraAuthedRouteAllowedEnv } from "../routes/env.js"
 import type { HeraBoundaryDefectLog } from "../routes/types.js"
 
 /**
@@ -126,7 +127,7 @@ export interface HeraRpcMethodSpec<
   readonly handler: (
     input: NoInfer<RpcInputDecoded<InputSchema>>,
     ctx: HeraRpcHandlerContext
-  ) => Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R & HeraAuthedRouteAllowedEnv<R>>
 }
 
 /**

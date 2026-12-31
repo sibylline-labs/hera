@@ -8,6 +8,7 @@ import {
   createHeraLogger,
   Hera,
   type HeraBoundaryDefectLog,
+  HeraAuthedCtx,
   HeraConfig,
   HeraCtx,
   type HeraCtxShape,
@@ -170,6 +171,24 @@ describe("Hera.publicRoute & Hera.authedRoute — HTTP boundary builders", () =>
       expect(body.code).toBe("unauthorized")
       expect(body.status).toBe(401)
       expect(body.request_id).toBe(SAMPLE_IDS.requestId)
+    })
+
+    // admits: integration — the layer the real route provides must match its handler type; no type sees layer contents.
+    it("provides HeraTenantCtx and no HeraAuthedCtx, which its handler type refuses", async () => {
+      const Probe = Hera.authedRoute({
+        handler: () =>
+          Effect.gen(function* () {
+            const tenant = yield* Effect.serviceOption(HeraTenantCtx)
+            const authed = yield* Effect.serviceOption(HeraAuthedCtx)
+            return { tenant: Option.isSome(tenant), authed: Option.isSome(authed) }
+          }),
+      })
+
+      const res = await Probe.handle(new Request("https://api.example.com/probe"), {
+        tenant: makeTestTenantCtx(),
+      })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({ data: { tenant: true, authed: false } })
     })
 
     it("scans across all scope instances (multi-scope headers/entries) and enforces scopes & actorKind", async () => {

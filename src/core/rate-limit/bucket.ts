@@ -52,6 +52,24 @@ export function takeFromBucket(bucket: HeraBucket, tokens = 1): HeraBucket {
   return { tokens: bucket.tokens - tokens, updatedAt: bucket.updatedAt }
 }
 
+/** `bucket` refilled to `now` with `tokens` handed back, never above `capacity`: the inverse of
+ *  `takeFromBucket`. Throws `RangeError` for a `tokens` that is negative or not finite. */
+export function giveToBucket(
+  bucket: HeraBucket,
+  limit: HeraBucketLimit,
+  tokens: number,
+  now: number
+): HeraBucket {
+  if (!Number.isFinite(tokens) || tokens < 0) {
+    throw new RangeError("HeraRateLimit: a refund must be a non-negative finite number")
+  }
+  const current = refillBucket(bucket, limit, now)
+  return {
+    tokens: Math.min(limit.capacity, current.tokens + tokens),
+    updatedAt: current.updatedAt,
+  }
+}
+
 /** A bucket stamped `now` whose next token arrives exactly `retryAfterSeconds` later, for whole
  *  seconds; a fractional wait can land a float rounding short of one token. */
 export function drainedBucket(
@@ -90,6 +108,7 @@ export interface HeraTokenBucket {
   readonly refill: (bucket: HeraBucket | undefined, now: number) => HeraBucket
   readonly waitMs: (bucket: HeraBucket, tokens?: number) => number
   readonly take: (bucket: HeraBucket, tokens?: number) => HeraBucket
+  readonly give: (bucket: HeraBucket, tokens: number, now: number) => HeraBucket
   readonly drained: (retryAfterSeconds: number, now: number) => HeraBucket
 }
 
@@ -104,6 +123,7 @@ export function makeTokenBucket(limit: HeraBucketLimit): HeraTokenBucket {
     refill: (bucket, now) => refillBucket(bucket, bound, now),
     waitMs: (bucket, tokens) => bucketWaitMs(bucket, bound, tokens),
     take: (bucket, tokens) => takeFromBucket(bucket, tokens),
+    give: (bucket, tokens, now) => giveToBucket(bucket, bound, tokens, now),
     drained: (retryAfterSeconds, now) =>
       drainedBucket(bound, retryAfterSeconds, now),
   }

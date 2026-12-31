@@ -11,10 +11,10 @@ export const LinksModeSchema = Schema.Literals(["full", "next", "none"])
 export type LinksMode = typeof LinksModeSchema.Type
 
 /** A verb: space-separated words of letters, digits, `.`, `_`, `:` and `-` (`deploy`, `yak issue`). */
-export const HAL_VERB_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*(?: [A-Za-z0-9][A-Za-z0-9._:-]*)*$/
+export const HAL_VERB_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*(?: [A-Za-z0-9][A-Za-z0-9._:-]*)*$/u
 
 /** A namespaced extension rel: `<namespace>:<name>` (`acme:skill`). */
-export const HAL_NAMESPACED_REL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const HAL_NAMESPACED_REL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*:[A-Za-z0-9][A-Za-z0-9._-]*$/u
 
 const Verb = Schema.String.pipe(Schema.check(Schema.isPattern(HAL_VERB_PATTERN)))
 const Rel = Schema.String.pipe(Schema.check(Schema.isPattern(HAL_NAMESPACED_REL_PATTERN)))

@@ -53,10 +53,10 @@ These boundaries are continuously enforced by [`test/hygiene/repo-layout.test.ts
 Hera splits ambient request context into distinct `Context.Service` tags (`src/core/context/`):
 
 - **`HeraPublicCtx`**: `{ requestId, service, logger, now }` — provided by `Hera.publicRoute`.
-- **`HeraAuthedCtx`**: `{ ...HeraPublicCtx, orgId, actorId, actorKind, scopes, productCtx }` — provided to authenticated handlers.
+- **`HeraAuthedCtx`**: `{ ...HeraPublicCtx, orgId, actorId, actorKind, scopes, productCtx }` — a caller and organisation without stored-data access. No route helper provides it, and `Hera.authedRoute` refuses a handler that requires it at compile time ([guide](guides/workers-and-routes.md#which-context-a-handler-gets)).
 - **`HeraTenantCtx`**: `{ orgId, requestId, actorId, actorKind, scopes, service, db, logger, scheduleDomainAlarm, now }` — provided by `Hera.authedRoute` / `Hera.tenantRoute` and `TenantDurableObject.runWithTenantCtx`.
 
-Because `Hera.publicRoute` only provides `HeraPublicRouteEnv` (`HeraPublicCtx | HeraCtx | HeraLoggerService`), passing a `Hera.fn` that yields `HeraAuthedCtx` or `HeraTenantCtx` into `Hera.publicRoute` fails at TypeScript compile time.
+Because `Hera.publicRoute` only provides `HeraPublicRouteEnv` (`HeraPublicCtx | HeraCtx | HeraLoggerService`), passing a `Hera.fn` that yields `HeraAuthedCtx` or `HeraTenantCtx` into `Hera.publicRoute` fails at TypeScript compile time. `Hera.authedRoute` likewise refuses `HeraAuthedCtx`.
 
 ---
 
@@ -84,7 +84,7 @@ sequenceDiagram
 
 Running an Effect via `Effect.runPromise` or `Effect.runSync` inside domain logic drops ambient context layers (`HeraTenantCtx`, `HeraLoggerService`), breaks span hierarchy and fiber cancellation, and bypasses boundary error sanitization.
 
-[`rules/ast-grep/hera-no-raw-effect-run.yml`](../rules/ast-grep/hera-no-raw-effect-run.yml) bans raw `Effect.run*` calls everywhere except the framework boundary runners:
+[`rules/ast-grep/hera-no-raw-effect-run.yml`](../rules/ast-grep/hera-no-raw-effect-run.yml) bans raw `Effect.run*` calls (the `With` forms, explicit type arguments, point-free references, renamed namespaces, named imports, computed access and destructuring included) everywhere except the framework boundary runners:
 - `src/server/routes/` (HTTP route boundaries)
 - `src/server/rpc/` (Worker RPC boundaries)
 - `src/server/durable-object/` (Durable Object lifecycle & alarm boundaries)

@@ -60,12 +60,14 @@ import {
   Hera,
   HeraError,
   HeraSchema,
+  mintPrefixed,
   HeraTenantCtx,
   OrgId,
 } from "@sibylline-labs/hera";
 
-export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/);
+export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/u);
 export type OrderId = typeof OrderId.Type;
+export const newOrderId = () => OrderId.make(mintPrefixed("ord"));
 
 export class QuotaExceededError extends HeraError.define("QuotaExceededError", {
   code: "quota_exceeded",
@@ -171,6 +173,8 @@ Full subpath exports, optional peers, and ambient type requirements live in the 
 - Only the latest `0.x` release receives fixes ([SECURITY.md](SECURITY.md)).
 
 Pin an exact `0.x.y` version or a tilde range (`~0.x.y`) for explicit control over breaking changes. Releases are published to npm from `sibylline-labs/hera` via GitHub Actions trusted publishing (OIDC) with SLSA provenance ([docs/dev/RELEASING.md](docs/dev/RELEASING.md)).
+
+`@sibylline-labs/hera/v1` descriptors and Pragma 2.0 `pragma.ts` are one model: see [how they fit together and the versions tested](docs/guides/v1-boundaries.md#how-v1-and-pragma-20-fit-together).
 
 ---
 

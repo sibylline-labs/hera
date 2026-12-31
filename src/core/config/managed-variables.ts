@@ -12,8 +12,9 @@
  * Invariants:
  *  - `get` never fails: every way the read can go wrong answers the fallback with one closed
  *    `reason`, and a value reaches the caller only after it decodes through the caller's schema.
- *  - The token goes only to `base`: a missing or blank `base` answers `unconfigured` and never
- *    fetches; there is no default host.
+ *  - The token goes only to `base`: a missing or blank `base`, or one `bearerOrigin` refuses (`http:`
+ *    off loopback), answers `unconfigured` and never fetches; there is no default host. A redirect is
+ *    never followed: it is `rejected`, so no other host can answer a variable.
  *  - No token and no response body appears in a reason; a reason is one of six literals.
  *  - A settled read is held per name for `ttlMs` by a `HeraCache`, timed by the Effect `Clock`; a
  *    failed read is an answer like any other and is held for the same TTL, so an outage costs one
@@ -27,6 +28,7 @@ import { Redacted, Result } from "effect"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { fn } from "../fn/index.js"
+import { bearerOrigin } from "../http/bearer-origin.js"
 import { request } from "../http/client.js"
 import { decodeResult } from "../schema/index.js"
 import { lastGoodCache, outageOf, type HeraSourceOutage, type HeraStaleRead } from "./last-good.js"
@@ -34,8 +36,8 @@ import { lastGoodCache, outageOf, type HeraSourceOutage, type HeraStaleRead } fr
 export const MANAGED_VARIABLE_DEFAULT_TTL_MS = 60_000
 export const MANAGED_VARIABLE_DEFAULT_TIMEOUT_MS = 5_000
 
-/** Why a read answered the fallback: no token or base, no answer, a refusal, no such variable, a
- *  body or value that is not JSON (or not an entry), or JSON the caller's schema refused. */
+/** Why a read answered the fallback: no token or no usable base, no answer, a refusal, no such
+ *  variable, a body or value that is not JSON (or not an entry), or JSON the caller's schema refused. */
 export type HeraManagedValueReason =
   | "unconfigured"
   | "unreachable"
@@ -56,8 +58,8 @@ export type HeraManagedValue<T> =
 export interface HeraManagedVariablesOptions {
   /** The Logfire project's read key; `undefined` reads every variable as `unconfigured`. */
   readonly token: Redacted.Redacted<string> | undefined
-  /** The Logfire API host the key was minted for (`https://logfire-us.pydantic.dev`); missing or
-   *  blank reads every variable as `unconfigured` and never fetches. */
+  /** The Logfire API host the key was minted for (`https://logfire-us.pydantic.dev`); missing,
+   *  blank, or `http:` off loopback reads every variable as `unconfigured` and never fetches. */
   readonly base: string | undefined
   readonly ttlMs?: number | undefined
   /** Until this age (`>= ttlMs`, else a `RangeError` here) a name's last good value is answered when
@@ -128,8 +130,7 @@ const parseJson = (text: string): Raw => {
 }
 
 export function managedVariables(options: HeraManagedVariablesOptions): HeraManagedVariables {
-  const trimmedBase = options.base?.trim().replace(/\/+$/, "")
-  const base = trimmedBase ? trimmedBase : undefined
+  const base = options.base?.trim().replace(/\/+$/, "") ?? ""
   const ttlMs = options.ttlMs ?? MANAGED_VARIABLE_DEFAULT_TTL_MS
   const timeoutMs = options.timeoutMs ?? MANAGED_VARIABLE_DEFAULT_TIMEOUT_MS
 
@@ -139,6 +140,8 @@ export function managedVariables(options: HeraManagedVariablesOptions): HeraMana
       method: "GET",
       headers: { authorization: `Bearer ${Redacted.value(token)}`, accept: "application/json" },
       timeoutMs,
+      // Never followed: another host's body would be read as Logfire's answer.
+      redirect: "manual",
       fetch: options.fetch,
     }).pipe(
       Effect.map((res): Raw => {
@@ -159,7 +162,7 @@ export function managedVariables(options: HeraManagedVariablesOptions): HeraMana
 
   const token = options.token
   const lookUp =
-    token === undefined || base === undefined
+    token === undefined || Result.isFailure(bearerOrigin(base))
       ? undefined
       : lastGoodCache<Raw>({
           ttlMs,

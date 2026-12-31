@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import { afterEach, describe, expect, it } from "vitest";
-import { HeraOAuth2, HeraOAuth2Error } from "../src/index.js";
+import { HeraOAuth2, type HeraOAuth2Client, HeraOAuth2Error } from "../src/index.js";
 
 const SECRET = "client-secret-SENTINEL";
 const CODE = "auth-code-SENTINEL";
@@ -54,7 +54,7 @@ afterEach(async () => {
   }
 });
 
-function clientFor(base: string, extra: { revokeClientAuth?: boolean } = {}) {
+function clientFor(base: string, extra: { revokeClientAuth?: boolean; fetch?: typeof globalThis.fetch } = {}) {
   return HeraOAuth2.client({
     tokenUrl: `${base}/oauth/token`,
     revokeUrl: `${base}/oauth/revoke`,
@@ -209,6 +209,24 @@ describe("HeraOAuth2.client", () => {
       expect(revoked).toMatchObject({ reason: "upstream", op: "revoke", status });
     }
     expect(evil.forms).toEqual([]);
+  });
+
+  // admits: integration: the URL check, the exchange error and its OAuth mapping together; a refusal read as invalid_grant or already_invalid would disconnect a working org
+  it.each<[string, (c: HeraOAuth2Client) => Effect.Effect<unknown, HeraOAuth2Error>]>([
+    ["exchange_code", (c) => c.exchangeCode({ code: CODE, redirectUri: "https://app/cb" })],
+    ["refresh", (c) => c.refresh(Redacted.make(REFRESH))],
+    ["revoke", (c) => c.revoke(Redacted.make(REFRESH), "refresh_token")],
+  ])("%s to a cleartext non-loopback url is upstream NetworkError and sends nothing", async (op, call) => {
+    const sent: string[] = [];
+    const fetch = (async (input: string) => {
+      sent.push(input);
+      return new Response(JSON.stringify(PAIR));
+    }) as typeof globalThis.fetch;
+    const err = await failureOf(call(clientFor("http://example.com", { fetch, revokeClientAuth: true })));
+    expect(sent).toEqual([]);
+    expect(err).toMatchObject({ reason: "upstream", upstream: "NetworkError", op });
+    expect(err.status).toBeUndefined();
+    expectNoSecrets(err);
   });
 
   // admits: a revoke whose endpoint rejected the client read as already_invalid, leaving the token live; runtime mapping

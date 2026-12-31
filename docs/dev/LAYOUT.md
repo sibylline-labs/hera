@@ -24,7 +24,7 @@ src/
 │   │   ├── eris/
 │   │   │   ├── index.ts
 │   │   │   ├── primitives.ts                 # ServiceName, EnvName, KeyName, GcpProjectId, LogfireProject, ErrorSlug
-│   │   │   └── srn.ts                        # Srn schema & parseSrn() (srn:sibylline:<service>:<env>:<kind>:<id>)
+│   │   │   └── srn.ts                        # Srn schema & parseSrn() (runtime names, srn:sibylline:...; not the /v1 graph grammar)
 │   │   └── json-schema/
 │   │       ├── pattern-guard.ts              # assertExportablePatterns(): refuses isPattern flags Effect drops on export
 │   │       └── wire-ast.ts                   # wireSchema() / wireAst(): wire-side Undefined → absent-or-T before JSON Schema export
@@ -74,10 +74,11 @@ src/
 │   │   ├── types.ts                          # HeraCacheOptions / Instance / Store, stale serves, the refresh scheduler
 │   │   ├── windows.ts                        # Option checks and the ages at which a success may be answered
 │   │   └── cache.ts                          # makeHeraCache: settled answers only, TTL, stale windows, LRU cap, store
-│   ├── authority/                            # HeraAuthorityVerifier port
-│   │   ├── index.ts                          # barrel (never exports grantAuthorityCtx)
+│   ├── authority/                            # HeraAuthorityVerifier port, HeraVerifiedOrg
+│   │   ├── index.ts                          # barrel (never exports grantAuthorityCtx or grantVerifiedOrg)
 │   │   ├── types.ts                          # HeraAuthorityRequest, HeraAuthorityGrant, HeraAuthorityRefusal, HeraAuthorityVerifier
-│   │   └── ctx.ts                            # branded HeraAuthorityCtx<V>, grantAuthorityCtx (boundary-internal)
+│   │   ├── ctx.ts                            # branded HeraAuthorityCtx<V>, grantAuthorityCtx (boundary-internal)
+│   │   └── verified-org.ts                   # HeraVerifiedOrg: private-field proof of an org, grantVerifiedOrg (boundary-internal)
 │   ├── flags/                                # HeraFlags
 │   │   ├── index.ts                          # HeraFlags namespace
 │   │   ├── types.ts                          # HeraFlagContext, HeraFlagReason, HeraFlagSnapshot, HeraFlagReader, HeraOfrepOptions
@@ -256,7 +257,7 @@ src/
 │   │   ├── headers.ts                        # Method check, path param extraction, scope & tenant auth validation
 │   │   ├── router.ts                         # router(): method + path dispatch, 404/405 problem+json, optional `door`
 │   │   ├── prefix-router.ts                  # prefixRouter(): longest-prefix gateway rows, per-method access, optional `door`
-│   │   ├── door.ts                           # defineEntrypoint(): frozen door descriptor pragma reads statically (HeraDoor)
+│   │   ├── door.ts                           # defineEntrypoint(): legacy door descriptor, read by Pragma 0.x only (HeraDoor)
 │   │   ├── path-match.ts                     # matchRoutePath (`:param` and `{param}` segments), joinRoutePath, isUnderPrefix
 │   │   ├── body.ts                           # Request params/query/headers/JSON body decoding
 │   │   ├── response.ts                       # Exit-to-Response boundary converter & 503 defect handler
@@ -287,6 +288,7 @@ src/
 │   │   ├── types.ts                          # HeraServiceSpec mirror; door, client and Durable Object types derived from it
 │   │   ├── errors.ts                         # DurableObjectNotOwnedError, DurableObjectUnavailableError
 │   │   ├── tenant-do.ts                      # ctx.tenantDo(): ownership and tenant checks over getTenantStub
+│   │   ├── verified-org.ts                   # verifiedOrg(): a verifier that answers the HeraVerifiedOrg dispatch takes
 │   │   └── create-worker.ts                  # createWorker(): key checks, lazy client bag, dispatch, 404 fetch
 │   └── v1/                                   # @sibylline-labs/hera/v1 (Worker runtime wrappers + pure descriptor re-exports)
 │       ├── index.ts                          # HeraV1 namespace + core/v1 + server/v1 re-exports
@@ -346,7 +348,7 @@ src/
 │   ├── fs/
 │   │   ├── index.ts
 │   │   ├── pair-types.ts                     # PairStep, PairOptions, PairResult, PairStage
-│   │   ├── pair-signals.ts                   # Stage removal on SIGINT/SIGTERM/SIGHUP
+│   │   ├── pair-signals.ts                   # Stage removal on SIGINT/SIGQUIT/SIGTERM/SIGHUP
 │   │   ├── pair-commit.ts                    # Stage writes, prev/ snapshot, rename set + rollback
 │   │   ├── atomic-pair-writer.ts             # AtomicPairWriter: stagePair, writePair, writePairEffect
 │   │   ├── write-file-atomic.ts              # writeFileAtomic: one-file temp + rename
@@ -406,7 +408,7 @@ Do **not** define pure helper functions (header normalizers, AST walkers, retry-
 
 ### 3. No Private References in the Public Tree
 
-Every file `git archive` ships (all tracked files except the `export-ignore` paths in [`.gitattributes`](../../.gitattributes)) carries no tracker key, private register label, private-org URL or internal product name (enforced by [`test/hygiene/public-tree.test.ts`](../../test/hygiene/public-tree.test.ts)), and no secret-shaped string outside a fixture that [`.gitleaks.toml`](../../.gitleaks.toml) names (enforced by the CI `secrets` job). Write what the code does and why; leave the ticket that asked for it to the PR.
+Every file `git archive` ships (all tracked files except the `export-ignore` paths in [`.gitattributes`](../../.gitattributes)) carries no tracker key, private register label, private-org URL or internal product name (enforced by [`test/hygiene/public-tree.test.ts`](../../test/hygiene/public-tree.test.ts)), and no secret-shaped string: the CI `secrets` job runs the default gitleaks rules with no allowlist ([`.gitleaks.toml`](../../.gitleaks.toml)), so assemble a scanner-shaped fixture at run time. Write what the code does and why; leave the ticket that asked for it to the PR.
 
 ### 4. Adding a New Module or Subpath
 

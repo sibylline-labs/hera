@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { isPidAlive } from "../fs/lock-helpers.js";
-import { onProcessExit, onProcessSignal } from "./process-events.js";
+import { hasHostListener, onHeraSignal, onProcessExit } from "./process-events.js";
 import { psSnapshotWithPgids, subtree } from "./runner.js";
 
 /**
@@ -13,6 +13,7 @@ const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = [
   "SIGINT",
   "SIGTERM",
   "SIGHUP",
+  "SIGQUIT",
 ];
 
 interface LiveChildEntry {
@@ -190,7 +191,8 @@ export function terminateAllLiveChildren(sig: NodeJS.Signals): void {
   }
 }
 
-function releaseSignalHandlers(): void {
+/** Removes the forwarding handlers, so a listener count sees only the other listeners. */
+export function releaseSignalHandlers(): void {
   for (const [sig, handler] of signalHandlers) {
     process.removeListener(sig, handler);
   }
@@ -202,20 +204,34 @@ function ensureSignalHandlers(): void {
   for (const sig of FORWARDED_SIGNALS) {
     const handler = (): void => {
       releaseSignalHandlers();
-      if (process.listenerCount(sig) === 0) {
-        terminateAllLiveChildren(sig === "SIGINT" ? "SIGINT" : "SIGTERM");
-        process.kill(process.pid, sig);
+      if (hasHostListener(sig)) {
+        // After the dispatch, so that a stage guard still to run does not find forwarding again.
+        queueMicrotask(rearmLiveChildren);
+        return;
       }
+      terminateAllLiveChildren(sig === "SIGINT" ? "SIGINT" : "SIGTERM");
+      // A stage guard still to run re-raises instead: a signal raised beside its listener is lost.
+      if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
     };
     signalHandlers.set(sig, handler);
-    onProcessSignal(sig, handler);
+    onHeraSignal(sig, handler);
   }
 }
 
 /**
- * Installs the signal handlers again for supervised children still running. A handler releases
- * itself at its first signal, even when another listener keeps the process alive.
+ * Starts forwarding before a supervised child is spawned: a signal that lands while the child starts
+ * is then handled on a later turn of the event loop, when the child is registered.
  */
+export function armSignalForwarding(): void {
+  ensureSignalHandlers();
+}
+
+/** Removes the handlers again when the spawn threw and no other child is running. */
+export function disarmIdleSignalForwarding(): void {
+  if (liveChildren.size === 0) releaseSignalHandlers();
+}
+
+/** Installs the signal handlers again for supervised children still running, after a release. */
 export function rearmLiveChildren(): void {
   if (liveChildren.size > 0) ensureSignalHandlers();
 }

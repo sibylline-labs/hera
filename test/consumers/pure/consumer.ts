@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema"
 import { HeraConfig } from "@sibylline-labs/hera/config"
 import { HeraFlags } from "@sibylline-labs/hera/flags"
 import { HeraHttp } from "@sibylline-labs/hera/http"
+import { HeraRateLimit } from "@sibylline-labs/hera/core"
 export * as core from "@sibylline-labs/hera/core"
 export * as config from "@sibylline-labs/hera/config"
 export * as context from "@sibylline-labs/hera/context"
@@ -39,3 +40,8 @@ export function verifyHttpAllowRedirectTypes(): void {
   // @ts-expect-error allowRedirect: true is disallowed when schema is provided on HeraHttp.request
   void HeraHttp.request({ url: "https://api.example.test/item", redirect: "manual", allowRedirect: true, schema: HttpReplySchema })
 }
+
+// The core limiter members load without workers types; the two tenant/binding members stay on /server.
+export const coreRateLimit = () => HeraRateLimit.memory({ capacity: 1, refillPerSecond: 1 })
+// @ts-expect-error sqlStore is a /server member
+export const coreSqlStore = () => HeraRateLimit.sqlStore

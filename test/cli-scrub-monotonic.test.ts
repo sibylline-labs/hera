@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { scrubFreeText } from "../src/cli/errors/index.js";
+import { expectLinearTime } from "./fixtures/linear-time.js";
 import { AWS_EXAMPLE_KEY, GCP_KEY_BODY, JWT_HS256, PEM_BEGIN_PRIVATE, SLACK_BOT_TOKEN_SHORT } from "./fixtures/provider-tokens.js";
 
 const GH = `gh${"p_"}${"0".repeat(36)}`;
@@ -130,26 +131,24 @@ describe("scrubFreeText keeps prose, ships no password on keyword hosts, and run
   // admits: algorithmic: catastrophic backtracking on long runs of governed words (a 64 KB stderr
   // would hang a CLI for minutes); time is invisible to types.
   test.each([
-    `https://u:p@${"token_".repeat(10_000)}!`,
-    `AIza${"C".repeat(35)}${"token_".repeat(10_000)}!`,
-    `{"private_key": "${"token_".repeat(10_000)}"}`,
-    `sib_${ULID}_${"A".repeat(43)}${"token_".repeat(10_000)}!`,
-    `Authorization: Bearer ${"token_".repeat(10_000)}`,
-    `${"password_".repeat(7_000)}=x`,
-    `${"Authorization: Basic API_TOKEN= ".repeat(2_000)}hunter299`,
-    "api-key=".repeat(7_500),
-    "token = ".repeat(7_500),
-    "eyJ".repeat(20_000),
-    "postgres://".repeat(5_500),
-    "postgres://u:".repeat(4_600),
-    "<redacted:jwt>".repeat(4_300),
+    (k: number) => `https://u:p@${"token_".repeat(10_000 * k)}!`,
+    (k: number) => `AIza${"C".repeat(35)}${"token_".repeat(10_000 * k)}!`,
+    (k: number) => `{"private_key": "${"token_".repeat(10_000 * k)}"}`,
+    (k: number) => `sib_${ULID}_${"A".repeat(43)}${"token_".repeat(10_000 * k)}!`,
+    (k: number) => `Authorization: Bearer ${"token_".repeat(10_000 * k)}`,
+    (k: number) => `${"password_".repeat(7_000 * k)}=x`,
+    (k: number) => `${"Authorization: Basic API_TOKEN= ".repeat(2_000 * k)}hunter299`,
+    (k: number) => "api-key=".repeat(7_500 * k),
+    (k: number) => "token = ".repeat(7_500 * k),
+    (k: number) => "eyJ".repeat(20_000 * k),
+    (k: number) => "postgres://".repeat(5_500 * k),
+    (k: number) => "postgres://u:".repeat(4_600 * k),
+    (k: number) => "<redacted:jwt>".repeat(4_300 * k),
     ...["auth", "seed", "SESSION_", "auth:", "AUTH=", "session: \"", "MNEMONIC=", "seed: aaa ", "cookie=<redacted:jwt>", "x-api-key: <token> ", `${PEM_BEGIN_PRIVATE}\n`].map(
-      (opener) => opener.repeat(Math.ceil(98_304 / opener.length)),
+      (opener) => (k: number) => opener.repeat(Math.ceil((98_304 * k) / opener.length)),
     ),
-  ])("a 60 to 96 KB adversarial input scrubs in under 200 ms (%#)", (raw) => {
-    const start = performance.now();
-    scrubFreeText(raw);
-    expect(performance.now() - start).toBeLessThan(200);
+  ])("a 60 to 96 KB adversarial input scrubs in linear time (%#)", (build) => {
+    expectLinearTime(build, scrubFreeText);
   });
 });
 

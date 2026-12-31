@@ -2,7 +2,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
 import * as Effect from "effect/Effect"
 import { defineArchetype, defineDoor, defineDurableObject, defineService, defineTenant } from "@sibylline-labs/pragma/contracts"
-import { createWorker, Hera, type HeraRpcResult, type OrgId } from "../../../src/index.js"
+import { constantTimeEqual, createWorker, Hera, HeraError, type HeraRpcResult, type HeraVerifiedOrg, type OrgId } from "../../../src/index.js"
+import { verifier } from "../../../src/server/v1/index.js"
 
 export class OrdersTenant extends DurableObject {
   whoami(): string | undefined {
@@ -13,6 +14,9 @@ export class OrdersTenant extends DurableObject {
 interface Env {
   readonly OrdersTenant: DurableObjectNamespace<OrdersTenant>
   readonly ForeignTenant: DurableObjectNamespace<OrdersTenant>
+  readonly CALLER_KEY: string
+  /** The org `CALLER_KEY` was issued to. */
+  readonly CALLER_ORG: OrgId
 }
 
 const service = defineService("acme-orders", {
@@ -27,19 +31,45 @@ const service = defineService("acme-orders", {
 })
 
 const orders = createWorker<Env>()(service, {
-  rpc: (ctx, binding: keyof Env) =>
+  rpc: (ctx, binding: "OrdersTenant" | "ForeignTenant") =>
     Hera.fn("orders.whoami")(function* () {
       const tenant = yield* ctx.tenantDo(binding)
       return yield* Effect.promise(async () => await tenant.whoami())
     })(),
 })
 
+const callerOrg = Hera.verifiedOrg(
+  verifier(
+    {
+      name: "Orders.callerOrg",
+      from: ["srn:obj:acme-orders/caller#presented"],
+      to: "srn:obj:acme-orders/caller#verified",
+      anchor: "srn:secret:acme-orders/caller-key",
+    },
+    (env: Env, key: string) =>
+      constantTimeEqual(key, env.CALLER_KEY) ? Effect.succeed({ orgId: env.CALLER_ORG }) : Effect.fail(HeraError.unauthorized())
+  )
+)
+
 export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
-  whoami(orgId: OrgId, binding: keyof Env): Promise<HeraRpcResult<string | undefined>> {
+  whoami(key: string, binding: "OrdersTenant" | "ForeignTenant"): Promise<HeraRpcResult<string | undefined>> {
+    const { env } = this
     return Hera.rpcMethod({
       name: "whoami",
       service: "orders",
-      handler: () => orders.dispatch("rpc", { env: this.env, org: orgId }, binding),
+      handler: Hera.fn("orders.entry")(function* () {
+        const org = yield* callerOrg(env, key)
+        return yield* orders.dispatch("rpc", { env, org }, binding)
+      }),
+    })()
+  }
+
+  /** What an entrypoint that forwards its caller's org does, with the compile error silenced. */
+  forwarded(orgId: unknown): Promise<HeraRpcResult<string | undefined>> {
+    return Hera.rpcMethod({
+      name: "forwarded",
+      service: "orders",
+      handler: () => orders.dispatch("rpc", { env: this.env, org: orgId as HeraVerifiedOrg }, "OrdersTenant"),
     })()
   }
 }

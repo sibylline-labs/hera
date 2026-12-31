@@ -1,3 +1,4 @@
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream"
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
@@ -9,8 +10,8 @@ interface Env {
   readonly DIAL: DurableObjectNamespace<DialAgent>
 }
 
-/** Each run is a tool call, then a reply; the delay leaves room to flip the variable or evict. */
-const RUN = [HeraAgentTest.toolCall("lookup", { key: "alpha" }, { delayMs: 500 }), HeraAgentTest.text("alpha=v", { delayMs: 100 })]
+/** Each run is a tool call, then a reply. */
+const RUN = [HeraAgentTest.toolCall("lookup", { key: "alpha" }), HeraAgentTest.text("alpha=v")]
 
 /** An agent whose model is dialled, with no dial code of its own: it names only the reader. */
 export class DialAgent extends Hera.agent<Env>({
@@ -26,7 +27,7 @@ export class DialAgent extends Hera.agent<Env>({
     }),
   ],
   model: { tier: "flash", effort: "medium" },
-  variables: () => HeraConfig.managedVariables({ token: Redacted.make("fixture-read-key"), base: "http://logfire.test", ttlMs: 1 }),
+  variables: () => HeraConfig.managedVariables({ token: Redacted.make("fixture-read-key"), base: "https://logfire.test", ttlMs: 1 }),
   egress: () => ({ accountId: "acct_fixture", gateway: "gw-fixture", apiKey: Redacted.make("fixture-key") }),
 }) {
   readonly incarnation = crypto.randomUUID().slice(0, 8)
@@ -39,7 +40,16 @@ export class DialAgent extends Hera.agent<Env>({
       stream: inner.stream,
       streamSimple: (model, context, options) => {
         sql.exec("INSERT INTO sent (request) VALUES (?)", `${model.id}@${options?.reasoning ?? "off"}`)
-        return inner.streamSimple(model, context, options)
+        // The test process answers when it lets this request through, so it decides how long a run stays open.
+        const turn = context.messages.filter((m) => m.role === "assistant").length
+        const stream = createAssistantMessageEventStream()
+        void (async () => {
+          await fetch(`http://gate.test/?request=${model.id}:${turn}`)
+          const reply = inner.streamSimple(model, context, options)
+          for await (const event of reply) stream.push(event)
+          stream.end(await reply.result())
+        })()
+        return stream
       },
     }
   }

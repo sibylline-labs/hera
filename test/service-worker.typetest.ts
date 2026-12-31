@@ -11,16 +11,19 @@ import {
 } from "@sibylline-labs/pragma/contracts"
 import {
   createWorker,
+  Hera,
   HeraError,
   type CustodyTagged,
   type HeraServiceSpec,
+  type HeraVerifiedOrg,
   type Minted,
   type OrgId,
 } from "../src/index"
 import { defineObject, verifier, type StateOf } from "../src/server/v1/index"
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
-declare const org: OrgId
+declare const orgId: OrgId
+declare const org: HeraVerifiedOrg
 
 interface OrdersEnv {
   readonly OrdersTenant: DurableObjectNamespace
@@ -40,12 +43,25 @@ const orders = defineService("acme-orders", {
   doors: {
     rpc: defineDoor({ door: "srn:door:acme-orders/rpc", accepts: ["srn:obj:acme/org#ctx"] }),
     tick: defineDoor({ door: "srn:door:acme-orders/tick", exposure: "cron", accepts: [] }),
+    bound: defineDoor({ door: "srn:door:acme-orders/bound", exposure: "binding", open: { because: "health probe" }, accepts: [] }),
+    hook: defineDoor({ door: "srn:door:acme-orders/hook", exposure: "webhook", open: { because: "signed by its sender" }, accepts: [] }),
   },
   clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
 })
 const noClients = defineService("acme-notes", {
   archetype,
   doors: { rpc: defineDoor({ door: "srn:door:acme-notes/rpc", accepts: [] }) },
+})
+const platformOrNot = defineService("acme-mixed", {
+  archetype,
+  doors: {
+    rpc: defineDoor({ door: "srn:door:acme-mixed/rpc", accepts: [] }),
+    tick: defineDoor({ door: "srn:door:acme-mixed/tick", exposure: "cron", accepts: [] }),
+  },
+})
+const unstated = defineService("acme-hooks", {
+  archetype,
+  doors: { hook: defineDoor({ door: "srn:door:acme-hooks/hook", open: { because: "signed by its sender" }, accepts: [] }) },
 })
 export const mirrorAcceptsPragma: ReadonlyArray<HeraServiceSpec> = [orders, noClients]
 
@@ -64,6 +80,8 @@ const worker = createWorker<OrdersEnv>()(
       return ctx.clients.ledger.balance(input.id)
     },
     tick,
+    bound: tick,
+    hook: tick,
   },
   { clients }
 )
@@ -71,21 +89,73 @@ const worker = createWorker<OrdersEnv>()(
 const reply = worker.dispatch("rpc", { env, org }, { id: "a" })
 export const replyIsTheHandlers: Equal<Effect.Success<typeof reply>, number> = true
 void worker.dispatch("tick", { env, org: null })
+void worker.dispatch("hook", { env, org: null })
+void worker.dispatch("bound", { env, org })
+// @ts-expect-error a door that states no exposure is a service binding, whose caller holds an org
+void worker.dispatch("rpc", { env, org: null }, { id: "a" })
+// @ts-expect-error a stated service binding needs an org too, whatever `open` says
+void worker.dispatch("bound", { env, org: null })
+declare const either: "rpc" | "tick"
+// @ts-expect-error a door known only as one of several needs the org any of them needs
+void createWorker<OrdersEnv>()(platformOrNot, { rpc: tick, tick }).dispatch(either, { env, org: null })
 // @ts-expect-error no such door
 void worker.dispatch("webhook", { env, org })
 // @ts-expect-error the door's handler takes an input
 void worker.dispatch("rpc", { env, org })
-// @ts-expect-error an unverified string is not an OrgId
-void worker.dispatch("tick", { env, org: "org_01HZY3N8Q2W5K7M9P1R3T5V7X9" })
+// @ts-expect-error a well-formed OrgId proves nothing about who sent it
+void worker.dispatch("rpc", { env, org: orgId }, { id: "a" })
+// @ts-expect-error nor on a platform door that may run without one
+void worker.dispatch("tick", { env, org: orgId })
+// @ts-expect-error a spread of a proof is not a proof
+void worker.dispatch("bound", { env, org: { ...org, orgId } })
+
+const callerTransition = {
+  name: "Orders.callerOrg",
+  from: ["srn:obj:acme-orders/caller#presented"],
+  to: "srn:obj:acme-orders/caller#verified",
+  anchor: "srn:secret:acme-orders/caller-key",
+} as const
+const verifyCaller = verifier(callerTransition, (token: string) =>
+  token === "" ? Effect.fail(HeraError.unauthorized()) : Effect.succeed({ orgId, actor: token })
+)
+const callerOrg = Hera.verifiedOrg(verifyCaller)
+void Effect.flatMap(callerOrg("token"), (proven) => worker.dispatch("rpc", { env, org: proven }, { id: "a" }))
+void Effect.flatMap(verifyCaller("token"), (caller) =>
+  // @ts-expect-error a minted payload can be spread over another org, so it is not the proof itself
+  worker.dispatch("rpc", { env, org: caller }, { id: "a" })
+)
+// @ts-expect-error the verifier takes a token
+void callerOrg(7)
+// @ts-expect-error a function that is not a verifier proves nothing
+void Hera.verifiedOrg((id: OrgId) => Effect.succeed({ orgId: id }))
+// @ts-expect-error the verifier answers no org
+void Hera.verifiedOrg(verifier(callerTransition, (token: string) => Effect.succeed({ token })))
+// @ts-expect-error the verifier answers an unbranded org
+void Hera.verifiedOrg(verifier(callerTransition, (token: string) => Effect.succeed({ orgId: token })))
+
+void Hera.authedRoute({ handler: (ctx) => worker.dispatch("bound", { env, org: ctx.verifiedOrg }) })
+// @ts-expect-error a route's `orgId` is the id, not the proof
+void Hera.authedRoute({ handler: (ctx) => worker.dispatch("bound", { env, org: ctx.orgId }) })
+void Hera.rpcMethod({
+  name: "total",
+  handler: (_input, ctx) =>
+    // @ts-expect-error an RPC method's tenant is read from its caller's input
+    worker.dispatch("bound", { env, org: ctx.tenant?.orgId ?? orgId }),
+})
 
 // @ts-expect-error the `tick` door has no handler
-createWorker<OrdersEnv>()(orders, { rpc: tick }, { clients })
+createWorker<OrdersEnv>()(orders, { rpc: tick, bound: tick, hook: tick }, { clients })
 // @ts-expect-error the spec declares no `webhook` door
-createWorker<OrdersEnv>()(orders, { rpc: tick, tick, webhook: tick }, { clients })
+createWorker<OrdersEnv>()(orders, { rpc: tick, tick, bound: tick, hook: tick, webhook: tick }, { clients })
 // @ts-expect-error the spec declares a client, so its factory is required
-createWorker<OrdersEnv>()(orders, { rpc: tick, tick })
+createWorker<OrdersEnv>()(orders, { rpc: tick, tick, bound: tick, hook: tick })
 // @ts-expect-error the spec declares no `accounts` client
-createWorker<OrdersEnv>()(orders, { rpc: tick, tick }, { clients: { ...clients, accounts: clients.ledger } })
+createWorker<OrdersEnv>()(orders, { rpc: tick, tick, bound: tick, hook: tick }, { clients: { ...clients, accounts: clients.ledger } })
+
+// @ts-expect-error an `open` door states its exposure
+createWorker(unstated, { hook: tick })
+// @ts-expect-error in the curried form too
+createWorker<OrdersEnv>()(unstated, { hook: tick })
 
 createWorker(noClients, {
   rpc: (ctx) => {

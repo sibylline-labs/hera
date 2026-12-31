@@ -70,6 +70,7 @@ export function queueProducer<const K extends string>(flow: HeraEventProducerFlo
     send: (queue, kind, body, options) =>
       allowed.has(kind)
         ? Effect.tryPromise({
+            // @pragma-allow boundary-raw-transport: this producer implements the governed queue boundary
             try: () => queue.send(body, options),
             catch: (cause) => new HeraError({ code: "internal_error", httpStatus: 500, cause }),
           })

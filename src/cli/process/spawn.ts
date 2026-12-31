@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { scrubFreeText } from "../errors/scrubber.js";
 import {
   USE_PROCESS_GROUP, hasAnyLiveTarget, hasLiveDescendants, interruptTrackedSubtree,
-  refreshTrackedTree, registerLiveChild, signalTrackedSubtree, unregisterLiveChild,
+  refreshTrackedTree, registerLiveChild, armSignalForwarding, disarmIdleSignalForwarding, signalTrackedSubtree, unregisterLiveChild,
 } from "./process-group.js";
 import type { RunResult, RunSpec } from "./types.js";
 
@@ -76,6 +76,7 @@ export function executeChildProcess(spec: RunSpec): {
   const promise = new Promise<RunResult>((resolve) => {
     resolvePromise = resolve;
 
+    armSignalForwarding();
     try {
       child = spawn(spec.cmd, [...(spec.args ?? [])], {
         cwd: spec.cwd,
@@ -84,6 +85,7 @@ export function executeChildProcess(spec: RunSpec): {
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (err) {
+      disarmIdleSignalForwarding();
       settled = true;
       const msg = err instanceof Error ? err.message : String(err);
       resolve({

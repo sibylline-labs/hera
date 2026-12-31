@@ -19,6 +19,7 @@ import {
   Ulid,
   YakId,
 } from "./brand/ids.js";
+import { mintPrefixed, mintUlid, ulidFrom } from "./brand/ulid.js";
 import { closedRecord } from "./closed-record.js";
 import { closedStruct } from "./closed-struct.js";
 import {
@@ -56,6 +57,7 @@ export * from "./decode/issue-formatter.js";
 export * from "./decode/decoders.js";
 export * from "./brand/factory.js";
 export * from "./brand/ids.js";
+export * from "./brand/ulid.js";
 export * from "./eris/index.js";
 
 /**
@@ -78,6 +80,10 @@ export const HeraSchema = {
   encodeSync,
   HeraSchemaError,
   isHeraSchemaError,
+  // ULID minting
+  ulidFrom,
+  mintUlid,
+  mintPrefixed,
   // Branded IDs
   Ulid,
   OrgId,

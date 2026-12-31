@@ -20,7 +20,7 @@ Hera wraps `effect/Schema` (`HeraSchema`) with nominal branded types so tenant, 
 | `HeraSchema.YakId` | `yak-<hex>` (4 to 16 lowercase hex chars) | `"yak-0123abcd"` |
 | `HeraSchema.ClusterId` | `cls_<ULID>` | `"cls_01HZX8VQXZ9K0M1N2P3Q4R5S6T"` |
 | `HeraSchema.LinearIdentifier` | `<TEAM>-<NUMBER>` (the team key may carry digits) | `"ABC-123"`, `"4U-12"` |
-| `HeraSchema.Srn` (`Srn`) | `srn:sibylline:<service>:<env>:<kind>:<id>` (or the compact `srn:<kind>:<locator>`), where `<kind>` is one of `SRN_KINDS` | `"srn:sibylline:billing-api:prod:secret:DATABASE_URL"` |
+| `HeraSchema.Srn` (`Srn`) | `srn:sibylline:<service>:<env>:<kind>:<id>` (or the compact `srn:<kind>:<locator>`), where `<kind>` is one of `SRN_KINDS`. A runtime resource name, not the [current graph grammar](v1-boundaries.md#1-flat-8-scheme-srn-grammar-srnwire--srnobjhttpraw1): it rejects `srn:svc:` and `srn:door:` | `"srn:sibylline:billing-api:prod:secret:DATABASE_URL"` |
 | `HeraSchema.ServiceName` (`ServiceName`) | Lowercase kebab-case service slug | `"billing-api"` |
 | `HeraSchema.EnvName` (`EnvName`) | Kebab-case environment name (1 to 32 chars). Canonical values: `local`, `dev`, `staging`, `prod`, `prod-uc1`, `preview`, `test`, `global` | `"prod"` |
 | `HeraSchema.KeyName` (`KeyName`) | `UPPER_SNAKE_CASE` env/config key name | `"APP_MASTER_KEY"` |
@@ -35,13 +35,28 @@ Hera wraps `effect/Schema` (`HeraSchema`) with nominal branded types so tenant, 
 ```ts
 import { HeraSchema } from "@sibylline-labs/hera";
 
-export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/, {
+export const OrderId = HeraSchema.brandedId("OrderId", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/u, {
   description: "Prefixed ULID order identifier (ord_<ULID>)",
 });
 export type OrderId = typeof OrderId.Type;
 
 const id = OrderId.make("ord_01HZX8VQXZ9K0M1N2P3Q4R5S6T");
 ```
+
+### Minting IDs (`mintPrefixed`, `mintUlid`, `ulidFrom`)
+
+`mintPrefixed(prefix, nowMs?)` returns a fresh `<prefix>_<ULID>`; the prefix excludes the underscore. It returns a plain string, so brand it with your own schema:
+
+```ts
+import { HeraSchema, mintPrefixed } from "@sibylline-labs/hera/schema";
+
+const LeaseId = HeraSchema.brandedId("LeaseId", /^lease_[0-9A-HJKMNP-TV-Z]{26}$/u);
+
+export const newLeaseId = (nowMs?: number) => LeaseId.make(mintPrefixed("lease", nowMs));
+```
+
+- `mintUlid(nowMs?)` returns a bare `Ulid`: 48 bits of milliseconds, then 80 random bits. Ids minted in the same millisecond have no order between them.
+- `ulidFrom(ms, bytes)` is deterministic. The random part is the first 80 bits of `bytes`, big-endian, so bytes from a digest name the same content the same way every time. It throws `RangeError` on fewer than ten bytes.
 
 ### Value-Stripping Decoding (`HeraSchema.decode`, `HeraSchema.decodeResult`)
 
@@ -231,7 +246,7 @@ export const program = readWebhookSecret().pipe(
 
 ### Logfire Managed Variables With a Code Fallback (`HeraConfig.managedVariables`)
 
-A value that should change without a deploy (a rate limit, a knob) lives in a Logfire managed variable, and the code holds the value used when Logfire cannot answer. `HeraConfig.managedVariables({ token, base })` returns a reader (`base` is required so a read key goes only to the host it was configured for); `get(name, schema, fallback)` reads `GET {base}/v1/variables/{name}/` with the project key, resolves the value the rollout serves (the heaviest of `rollout.labels` and `rollout.latest_weight`, a tie going to `latest`), decodes it through `schema`, and answers `{ value, source: "variable" }`. It never fails: any other outcome answers `{ value: fallback, source: "fallback", reason }`, where `reason` is one of `unconfigured` (no token or a missing/blank `base`, which never fetches), `unreachable`, `rejected` (a non-2xx other than 404), `absent`, `unparseable` or `invalid` (the schema refused it). No reason carries the token or a response body.
+A value that should change without a deploy (a rate limit, a knob) lives in a Logfire managed variable, and the code holds the value used when Logfire cannot answer. `HeraConfig.managedVariables({ token, base })` returns a reader (`base` is required so a read key goes only to the host it was configured for); `get(name, schema, fallback)` reads `GET {base}/v1/variables/{name}/` with the project key, resolves the value the rollout serves (the heaviest of `rollout.labels` and `rollout.latest_weight`, a tie going to `latest`), decodes it through `schema`, and answers `{ value, source: "variable" }`. It never fails: any other outcome answers `{ value: fallback, source: "fallback", reason }`, where `reason` is one of `unconfigured` (no token, a missing/blank `base`, or one [`HeraHttp.bearerOrigin`](cli-and-http.md#may-a-bearer-go-here-herahttpbearerorigin) refuses, such as `http:` off loopback; it never fetches), `unreachable`, `rejected` (a non-2xx other than 404, or a redirect, which is never followed: set `base` to the final host), `absent`, `unparseable` or `invalid` (the schema refused it). No reason carries the token or a response body.
 
 Each name is read once per `ttlMs` (default 60 s, on the Effect `Clock`), a failed read included, so an outage costs one call a minute; the reader holds its settled answers in a [`HeraCache`](caching.md), and reads that miss together each make their own call. Hold one reader per isolate or Durable Object, and log the `reason` when `source` is `fallback`.
 

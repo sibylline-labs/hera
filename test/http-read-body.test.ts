@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest"
 import {
   HeraBodyReadError,
   HeraHttp,
+  HeraHttpError,
   readBody,
   readBytesBounded,
+  type HeraHttpBytesRequestOptions,
   type HeraReadBodyOptions,
 } from "../src/core/http/index"
 
@@ -147,5 +149,62 @@ describe("HeraHttp.readBody — a handler-callable capped body read", () => {
   it.each([0, -1, 1.5, Number.NaN])("dies on a maxBytes of %s (the cap is mandatory)", async (maxBytes) => {
     const exit = await Effect.runPromiseExit(readBody(post("{}"), { maxBytes, format: "json" }))
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+  })
+})
+
+/** Sends "part", then closes after `endAfterMs`, or never. Nothing ties it to a request's signal. */
+function partThen(endAfterMs?: number): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("part"))
+      if (endAfterMs !== undefined) setTimeout(() => controller.close(), endAfterMs)
+    },
+  })
+}
+
+describe("a body that stalls after its first chunk", () => {
+  // admits: boundary-io: an aborted read settles as done, or on workerd's native streams rejects with
+  // a copy of the reason, and either one hides the abort; stream settlement is runtime
+  it("rejects readBytesBounded with the signal's reason, however the aborted read settles", async () => {
+    const reason = new Error("deadline")
+    const resolves = new AbortController()
+    const rejects = new AbortController()
+    const copying = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(4))
+        rejects.signal.addEventListener("abort", () => controller.error(new Error(reason.message)))
+      },
+    })
+    setTimeout(() => {
+      resolves.abort(reason)
+      rejects.abort(reason)
+    }, 5)
+    const settled = await Promise.allSettled([
+      readBytesBounded(partThen(), CAP, resolves.signal),
+      readBytesBounded(copying, CAP, rejects.signal),
+    ])
+    for (const read of settled) {
+      expect(read.status === "rejected" && read.reason === reason, JSON.stringify(read)).toBe(true)
+    }
+  })
+
+  // admits: integration: the exchange's timer, the reader and the error mapping together; a cut-off
+  // body answered as success with the bytes read so far
+  it.each(["request", "requestBytes"] as const)("fails HeraHttp.%s as Timeout, and answers whole when it ends in time", async (method) => {
+    const call: (
+      options: Pick<HeraHttpBytesRequestOptions, "url" | "timeoutMs" | "fetch">
+    ) => Effect.Effect<{ readonly byteLength: number }, unknown> = HeraHttp[method]
+    const send = (timeoutMs: number, endAfterMs?: number) =>
+      Effect.runPromise(
+        call({
+          url: "https://a.example.test/stall",
+          timeoutMs,
+          fetch: async () => new Response(partThen(endAfterMs)),
+        }).pipe(
+          Effect.map((ok): string | number => ok.byteLength),
+          Effect.catch((err) => Effect.succeed(HeraHttpError.is(err) ? err.reason : String(err)))
+        )
+      )
+    expect(await Promise.all([send(30), send(5_000, 10)])).toEqual(["Timeout", 4])
   })
 })

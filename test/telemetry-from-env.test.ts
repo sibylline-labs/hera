@@ -53,6 +53,7 @@ describe("HeraTelemetry.fromEnv", () => {
     ["no URL", { LOGFIRE_BASE_URL: undefined }],
     ["a blank URL", { LOGFIRE_BASE_URL: "  " }],
     ["a slash-only URL", { LOGFIRE_BASE_URL: " // " }],
+    ["a cleartext URL off loopback", { LOGFIRE_BASE_URL: "http://example.com" }],
     ["a token binding that is not a string", { LOGFIRE_WRITE_TOKEN: { get: () => TOKEN } as unknown as string }],
   ])("%s is unconfigured, posts nothing and warns once per isolate", async (_label, change) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)

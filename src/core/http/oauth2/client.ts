@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
+import { bearerOrigin } from "../bearer-origin.js"
 import { request } from "../client.js"
-import { type HeraHttpError, RateLimitedError } from "../errors.js"
+import { type HeraHttpError, makeNetworkHttpError, RateLimitedError } from "../errors.js"
 import {
   type HeraOAuth2Error,
   type HeraOAuth2Op,
@@ -87,7 +89,9 @@ function fromHttpError(
 /**
  * An OAuth 2.0 client over `HeraHttp`: the authorization-code exchange, refresh and
  * revoke, with client credentials sent as form body params (`client_secret_post`). Timeout and
- * `maxBytes` bounds are the exchange's; every failure is a typed `HeraOAuth2Error`.
+ * `maxBytes` bounds are the exchange's; every failure is a typed `HeraOAuth2Error`. A `tokenUrl`
+ * or `revokeUrl` that `bearerOrigin` refuses (`http:` off loopback) is `upstream` with
+ * `upstream: "NetworkError"`, and nothing is sent.
  */
 export function client(config: HeraOAuth2ClientConfig): HeraOAuth2Client {
   const nowMs = config.nowMs ?? Date.now
@@ -106,8 +110,14 @@ export function client(config: HeraOAuth2ClientConfig): HeraOAuth2Client {
   // Redirects are never followed: a 3xx would re-send the form (client secret, code, token) to
   // whatever origin `location` names, so `exchange` refuses it and `fromHttpError` maps it to `upstream`.
   const post = (op: HeraOAuth2Op, url: string, form: () => Record<string, string>) =>
-    Effect.suspend(() =>
-      request({
+    Effect.suspend(() => {
+      const origin = bearerOrigin(url)
+      if (Result.isFailure(origin)) {
+        return Effect.fail(
+          makeNetworkHttpError(url, "POST", `bearerOrigin refused the url: ${origin.failure}`)
+        )
+      }
+      return request({
         ...transport,
         url,
         method: "POST",
@@ -115,7 +125,7 @@ export function client(config: HeraOAuth2ClientConfig): HeraOAuth2Client {
         body: new URLSearchParams(form()).toString(),
         redirect: "manual",
       })
-    ).pipe(Effect.mapError((err) => fromHttpError(op, url, err)))
+    }).pipe(Effect.mapError((err) => fromHttpError(op, url, err)))
 
   const tokenGrant = (op: HeraOAuth2Op, form: () => Record<string, string>) =>
     post(op, config.tokenUrl, () => ({ ...form(), ...clientFields() })).pipe(

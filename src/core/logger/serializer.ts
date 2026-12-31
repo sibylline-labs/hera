@@ -5,6 +5,7 @@ import * as Option from "effect/Option"
 import * as References from "effect/References"
 import * as Tracer from "effect/Tracer"
 import * as Fiber from "effect/Fiber"
+import { setOwn } from "../errors/field-rules.js"
 import { CurrentTelemetryCapture } from "../telemetry/capture.js"
 import { readAmbientCorrelation } from "./ambient.js"
 import {
@@ -71,7 +72,7 @@ export function extractCorrelationOverrides(
     } else if (key === "span" && (typeof value === "string" || value === null)) {
       span = value
     } else if (!RESERVED_LOG_KEYS.has(key)) {
-      rest[key] = value
+      setOwn(rest, key, value)
     }
   }
 

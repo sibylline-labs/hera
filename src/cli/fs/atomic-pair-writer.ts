@@ -18,7 +18,7 @@
  * Any failure removes the stage, except a failed rollback: that result is `critical` and the stage
  * is kept, because its `prev/` snapshot is the operator's recovery source.
  *
- * While a stage exists, SIGINT / SIGTERM / SIGHUP remove it (`pair-signals.ts`). The rename set
+ * While a stage exists, SIGINT / SIGQUIT / SIGTERM / SIGHUP remove it (`pair-signals.ts`). The rename set
  * and its rollback run synchronously, so no signal lands between two renames.
  *
  * Nothing here prints: a failure is a value carrying the operator-facing message.

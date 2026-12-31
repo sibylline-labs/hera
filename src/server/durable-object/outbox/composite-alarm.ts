@@ -21,13 +21,15 @@ import { clearDomainAlarmMeta, readDomainAlarmAt } from "./store.js"
  *  - Every arm is clamped to `>= now + 1` by the clock at arm time (a pass can outlast its own start
  *    time by minutes), and goes through `arm` (the object's `AlarmDriver`, or the
  *    recorder `runCompositePass` answers from).
+ *  - A failed pass arms no sooner than `now + alarmErrorBackoffMs` for rows already due, so a step
+ *    that keeps failing cannot spin; a row due after now and before that keeps its time.
  *  - A failing hook does not starve the jobs or the operations: they run, then the hook's cause reaches the recovery.
  */
 export function runCompositeAlarmEffect(options: {
   /** The storage the pass's SQL lives in; never its platform alarm. */
   readonly storage: DurableObjectStorage
   /** Arms the next composite time. A rejection in the success arm reaches the recovery arm. */
-  readonly arm: (atMs: number) => Promise<void>
+  readonly arm: (atMs: number, afterFailure?: boolean) => Promise<void>
   readonly logFields: Readonly<Record<string, unknown>>
   readonly service: string
   /** The pass's start: what is due, and the time hooks and jobs are given. */
@@ -115,12 +117,12 @@ export function runCompositeAlarmEffect(options: {
 
         const armedFromMs = options.now()
         const fallbackAt = armedFromMs + options.alarmErrorBackoffMs
-        const pendingAt = computeCompositeAlarmAt(storage.sql, options.ordering)
+        const upcomingAt = computeCompositeAlarmAt(storage.sql, options.ordering, armedFromMs)
         const recoveryAt =
-          pendingAt !== null ? Math.min(clampAlarmAt(pendingAt, armedFromMs), fallbackAt) : fallbackAt
+          upcomingAt !== null ? Math.min(clampAlarmAt(upcomingAt, armedFromMs), fallbackAt) : fallbackAt
 
         yield* Effect.tryPromise({
-          try: () => options.arm(recoveryAt),
+          try: () => options.arm(recoveryAt, true),
           catch: () => undefined,
         }).pipe(Effect.ignore)
       })

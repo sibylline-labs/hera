@@ -1,20 +1,26 @@
 # Worker Routes, Routers, Doors, Webhooks, Auth Progression, Typed RPC & Queue Event Flows (`Hera.publicRoute`, `Hera.authedRoute`, `Hera.router`, `Hera.defineEntrypoint`, `HeraWebhook`, `Hera.rpcClient`, `Hera.httpRpcMethod`, `Hera.queueConsumer`, `Hera.queueProducer`)
 
-`@sibylline-labs/hera/server` (`@sibylline-labs/hera/routes` and `@sibylline-labs/hera/rpc`) provides HTTP route boundaries, compile-time auth capability gates, Worker-to-Worker RPC adapters and door descriptors (`Hera.defineEntrypoint`, [below](#declaring-a-door-heradefineentrypoint)), Cloudflare Queues consumers and declared event flows (`Hera.queueConsumer`, `Hera.queueProducer`, [section 3](#3-queue-consumers-heraqueueconsumer)) with automatic request validation, ambient request and tenant context, and RFC 7807 `application/problem+json` error responses (see [ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
+`@sibylline-labs/hera/server` (`@sibylline-labs/hera/routes` and `@sibylline-labs/hera/rpc`) provides HTTP route boundaries, compile-time auth capability gates, Worker-to-Worker RPC adapters and the legacy route door descriptor (`Hera.defineEntrypoint`, [below](#declaring-a-door-heradefineentrypoint)), Cloudflare Queues consumers and declared event flows (`Hera.queueConsumer`, `Hera.queueProducer`, [section 3](#3-queue-consumers-heraqueueconsumer)) with automatic request validation, ambient request and tenant context, and RFC 7807 `application/problem+json` error responses (see [ERRORS.md](../ERRORS.md#2-error-envelope-wire-format)).
 
 ---
 
 ## 1. HTTP Route Boundaries & Capability Gates (`@sibylline-labs/hera/routes`)
 
-Hera provides three route helpers matched to the three context tiers (`HeraPublicCtx`, `HeraAuthedCtx`, `HeraTenantCtx`):
+Hera provides two route boundaries, `publicRoute` and `authedRoute`, and a compile-time gate, `tenantRoute`:
 
 | Helper | Mode 1: HTTP Boundary (`spec`) | Mode 2: Compile-Time Capability Gate (`effect` / `fn`) |
 |---|---|---|
 | `Hera.publicRoute` | Decodes `params`/`query`/`headers`/`body`, provides `HeraCtx` + `HeraPublicCtx`, returns `Response`; rejects `HeraAuthedCtx` and `HeraTenantCtx` in the handler's `R` channel at compile time (while still allowing custom services supplied via `invokeOptions.layer`) | Constrains the handler's `R` channel to `HeraPublicRouteEnv` (rejects `HeraAuthedCtx` / `HeraTenantCtx` at compile time) |
-| `Hera.authedRoute` | Verifies auth (`resolveAuth` or invoke options), enforces `scopes` (every entry required), `anyOfScopes` (at least one), and `actorKind` (one kind or an array of kinds), decodes request parts, provides `HeraTenantCtx`, returns `Response` | Constrains the handler's `R` channel to `HeraAuthedRouteEnv` |
-| `Hera.tenantRoute` | Alias capability gate for tenant-scoped handlers | Constrains the handler's `R` channel to `HeraTenantRouteEnv` |
+| `Hera.authedRoute` | Verifies auth ([`resolveAuth`](#resolving-the-caller-resolveauth) or invoke options), enforces `scopes` (every entry required), `anyOfScopes` (at least one), and `actorKind` (one kind or an array of kinds), decodes request parts, provides `HeraTenantCtx`, `HeraCtx` and `HeraPublicCtx`, returns `Response`; rejects `HeraAuthedCtx` in the handler's `R` channel at compile time | Constrains the handler's `R` channel to `HeraAuthedRouteEnv` (`HeraPublicCtx` / `HeraTenantCtx`) |
+| `Hera.tenantRoute` | None: it has no `spec` form | Constrains the handler's `R` channel to `HeraTenantRouteEnv` (`HeraPublicCtx` / `HeraTenantCtx`) |
 
-An `authedRoute` handler receives a `HeraAuthedRouteContext`: `request`, `requestId`, `heraCtx`, `params`, `query`, `headers`, `body`, `tenant`, `orgId`, `actorId`, `actorKind`, and `scopes`.
+### Which Context a Handler Gets
+
+- A `publicRoute` handler gets `HeraPublicCtx` and `HeraCtx`: nobody is identified.
+- An `authedRoute` handler gets `HeraTenantCtx`. A request that resolves no tenant is `401`, so the handler never sees a caller without one. Gate its Effects with `tenantRoute`.
+- **No route provides `HeraAuthedCtx`** (a caller and organisation, without `db` or `scheduleDomainAlarm`), and an `authedRoute` handler that requires it does not compile, even with `HeraAuthedCtx.layer(...)` as the invoke option `layer`: read the same ids from `HeraTenantCtx` or the handler's `ctx` argument. `HeraAuthedCtx.layer(...)` is for Effects you run yourself.
+
+An `authedRoute` handler receives a `HeraAuthedRouteContext`: `request`, `requestId`, `heraCtx`, `params`, `query`, `headers`, `body`, `tenant`, `orgId`, `verifiedOrg`, `actorId`, `actorKind`, and `scopes`. `verifiedOrg` is the proof of `orgId` that a `Hera.createWorker` `dispatch` takes ([guide](v1-boundaries.md#6-a-worker-from-its-pragmats-heracreateworker)).
 
 ### Defining Public and Authenticated Routes
 
@@ -62,8 +68,48 @@ export const CreateSubscriptionRoute = Hera.authedRoute({
 });
 ```
 
-`resolveAuth` answers the tenant, a promise of it or an Effect. A service binding's RPC call can be
-returned as it is, with or without `async`:
+### Resolving the Caller (`resolveAuth`)
+
+`resolveAuth` says who is calling. Its type, `HeraAuthResolver`, is exported from `@sibylline-labs/hera/routes`:
+
+```ts no-check
+type HeraAuthResolver = (request: Request, ctx: HeraCtxShape) =>
+  | HeraTenantCtxShape | null | undefined
+  | Promise<HeraTenantCtxShape | null | undefined>
+  | Effect.Effect<HeraTenantCtxShape | null | undefined, HeraError | AnyHeraDefinedError>;
+```
+
+`ctx` carries the `requestId` and `service` of the call. The answer is the caller's tenant: `requestId`,
+`service`, `orgId` and `actorId` (an `Option`), with optional `actorKind`, `scopes`, `db`, `logger`,
+`scheduleDomainAlarm` and `now`. `null` or `undefined` answers `401 unauthorized`, and a failed Effect
+answers its own error. A `tenant` in the invoke options wins over `resolveAuth`; with neither, the route
+takes an ambient `HeraTenantCtx`.
+
+```ts
+import * as Option from "effect/Option";
+import { ActorId, decodeUnknownSync, OrgId } from "@sibylline-labs/hera/schema";
+import type { HeraAuthResolver } from "@sibylline-labs/hera/routes";
+
+// Your own check of the credential: a signature, a session lookup.
+declare const verifyToken: (
+  authorization: string | null,
+) => Promise<{ readonly org: string; readonly actor: string } | null>;
+
+export const resolveAuth: HeraAuthResolver = async (request, base) => {
+  const claims = await verifyToken(request.headers.get("authorization"));
+  if (claims === null) return null;
+  return {
+    requestId: base.requestId,
+    service: base.service,
+    orgId: decodeUnknownSync(OrgId)(claims.org),
+    actorId: Option.some(decodeUnknownSync(ActorId)(claims.actor)),
+    actorKind: "user",
+    scopes: ["subscriptions:write"],
+  };
+};
+```
+
+A service binding's RPC call can be returned as it is, with or without `async`:
 
 ```ts
 import { Hera } from "@sibylline-labs/hera";
@@ -265,10 +311,10 @@ const YakStatusRoute = Hera.authedRoute({
   scopes: ["yak:read"],
   handler: () =>
     Hera.tenantRoute(
-      Effect.gen(function* () {
+      Hera.fn("Yaks.status")(function* () {
         const tenant = yield* HeraTenantCtx;
         return { orgId: tenant.orgId };
-      })
+      })()
     ),
 });
 
@@ -326,6 +372,16 @@ export const fetchGateway = (request: Request): Promise<Response> =>
 
 ### Declaring a Door (`Hera.defineEntrypoint`)
 
+> **For new code, declare doors with `defineDoor`**: in a service's `pragma.ts`, imported from
+> `@sibylline-labs/pragma` ([guide](v1-boundaries.md#6-a-worker-from-its-pragmats-heracreateworker)), or from
+> `@sibylline-labs/hera/v1` where there is no `pragma.ts` ([guide](v1-boundaries.md#4-inbound-doors-definedoor-doorrouter-queuedoor)).
+> `Hera.defineEntrypoint` is the legacy descriptor, documented here for code that already uses it. Pragma 2.0 does
+> not read it. `Hera.router`'s `door` option takes only this legacy descriptor.
+>
+> The `srn:entrypoint:`, `srn:service:` and `srn:contract:` forms in this section are legacy Pragma 0.x SRNs. The
+> current forms are `srn:door:<service>/<door>` and `srn:svc:<service>`
+> ([SRN grammar](v1-boundaries.md#1-flat-8-scheme-srn-grammar-srnwire--srnobjhttpraw1)).
+
 A door is one way into a Worker from outside: a public API, a vendor webhook, an OAuth callback, a service binding. `Hera.defineEntrypoint({ door, exposure?, auth, principals, impact_floor?, calls? })` states, next to the code that serves it, how the door checks its caller and who may call it. It returns a frozen copy of the descriptor, with its literal types kept.
 
 | Field | Values |
@@ -377,7 +433,7 @@ export const webhookGithub = Hera.defineEntrypoint({
 });
 ```
 
-`@sibylline-labs/pragma` reads these calls statically, by the callee name `defineEntrypoint`, so the descriptor needs no pragma comment. Each one becomes an `srn:entrypoint:<service>/<door>` node in the graph, where `<service>` is the service whose discover paths own the file, and pragma runs its auth gates over it: a door must state `auth` and `principals`, a `none` door needs a `because` and must admit `anonymous`, a `delegated` door names a `verified_by` service that terminates auth concretely, and a Worker its `cloudflare.config.ts` exposes publicly must declare at least one door. Pragma never evaluates code, so every value must be a string literal, an array or a nested object literal; a spread, a variable or a computed value is reported unreadable.
+Pragma 0.x (`@sibylline-labs/pragma` `0.8.0` and earlier) reads these calls statically, by the callee name `defineEntrypoint`, so the descriptor needs no pragma comment. Each one becomes an `srn:entrypoint:<service>/<door>` node in the graph, where `<service>` is the service whose discover paths own the file, and pragma runs its auth gates over it: a door must state `auth` and `principals`, a `none` door needs a `because` and must admit `anonymous`, a `delegated` door names a `verified_by` service that terminates auth concretely, and a Worker its `cloudflare.config.ts` exposes publicly must declare at least one door. Pragma never evaluates code, so every value must be a string literal, an array or a nested object literal; a spread, a variable or a computed value is reported unreadable.
 
 ### Verifying Signed Webhooks (`HeraWebhook.verifyHmac`)
 
@@ -459,7 +515,7 @@ A signed webhook needs neither: `HeraWebhook.verifyHmac` compares inside WebCryp
 
 ### Server-Side `Hera.rpcMethod`
 
-The spec is `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler }`. `name` is the method name (required in the object form; `Hera.rpcMethod(name, spec)` also works). There is no `output` schema: the handler's return value becomes `value` after being normalized for Structured Clone — preserving primitives (`undefined`, `null`, `boolean`, `number`, `string`, `bigint`), `Date`, `RegExp`, boxed primitives, `ArrayBuffer` and typed views, `Array`, `Map`, `Set`, and cyclic object/collection references, while copying custom class instances onto plain `Object.prototype` records, masking `Redacted` values as `"[REDACTED]"`, and omitting `Error`, functions, and symbols. The handler receives the decoded `input` and a `HeraRpcHandlerContext` (`method`, `service`, `requestId`, `heraCtx`, `tenant?`). `onDefect` (`meta?.onDefect ?? spec.onDefect`) runs inside the calling fiber before the `rpc.<service>.<method>` span and context layers exit (including when `spec.layer` dies during construction), so a `.sync` log line written from `onDefect` carries the call's `request_id`, `org_id`, `actor_id`, `trace_id` and `span_id` (and exports through `HeraTelemetry` when `telemetry` is set); a throw inside `onDefect` is trapped so the boundary still returns `{ ok: false, status: 503, code: "<service>_unavailable" }`.
+The spec is `{ name?, service?, input?, layer?, onDefect?, telemetry?, handler }`. `name` is the method name (required in the object form; `Hera.rpcMethod(name, spec)` also works). There is no `output` schema: the handler's return value becomes `value` after being normalized for Structured Clone — preserving primitives (`undefined`, `null`, `boolean`, `number`, `string`, `bigint`), `Date`, `RegExp`, boxed primitives, `ArrayBuffer` and typed views, `Array`, `Map`, `Set`, and cyclic object/collection references, while copying custom class instances onto plain `Object.prototype` records, masking `Redacted` values as `"[REDACTED]"`, and omitting `Error`, functions, and symbols. The handler receives the decoded `input` and a `HeraRpcHandlerContext` (`method`, `service`, `requestId`, `heraCtx`, `tenant?`). A call provides `HeraTenantCtx` when it carries a tenant and `HeraCtx` otherwise, never `HeraAuthedCtx`: a handler that requires it does not compile, in `rpcMethod` and `httpRpcMethod` alike, even when `layer` would supply it. The handler's requirements must be concrete: `unknown`, or a type parameter of your own wrapper, is refused too. `onDefect` (`meta?.onDefect ?? spec.onDefect`) runs inside the calling fiber before the `rpc.<service>.<method>` span and context layers exit (including when `spec.layer` dies during construction), so a `.sync` log line written from `onDefect` carries the call's `request_id`, `org_id`, `actor_id`, `trace_id` and `span_id` (and exports through `HeraTelemetry` when `telemetry` is set); a throw inside `onDefect` is trapped so the boundary still returns `{ ok: false, status: 503, code: "<service>_unavailable" }`.
 
 A logger in `layer` (`createHeraLogger({ ... }).layer`) becomes the call's logger: the handler's lines and Hera's own go to its sink with its bound fields and redaction rules, and the call's `request_id`, `org_id` and `actor_id` are bound over its own. It also wins over a `logger` in the caller's `tenant` meta. Without one, the call logs through a default logger named after the service. A route's invoke `layer` (`route.handle(request, { layer })`) works the same way for `publicRoute` and `authedRoute`, and an `httpRpcMethod` serving a `router` passes the call's logger on to its routes.
 

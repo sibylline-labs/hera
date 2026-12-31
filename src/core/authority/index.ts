@@ -4,6 +4,7 @@
  * perform a verb, and hands the guarded handler a `HeraAuthorityCtx<V>` only on a grant.
  */
 export type { HeraAuthorityCtx } from "./ctx.js"
+export type { HeraVerifiedOrg } from "./verified-org.js"
 export {
   type HeraAuthorityError,
   type HeraAuthorityGrant,

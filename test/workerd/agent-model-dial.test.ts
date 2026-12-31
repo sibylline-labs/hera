@@ -29,6 +29,15 @@ let published: unknown
 let tiers: unknown
 const readNames = new Set<string>()
 let mf: Miniflare | undefined
+/** Model requests the test holds open, keyed `<model>:<turn>`; any other request passes at once. */
+const held = new Map<string, Promise<void>>()
+
+/** Holds one model request until the returned function releases it. */
+function hold(request: string): () => void {
+  let release = (): void => undefined
+  held.set(request, new Promise((resolve) => void (release = resolve)))
+  return release
+}
 
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true })
@@ -50,8 +59,12 @@ beforeAll(async () => {
     compatibilityDate: "2026-07-01",
     compatibilityFlags: ["nodejs_compat"],
     durableObjects: { DIAL: { className: "DialAgent", useSQLite: true } },
-    outboundService: (request) => {
+    outboundService: async (request) => {
       const url = new URL(request.url)
+      if (url.host === "gate.test") {
+        await held.get(url.searchParams.get("request") ?? "")
+        return new Response()
+      }
       if (url.host !== "logfire.test") return new Response("unexpected egress", { status: 599 })
       readNames.add(url.pathname)
       const value = url.pathname === TIERS ? tiers : published
@@ -118,15 +131,20 @@ describe("the model dial on workerd", () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FD2"
     tiers = undefined
     published = { id: "gemini-future-a", thinking: "low" }
+    const releaseCall = hold("gemini-future-a:0")
+    const releaseReply = hold("gemini-future-a:1")
     await call<Receipt>(name, "start", "op-a")
     await until(name, (o) => o.sent.length === 1)
 
     published = { id: "gemini-future-b", thinking: "high" }
     expect((await call<Receipt>(name, "start", "op-b")).model).toMatchObject({ id: "gemini-future-b", thinkingLevel: "high" })
     expect(await call<Receipt>(name, "start", "op-a")).toMatchObject({ accepted: false, model: { id: "gemini-future-a" } })
-    const before = await until(name, (o) => o.meter.length >= 1)
+    // a's second request is issued after the flip and stays open, so neither run can finish before the eviction.
+    releaseCall()
+    const before = await until(name, (o) => o.sent.length === 2)
     expect(before.pending).toEqual(["op-a", "op-b"])
     await call(name, "evict")
+    releaseReply()
 
     const settled = await until(name, (o) => o.pending.length === 0)
     expect(settled.incarnation).not.toBe(before.incarnation)
@@ -134,6 +152,6 @@ describe("the model dial on workerd", () => {
     // Every request of a came before every request of b, each at its own level; a replay may repeat one.
     expect([...new Set(settled.sent)]).toEqual(["gemini-future-a@low", "gemini-future-b@high"])
     expect(settled.sent.lastIndexOf("gemini-future-a@low")).toBeLessThan(settled.sent.indexOf("gemini-future-b@high"))
-    expect(settled.sent.filter((r) => r === "gemini-future-a@low").length).toBeGreaterThanOrEqual(2)
+    expect(settled.sent.filter((r) => r === "gemini-future-a@low").length).toBeGreaterThanOrEqual(3)
   }, 60_000)
 })

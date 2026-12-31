@@ -73,6 +73,7 @@ Each field passes through Hera's rules before it is written:
 | `Error` / `HeraError` | `{ name, code, message: [REDACTED] }`, with the message kept (scrubbed, at most 300 characters) only for `whitelistedErrorCodes`, or for every error under `errorMessages: "scrubbed"` |
 | A function or symbol | dropped, never written as its source |
 | Cycles, depth > 8 | `[CIRCULAR]`, `[TRUNCATED]` |
+| A key named `__proto__` | written as an ordinary field, its value under the rules above |
 
 A consumer adds rules of its own. They are applied as a union with Hera's, so they can only
 redact more:
@@ -111,7 +112,10 @@ log.sync.error("yak.drain_failed", { error: new Error("Linear 500: upstream down
 Each message, and a string `cause`, passes through the redaction above first and is then cut to
 `ERROR_MESSAGE_LIMIT` (300) characters. The scrub runs before the cut, so a credential the cut
 would split is already `[REDACTED]` whole and no prefix of it reaches the line. `name`, `code` and
-`_tag` are handled as before. Credential shapes are the only text this mode removes, so opt in only
+`_tag` are handled as before. The fields a `HeraError.define` class names
+[`internal`](../ERRORS.md#fields-that-stay-in-process-internal) are written as `error.internal`, scrubbed
+the same way and not cut: a `HeraSqlError` logged as `{ error }` carries SQLite's text in
+`error.internal.reason`. The default mode writes none of them. Credential shapes are the only text this mode removes, so opt in only
 where error messages do not carry free-prose secrets.
 
 ## 3. Never throws

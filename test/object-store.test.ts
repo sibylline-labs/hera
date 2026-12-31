@@ -3,6 +3,7 @@ import * as Redacted from "effect/Redacted"
 import { describe, expect, it } from "vitest"
 import { HeraError } from "../src/index"
 import { HeraObjectStore, type HeraObjectStoreClient } from "../src/core/object-store/index"
+import { readMetadata } from "../src/core/object-store/metadata"
 import { HeraTest } from "../src/testing/index"
 import { makeS3Double } from "./object-store-s3-double"
 
@@ -138,5 +139,13 @@ describe.each(IMPLEMENTATIONS)("HeraObjectStore contract: %s", (_name, make) => 
       )
     )
     expect(results.filter((r) => r._tag === "Success")).toHaveLength(1)
+  })
+})
+
+describe("readMetadata", () => {
+  // admits: boundary-io: the name comes from a response header; assigning __proto__ set the record's prototype and lost the entry.
+  it("keeps x-amz-meta-__proto__ as an own entry", () => {
+    const metadata = readMetadata(new Headers([["x-amz-meta-__proto__", "v"], ["x-amz-meta-b", "2"]]))
+    expect(Object.entries(metadata)).toEqual([["__proto__", "v"], ["b", "2"]])
   })
 })

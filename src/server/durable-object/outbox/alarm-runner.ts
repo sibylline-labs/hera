@@ -15,8 +15,8 @@ import { answerCompositePass } from "./composite-pass.js"
 import type { HeraAlarmSettings } from "./options.js"
 import type { HeraOutboxOrdering } from "./types.js"
 
-/** Arms, or records, the time a pass wants to run next. */
-export type ArmNext = (atMs: number) => Promise<void>
+/** Arms, or records, the time a pass wants to run next; `afterFailure` marks a failed pass's recovery time. */
+export type ArmNext = (atMs: number, afterFailure?: boolean) => Promise<void>
 
 /** The composite alarm of one object instance. */
 export interface AlarmRunner {
@@ -81,11 +81,12 @@ export function createAlarmRunner(deps: {
     minDelayMs,
     fireEarly: () => {
       if (active !== undefined || deps.isSealed() || !isInitialized()) return
-      armNext = driver.set
+      armNext = armDriver
       start()
     },
   })
-  let armNext: ArmNext = driver.set
+  const armDriver: ArmNext = (atMs) => driver.set(atMs)
+  let armNext = armDriver
 
   const slot: AlarmSlotDeps = {
     storage,
@@ -98,7 +99,7 @@ export function createAlarmRunner(deps: {
   }
 
   const start = (): Promise<void> => {
-    const pass: Promise<void> = deps.runPass((atMs) => armNext(atMs)).finally(() => {
+    const pass: Promise<void> = deps.runPass((atMs, afterFailure) => armNext(atMs, afterFailure)).finally(() => {
       active = undefined
       fallbackAt = null
     })
@@ -144,7 +145,7 @@ export function createAlarmRunner(deps: {
     rearmOnWake: () => rearmCompositeAlarmOnWake(slot, isInitialized).catch(logFailure("hera.alarm.rearm_failed")),
     alarm: async () => {
       if (!isInitialized()) return
-      await race(driver.set, async (wakeAt) => {
+      await race(armDriver, async (wakeAt) => {
         try {
           await driver.set(wakeAt)
         } catch (err) {
@@ -158,7 +159,7 @@ export function createAlarmRunner(deps: {
         isInitialized,
         deferArms: hostPass.during,
         runPass: (record) => race(record, async () => undefined),
-        pendingAt: () => computeCompositeAlarmAt(storage.sql, ordering),
+        pendingAt: (afterMs) => computeCompositeAlarmAt(storage.sql, ordering, afterMs),
         now,
       }),
     cancelTimers: () => {

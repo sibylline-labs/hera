@@ -1,3 +1,4 @@
+import { setOwn } from "../errors/field-rules.js"
 import { HeraError } from "../errors/index.js"
 import type { HeraObjectStoreOp } from "./types.js"
 
@@ -62,7 +63,7 @@ export function readMetadata(headers: Headers): Record<string, string> {
   headers.forEach((value, name) => {
     const lower = name.toLowerCase()
     if (lower.startsWith(META_PREFIX)) {
-      metadata[lower.slice(META_PREFIX.length)] = value
+      setOwn(metadata, lower.slice(META_PREFIX.length), value)
     }
   })
   return metadata

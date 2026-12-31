@@ -1,9 +1,11 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { onProcessExit, onProcessSignal } from "./process-events.js";
 import {
   interruptTrackedSubtree,
   rearmLiveChildren,
+  releaseSignalHandlers,
   signalTrackedSubtree,
   terminateAllLiveChildren,
 } from "./process-group.js";
@@ -20,6 +22,8 @@ import type { InteractiveResult, InteractiveSpec } from "./types.js";
 const CHILD_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGQUIT"];
 /** Aimed at this process: they stop the child first, then this process. */
 const OWN_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
+/** How long after the child closes a signal the terminal sent to both may still be on its way here. */
+const CHILD_SIGNAL_GRACE_MS = 100;
 
 /**
  * Runs `spec` on this process's own stdio, with no capture and no deadline. The child stays in this
@@ -35,16 +39,38 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
 
   const promise = new Promise<InteractiveResult>((resolve, reject) => {
     const restoreTerminal = captureTerminal();
-    const proc = spawn(spec.cmd, [...(spec.args ?? [])], {
-      cwd: spec.cwd,
-      env: buildChildEnv(spec.env),
-      stdio: "inherit",
-    });
-    const pids = new Set<number>(proc.pid === undefined ? [] : [proc.pid]);
-    const pgids = new Set<number>();
     const listeners = new Map<NodeJS.Signals, () => void>();
     let stopping: Promise<unknown> | undefined;
     let received: NodeJS.Signals | undefined;
+    const removeListeners = (): void => {
+      for (const [sig, listener] of listeners) process.removeListener(sig, listener);
+    };
+
+    for (const sig of CHILD_SIGNALS) listeners.set(sig, () => {});
+    for (const sig of OWN_SIGNALS) {
+      listeners.set(sig, () => {
+        received ??= sig;
+        void stop();
+      });
+    }
+    // Listening starts before the child does: a signal that lands while it starts is handled on a
+    // later turn of the event loop, when `stop` knows the child. Unheard, it would end this process
+    // and leave the child running.
+    for (const [sig, listener] of listeners) onProcessSignal(sig, listener);
+
+    let proc: ChildProcess;
+    try {
+      proc = spawn(spec.cmd, [...(spec.args ?? [])], {
+        cwd: spec.cwd,
+        env: buildChildEnv(spec.env),
+        stdio: "inherit",
+      });
+    } catch (err) {
+      removeListeners();
+      throw err;
+    }
+    const pids = new Set<number>(proc.pid === undefined ? [] : [proc.pid]);
+    const pgids = new Set<number>();
 
     stop = async () => {
       stopping ??= interruptTrackedSubtree(
@@ -63,8 +89,10 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
 
     const release = (): void => {
       process.removeListener("exit", onExit);
-      for (const [sig, listener] of listeners) process.removeListener(sig, listener);
+      removeListeners();
       restoreTerminal();
+      // A signal this run took left forwarding armed: released, it does not count as another listener.
+      if (received !== undefined) releaseSignalHandlers();
       if (received !== undefined && process.listenerCount(received) === 0) {
         terminateAllLiveChildren("SIGTERM");
         process.kill(process.pid, received);
@@ -72,14 +100,6 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
       rearmLiveChildren();
     };
 
-    for (const sig of CHILD_SIGNALS) listeners.set(sig, () => {});
-    for (const sig of OWN_SIGNALS) {
-      listeners.set(sig, () => {
-        received ??= sig;
-        void stop();
-      });
-    }
-    for (const [sig, listener] of listeners) onProcessSignal(sig, listener);
     onProcessExit(onExit);
 
     proc.on("error", (err) => {
@@ -91,6 +111,10 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
       if (proc.pid === undefined) return;
       // A descendant the stop is still waiting on may hold the terminal in its own modes.
       await stopping;
+      // This process may handle the child's exit before the terminal signal that caused it, so the
+      // listeners stay for the grace window. The turn after it polls a signal that came in during it.
+      await setTimeout(CHILD_SIGNAL_GRACE_MS);
+      await setImmediate();
       release();
       resolve(
         signal === null

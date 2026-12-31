@@ -20,6 +20,7 @@ import type {
   HeraErrorFactoryOptions,
   HeraErrorResponseOptions,
   HeraErrorShape,
+  HeraInternalFieldName,
 } from "./types.js"
 
 /**
@@ -53,6 +54,8 @@ export interface HeraDomainErrorDefineOptions<
   readonly code: K
   readonly publicMessage?: string | undefined
   readonly fields?: Fields | undefined
+  /** Declared fields no reply carries, as in `HeraError.define`. */
+  readonly internal?: ReadonlyArray<HeraInternalFieldName<NoInfer<Fields>>> | undefined
 }
 
 export type HeraDomainErrorMakeOptions = Omit<HeraErrorFactoryOptions, "code">
@@ -163,6 +166,7 @@ export function makeHeraErrorCodeRegistry<const Spec extends HeraDomainCodeSpecs
           status: entry.status,
           publicMessage: options.publicMessage ?? entry.publicMessage,
           ...(options.fields !== undefined ? { fields: options.fields } : {}),
+          ...(options.internal !== undefined ? { internal: options.internal } : {}),
         },
         makeHeraError,
         renderResponse

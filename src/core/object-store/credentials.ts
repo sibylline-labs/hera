@@ -1,9 +1,10 @@
 import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import type { HeraError } from "../errors/index.js"
 import { fn } from "../fn/index.js"
-import { request } from "../http/index.js"
+import { bearerOrigin, request } from "../http/index.js"
 import { toStoreError } from "./errors.js"
 import { invalidRequest } from "./metadata.js"
 import { digestSha256Hex } from "../crypto/hera-crypto.js"
@@ -14,7 +15,10 @@ export interface HeraR2TokenCredentialsOptions {
   readonly apiToken: Redacted.Redacted<string>
   /** Tried at `/accounts/<id>/tokens/verify` when the user-token endpoint refuses (account tokens). */
   readonly accountId?: string | undefined
-  /** Default `https://api.cloudflare.com/client/v4`; an explicit blank or slash-only value fails `invalid_request`. */
+  /**
+   * Default `https://api.cloudflare.com/client/v4`. A value `HeraHttp.bearerOrigin` refuses (blank,
+   * no scheme, `http:` off loopback) fails `invalid_request`, and the token is not sent.
+   */
   readonly apiBase?: string | undefined
   readonly timeoutMs?: number | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
@@ -40,7 +44,7 @@ export const credentialsFromApiToken: (
     options.apiBase !== undefined
       ? options.apiBase.trim().replace(/\/+$/, "")
       : "https://api.cloudflare.com/client/v4"
-  if (apiBase === "") {
+  if (Result.isFailure(bearerOrigin(apiBase))) {
     return yield* Effect.fail(invalidRequest("credentials", "apiBase"))
   }
   const verify = (url: string) =>

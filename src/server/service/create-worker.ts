@@ -1,9 +1,8 @@
 import * as Effect from "effect/Effect"
-import * as Option from "effect/Option"
-import * as Schema from "effect/Schema"
+import { verifiedOrgId } from "../../core/authority/verified-org.js"
 import { HeraError } from "../../core/errors/index.js"
 import { fn } from "../../core/fn/index.js"
-import { OrgId } from "../../core/schema/index.js"
+import type { OrgId } from "../../core/schema/index.js"
 import { TenantIdentityError } from "../durable-object/types.js"
 import { tenantDoAccessor } from "./tenant-do.js"
 import type {
@@ -18,6 +17,7 @@ import type {
   HeraServiceDoor,
   HeraServiceSpec,
   HeraServiceWorker,
+  HeraStatedDoors,
   HeraTenantDo,
 } from "./types.js"
 
@@ -47,19 +47,32 @@ function clientBag(factories: Readonly<Record<string, HeraClientFactory<object>>
 }
 
 /**
+ * Refuses a door that declares `open` and no `exposure`: `pragma lint` may read its exposure from
+ * the Worker's config, which is not in the spec, so dispatch would guess whether it needs an org.
+ */
+function requireStatedExposure(service: string, doors: Readonly<Record<string, HeraServiceDoor>>): void {
+  const unstated = Object.keys(doors).filter((key) => doors[key]?.open !== undefined && doors[key]?.exposure === undefined)
+  if (unstated.length === 0) return
+  throw new TypeError(
+    `createWorker("${service}"): a door that declares \`open\` must state its \`exposure\` (unstated: ${unstated.join(", ")})`
+  )
+}
+
+/**
  * Only a door that states a platform exposure may run without an org. An unstated exposure is
- * read as a service binding, whose caller always holds one.
+ * read as a service binding, whose caller always holds one. `HeraDoorOrg` is the same rule as a type.
  */
 function runsWithoutOrg(door: HeraServiceDoor): boolean {
   return door.exposure !== undefined && door.exposure !== "binding"
 }
 
-function verifiedOrg(door: HeraServiceDoor, org: unknown): Effect.Effect<OrgId | null, TenantIdentityError> {
+/** The org the invocation proves. A bare `OrgId` proves none: its format says nothing about who sent it. */
+function provenOrg(door: HeraServiceDoor, org: unknown): Effect.Effect<OrgId | null, TenantIdentityError> {
   if (org === null && runsWithoutOrg(door)) return Effect.succeed(null)
-  const decoded = Schema.decodeUnknownOption(OrgId)(org)
-  return Option.isSome(decoded)
-    ? Effect.succeed(decoded.value)
-    : Effect.fail(new TenantIdentityError({ reason: "createWorker dispatch needs a verified OrgId" }))
+  const orgId = verifiedOrgId(org)
+  return orgId !== undefined
+    ? Effect.succeed(orgId)
+    : Effect.fail(new TenantIdentityError({ reason: "createWorker dispatch needs a HeraVerifiedOrg" }))
 }
 
 type CreateWorker<Env extends object> = <
@@ -67,7 +80,7 @@ type CreateWorker<Env extends object> = <
   Factories extends HeraClientFactories<S, Env>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
 >(
-  service: S,
+  service: S & HeraStatedDoors<S>,
   handlers: Handlers & HeraDoorHandlers<S, Env, HeraClientBag<S, Factories>, Handlers>,
   ...options: HeraCreateWorkerOptions<S, Factories>
 ) => HeraServiceWorker<S, Env, Handlers>
@@ -79,6 +92,7 @@ function build(
 ) {
   const doors = service.doors ?? {}
   const factories = options?.clients ?? {}
+  requireStatedExposure(service.name, doors)
   requireSameKeys(service.name, "handlers", doors, handlers)
   requireSameKeys(service.name, "clients", service.clients ?? {}, factories)
 
@@ -89,7 +103,7 @@ function build(
       if (door === undefined || handler === undefined) {
         return yield* Effect.fail(HeraError.notFound("No such door"))
       }
-      const org = yield* verifiedOrg(door, invocation.org)
+      const org = yield* provenOrg(door, invocation.org)
       const ctx: HeraDoorContext<object, object> = {
         service: service.name,
         door: door.door,
@@ -119,9 +133,12 @@ function build(
  *
  * `env` is `Cloudflare.Env`; for another type call `createWorker<Env>()(service, handlers, options)`.
  *
+ * `dispatch` takes a proof of the org (`Hera.verifiedOrg(verifier)`, or an authed route's
+ * `ctx.verifiedOrg`), never an `OrgId`.
+ *
  * Handlers and `dispatch` are Effects: run `dispatch` inside `Hera.rpcMethod` or a Hera route,
  * which own the promise boundary. Construction does no I/O and throws `TypeError` when the
- * handlers or clients do not match the spec.
+ * handlers or clients do not match the spec, or an `open` door leaves out its `exposure`.
  */
 export function createWorker<Env extends object>(): CreateWorker<Env>
 export function createWorker<
@@ -129,7 +146,7 @@ export function createWorker<
   Factories extends HeraClientFactories<S, Cloudflare.Env>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
 >(
-  service: S,
+  service: S & HeraStatedDoors<S>,
   handlers: Handlers & HeraDoorHandlers<S, Cloudflare.Env, HeraClientBag<S, Factories>, Handlers>,
   ...options: HeraCreateWorkerOptions<S, Factories>
 ): HeraServiceWorker<S, Cloudflare.Env, Handlers>

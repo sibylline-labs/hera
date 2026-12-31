@@ -15,7 +15,7 @@
         "@earendil-works/pi-schema": "1.12.0",
         "@earendil-works/pi-telemetry": "1.12.0",
         "@effect/tsgo": "0.81.1",
-        "@sibylline-labs/pragma": "2.0.0-alpha6",
+        "@sibylline-labs/pragma": "2.0.0-alpha13",
         "@total-typescript/ts-reset": "0.6.1",
         "@types/bun": "1.5.0",
         "@types/node": "^22.13.0",
@@ -429,7 +429,7 @@
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.65.0", "", { "os": "win32", "cpu": "x64" }, "sha512-wPWi++K4Bs1VR4XihOhfGi4IGX6Cub7FlerTf8X2v+2BtDHddgSqWCXwGD+h2yAe4/niIhNDwAltioOC+wEogQ=="],
 
-    "@sibylline-labs/pragma": ["@sibylline-labs/pragma@2.0.0-alpha6", "", { "dependencies": { "effect": "4.2.1", "zod": "^3.23.0" }, "bin": { "pragma": "bin/pragma.ts", "pragma-v1": "bin/pragma.ts" } }, "sha512-cpnSavs5GSfy7qLxnUhIxTDxOusFid79wh5W5owKivmNk40N6npT5f9NTC9Jr4R4CyOveyQzgxFkRvvY23+ttA=="],
+    "@sibylline-labs/pragma": ["@sibylline-labs/pragma@2.0.0-alpha13", "", { "dependencies": { "effect": "4.2.1", "yaml": "2.9.1", "zod": "^3.23.0" }, "bin": { "pragma": "bin/pragma.ts", "pragma-v1": "bin/pragma.ts" } }, "sha512-ZhwQwTw5kWi+VyIlvVljhpz2Zcb5vh+JfyhXerPQVPmQ/cSbXq5h9IL2xbfSlqSaZ0iTiVatYPpxUbKjmuI+gA=="],
 
     "@silvia-odwyer/photon": ["@silvia-odwyer/photon@0.3.3", "", {}, "sha512-8BhUjEch4slwRe8uXnaA4vcA5uiiOTT90UMsxulOj2gN98X1p0q9Z4Ysk4DkD05uNgbR9XoSqtZ37w+33w4QKQ=="],
 

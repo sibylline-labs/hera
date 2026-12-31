@@ -48,4 +48,16 @@ describe("Hera logger hand-off to an exporting invocation", () => {
     expect(lines).toHaveLength(1)
     expect(h.logs()).toHaveLength(1)
   })
+
+  // admits: integration: logger, capture and OTLP encoding each copy the fields; any one of them could lose a __proto__ key.
+  test("a field named __proto__ reaches the OTLP record, scrubbed", async () => {
+    const h = makeTelemetryHarness()
+    const inv = h.telemetry.begin({ name: "x", source: "external", waitUntil: h.waitUntil })
+    const fields = JSON.parse('{"__proto__":{"region":"eu","token":"t-raw"}}') as Record<string, unknown>
+    await Effect.runPromise(inv.provide(createHeraLogger({ service: "svc" }).error("e", fields)))
+    inv.end()
+    await h.settle()
+    const attributes = new Map(Object.entries(h.logs()[0]!.attributes))
+    expect(attributes.get("__proto__")).toBe('{"region":"eu","token":"[REDACTED]"}')
+  })
 })

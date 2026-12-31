@@ -15,7 +15,8 @@ Bun.spawn(process.argv.slice(2), {
       output += text
       process.stdout.write(text)
       if (output.includes("PTY-END")) process.exit(0)
-      const ready = /READY (\d+)/.exec(output)
+      // The pid is whole once something follows it: a read can end inside its digits.
+      const ready = /READY (\d+)\s/.exec(output)
       if (!ready || acted || !action) return
       acted = true
       if (action === "ctrl-c") terminal.write("\x03")

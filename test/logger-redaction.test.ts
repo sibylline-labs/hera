@@ -157,6 +157,33 @@ describe("HeraLogger value-shape redaction", () => {
   })
 })
 
+describe("a log field named __proto__", () => {
+  const leak = secret()
+  /** `JSON.parse` makes `__proto__` an own key, as a decoded request body does. */
+  const hostile = (): Record<string, unknown> =>
+    JSON.parse(`{"__proto__":{"region":"eu","api_key":"k-raw","note":"sib_${ULID}_${leak}"},"b":2}`) as Record<string, unknown>
+  const kept = `"__proto__":{"region":"eu","api_key":"${REDACTED_VALUE}","note":"${REDACTED_VALUE}"},"b":2`
+
+  // admits: boundary-io: a parsed field name is runtime data; assigning it set the record's prototype, so the field vanished, and keeping it must not skip redaction.
+  it.each([
+    ["at the top level", () => hostile()],
+    ["nested", () => ({ ctx: hostile() })],
+    ["in a Map", () => ({ ctx: new Map(Object.entries(hostile())) })],
+  ])("is written %s with its value redacted", (_where, fields) => {
+    const { text } = capture()(fields())
+    expect(text).toContain(kept)
+    expect(text).not.toContain(leak)
+  })
+
+  // admits: boundary-io: bound fields pass through a second record builder, which lost the key on its own.
+  it("is written when bound by child", () => {
+    const lines: Array<string> = []
+    const logger = createHeraLogger({ service: "s", sink: (line) => void lines.push(line) })
+    Effect.runSync(logger.child(hostile()).info("m"))
+    expect(lines[0]).toContain(kept)
+  })
+})
+
 describe("HeraObjectStore credentials through the logger", () => {
   // admits: an R2 token or derived S3 secret readable in a log line; Redacted.value is legal TS, so only the line shows a leak
   it("logging the r2S3 config, derived credentials and a store failure leaks no secret", async () => {

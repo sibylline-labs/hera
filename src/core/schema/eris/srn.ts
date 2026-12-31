@@ -48,6 +48,7 @@ const SRN_KIND_GROUP = SRN_KINDS.join("|");
  */
 export const SRN_PATTERN = new RegExp(
   `^srn:(?:sibylline:(?=.{1,63}:)[a-z][a-z0-9]*(?:-[a-z0-9]+)*:(?=.{1,32}:)[a-z][a-z0-9]*(?:-[a-z0-9]+)*:(?:${SRN_KIND_GROUP}):[a-zA-Z0-9._/#>-]+(?::[a-zA-Z0-9._/#>-]+)*|(?:${SRN_KIND_GROUP}):[a-zA-Z0-9._/#>-]+(?::[a-zA-Z0-9._/#>-]+)*)$`,
+  "u",
 );
 
 /**

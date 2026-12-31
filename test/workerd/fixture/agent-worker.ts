@@ -56,7 +56,7 @@ export class AgentOrg extends Hera.agent<Env>({
   egress: () => ({ accountId: "acct_fixture", gateway: "gw-fixture", apiKey: Redacted.make("fixture-key") }),
   telemetry: () => ({
     environment: "workerd-test",
-    sink: { baseUrl: "http://otlp.test", token: Redacted.make("fixture-token") },
+    sink: { baseUrl: "https://otlp.test", token: Redacted.make("fixture-token") },
   }),
 }) {
   protected override createEgressUpstream(): HeraAgentUpstream {
@@ -222,7 +222,7 @@ export class AgentOrgContent extends Hera.agent<Env>({
   egress: () => ({ accountId: "acct_fixture", gateway: "gw-fixture", apiKey: Redacted.make("fixture-key") }),
   telemetry: () => ({
     environment: "workerd-test",
-    sink: { baseUrl: "http://otlp.test", token: Redacted.make("fixture-token") },
+    sink: { baseUrl: "https://otlp.test", token: Redacted.make("fixture-token") },
     contentExport: true,
   }),
   durableObject: { sqlCost: cost.options },

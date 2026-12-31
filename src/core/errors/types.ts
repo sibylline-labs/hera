@@ -103,7 +103,10 @@ export interface AnyHeraDefinedError extends Cause.YieldableError {
   readonly retryAfter?: number | undefined
   readonly requestId?: string | undefined
   readonly issues?: ReadonlyArray<HeraSchemaIssue> | undefined
+  /** The declared fields a reply carries, sanitized. */
   readonly definedFields: Readonly<Record<string, unknown>> | undefined
+  /** The declared fields named in `internal`, as they are; no reply carries them. */
+  readonly internalFields: Readonly<Record<string, unknown>> | undefined
   toHeraError(options?: { readonly requestId?: string | undefined }): HeraError
   toProblemDetails(options?: {
     readonly requestId?: string | undefined
@@ -160,6 +163,15 @@ export interface HeraDefinedErrorClass<
 }
 
 /**
+ * A declared field `internal` may name. The rest are read by Hera itself: `requestId` and
+ * `retryAfter` fill the reply's own members, and `retryable` decides a queue's or a step's retry.
+ * `never` when `Fields` is too wide to know its names.
+ */
+export type HeraInternalFieldName<Fields extends Schema.Struct.Fields> = string extends keyof Fields
+  ? never
+  : Exclude<keyof Fields & string, "requestId" | "retryAfter" | "retry_after" | "retryable">
+
+/**
  * Options for `HeraError.define(tag, options)`.
  */
 export interface HeraErrorDefineOptions<
@@ -171,4 +183,9 @@ export interface HeraErrorDefineOptions<
   readonly status?: S | undefined
   readonly publicMessage?: string | undefined
   readonly fields?: Fields | undefined
+  /**
+   * Declared fields that stay in process: readable on the instance, and never on the RPC envelope or
+   * in the problem+json body. Name every field that holds caught error text.
+   */
+  readonly internal?: ReadonlyArray<HeraInternalFieldName<NoInfer<Fields>>> | undefined
 }

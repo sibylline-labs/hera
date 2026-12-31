@@ -124,6 +124,12 @@ export function assertConsumerPublicRouteSpecGates(): ReadonlyArray<HeraRoute<Re
   // @ts-expect-error authed handler must not compile on spec-form publicRoute under consumer tsconfig
   Hera.router([Hera.publicRoute({ name: "leak.authed", method: "GET", path: "/y", handler: needsAuthed })])
 
+  // @ts-expect-error no route provides HeraAuthedCtx: spec-form authedRoute refuses it under consumer tsconfig
+  Hera.router([Hera.authedRoute({ name: "leak.authedRoute", method: "GET", path: "/z", handler: needsAuthed })])
+
+  // @ts-expect-error no RPC call provides HeraAuthedCtx: rpcMethod refuses it under consumer tsconfig
+  Hera.rpcMethod("leak.rpc", { handler: needsAuthed })
+
   return [health]
 }
 

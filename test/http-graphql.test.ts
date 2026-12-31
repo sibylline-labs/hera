@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { afterEach, describe, expect, it } from "vitest";
+import type { HeraGraphqlOptions } from "../src/core/http/graphql.js";
 import { HeraHttp, HeraHttpError, RateLimitedError } from "../src/core/http/index.js";
 
 interface Seen {
@@ -52,6 +53,15 @@ afterEach(async () => {
 });
 
 const Viewer = Schema.Struct({ viewer: Schema.Struct({ id: Schema.String }) });
+
+function recordingFetch(): { readonly sent: string[]; readonly fetch: typeof globalThis.fetch } {
+  const sent: string[] = [];
+  const fetch = (async (input: string) => {
+    sent.push(input);
+    return new Response(JSON.stringify({ data: { viewer: { id: "u1" } } }));
+  }) as typeof globalThis.fetch;
+  return { sent, fetch };
+}
 
 async function failureOf(effect: Effect.Effect<unknown, HeraHttpError | RateLimitedError>) {
   const exit = await Effect.runPromiseExit(effect);
@@ -101,6 +111,29 @@ describe("HeraHttp.graphql", () => {
       HeraHttp.graphql({ url, query: "q", schema: Viewer, headers, auth: { bearer: Redacted.make("t") } }),
     );
     expect(seen.map((s) => s.authorization)).toEqual(["from-headers", "Bearer t"]);
+  });
+
+  // admits: boundary-io: a credential sent in cleartext off loopback; the URL is a runtime string and header names match in any case
+  it.each<[string, Pick<HeraGraphqlOptions<typeof Viewer>, "auth" | "headers">]>([
+    ["auth.bearer", { auth: { bearer: Redacted.make("tok-SENTINEL") } }],
+    ["auth.authorization", { auth: { authorization: Redacted.make("tok-SENTINEL") } }],
+    ["an Authorization header", { headers: { Authorization: Redacted.make("tok-SENTINEL") } }],
+  ])("%s to a cleartext non-loopback url is a NetworkError and sends nothing", async (_label, credential) => {
+    const { sent, fetch } = recordingFetch();
+    const err = await failureOf(
+      HeraHttp.graphql({ url: "http://example.com", query: "q", schema: Viewer, fetch, ...credential }),
+    );
+    expect(sent).toEqual([]);
+    expect(err).toMatchObject({ reason: "NetworkError", slug: "http-network-error", url: "http://example.com" });
+    expect(`${JSON.stringify(err)} ${err.message}`).not.toContain("SENTINEL");
+  });
+
+  // admits: boundary-io: a guard over every call would break a public cleartext endpoint; an undefined header is no credential
+  it("a call with no credential is not checked", async () => {
+    const { sent, fetch } = recordingFetch();
+    const headers = { authorization: undefined, "x-trace": "1" };
+    await Effect.runPromise(HeraHttp.graphql({ url: "http://example.com", query: "q", schema: Viewer, fetch, headers }));
+    expect(sent).toEqual(["http://example.com"]);
   });
 
   // admits: a redirect followed, sending the credential on or decoding another origin's data as success; fetch redirect mode is runtime

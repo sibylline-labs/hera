@@ -90,6 +90,40 @@ describe("HeraObjectStore.credentialsFromApiToken", () => {
     expect(JSON.stringify(err)).not.toContain("elsewhere.example.test")
   })
 
+  // admits: boundary-io: apiBase is a runtime string; a cleartext, other-scheme or schemeless base must get no request, or the Cloudflare token leaves in the clear.
+  it.each(["http://example.com", "  http://example.com/client/v4/  ", "http://localhost.example.com", "ftp://example.com", "example.com", "https://"])(
+    "refuses apiBase %j with invalid_request and sends nothing",
+    async (apiBase) => {
+      const { fetch, seen } = verifyFetch({ "/user/tokens/verify": 200, "/client/v4/user/tokens/verify": 200 })
+      const err = await HeraTest.runTest(
+        Effect.flip(
+          HeraObjectStore.credentialsFromApiToken({
+            apiToken: Redacted.make(TOKEN),
+            accountId: "acct_9",
+            apiBase,
+            fetch,
+          })
+        )
+      )
+      expect(seen).toEqual([])
+      expect(err.code).toBe("invalid_request")
+      expect(err.fields).toEqual({ op: "credentials", invalid: "apiBase" })
+    }
+  )
+
+  // admits: boundary-io: a guard that refused all http: would break a local stand-in for the Cloudflare API.
+  it.each(["http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"])(
+    "sends the token to the loopback apiBase %s",
+    async (apiBase) => {
+      const { fetch, seen } = verifyFetch({ "/user/tokens/verify": 200 })
+      const creds = await HeraTest.runTest(
+        HeraObjectStore.credentialsFromApiToken({ apiToken: Redacted.make(TOKEN), apiBase, fetch })
+      )
+      expect(Redacted.value(creds.accessKeyId)).toBe("tok_123")
+      expect(seen.map((s) => s.url)).toEqual([`${apiBase}/user/tokens/verify`])
+    }
+  )
+
   // admits: boundary-io: runtime apiBase override strings that are empty, whitespace-only, or slash-only must fail closed with invalid_request and zero fetch calls before sending a bearer token, while padded valid URLs strip whitespace and trailing slashes.
   it("refuses blank or slash-only apiBase with invalid_request before calling fetch, and trims valid apiBase overrides", async () => {
     for (const apiBase of ["", "   ", "/", "///", "  ///  "]) {

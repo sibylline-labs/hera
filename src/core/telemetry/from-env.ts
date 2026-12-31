@@ -1,5 +1,7 @@
 import * as Equal from "effect/Equal"
 import * as Redacted from "effect/Redacted"
+import * as Result from "effect/Result"
+import { bearerOrigin } from "../http/bearer-origin.js"
 import { normalizeBaseUrl } from "./config.js"
 import { NOOP_INVOCATION } from "./invocation.js"
 import type { HeraTelemetry, HeraTelemetryConfig } from "./types.js"
@@ -72,8 +74,12 @@ function build(
     ...options,
     environment: reading.environment ?? LOCAL_ENVIRONMENT,
     version: reading.version,
-    // A token without its URL is never sent anywhere, and never throws where a request is served.
-    sink: baseUrl !== undefined && token !== undefined ? { baseUrl, token } : {},
+    // A token without its URL, or with one a bearer may not go to, is never sent anywhere, and never
+    // throws where a request is served. Unconfigured keeps the logs on the console.
+    sink:
+      baseUrl !== undefined && token !== undefined && Result.isSuccess(bearerOrigin(baseUrl))
+        ? { baseUrl, token }
+        : {},
   })
 }
 

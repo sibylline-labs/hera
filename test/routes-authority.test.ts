@@ -10,7 +10,7 @@ import {
 } from "../src/core/authority/index.js"
 import { HeraHttpError, RateLimitedError } from "../src/core/http/index.js"
 import { ErrorSlug } from "../src/core/schema/index.js"
-import { Hera, type HeraBoundaryDefectLog, HeraError } from "../src/index.js"
+import { Hera, HeraAuthedCtx, type HeraBoundaryDefectLog, HeraError } from "../src/index.js"
 import { HeraTest, makeTestTenantCtx } from "../src/testing/index.js"
 
 const SECRET = "grant_01JC0000000000000000000000_s3cr3tRouteMarker"
@@ -202,6 +202,12 @@ describe("Hera.authedRoute authority types", () => {
       authority: { verb: "gate:skip", credential: () => "c", verifier: fake.layer },
       // @ts-expect-error a handler typed for another verb does not fit
       handler: (_ctx, _authority: HeraAuthorityCtx<"gate:merge">) => Effect.succeed(1),
+    })
+    Hera.authedRoute({
+      method: "GET",
+      authority: { verb: "gate:skip", credential: () => "c", verifier: fake.layer },
+      // @ts-expect-error a guarded route refuses a handler requiring HeraAuthedCtx too
+      handler: () => Effect.map(HeraAuthedCtx.current, (ctx) => ctx.orgId),
     })
   })
 })

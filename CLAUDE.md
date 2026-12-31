@@ -16,7 +16,7 @@ src/
 │   ├── logger/              # createHeraLogger, HeraLoggerService, redaction, serializer
 │   ├── context/             # HeraPublicCtx, HeraAuthedCtx, HeraTenantCtx, HeraCtx, headers
 │   ├── fn/                  # Hera.fn traced generator wrapper & span-enricher
-│   ├── authority/           # HeraAuthorityVerifier port, HeraAuthorityRefusal, branded HeraAuthorityCtx<V> (constructor never exported)
+│   ├── authority/           # HeraAuthorityVerifier port, HeraAuthorityRefusal, branded HeraAuthorityCtx<V> and HeraVerifiedOrg, the run-time-checked proof of an org (constructors never exported)
 │   ├── flags/               # HeraFlags: per-org flags over Logfire OFREP (targetingKey + org_id), reader-owned TTL cache, ETag revalidation, code fallback
 │   ├── cache/               # HeraCache: settled answers per isolate, TTL + negative TTL, stale windows (staleMs, staleIfErrorMs), LRU cap, optional store
 │   ├── telemetry/           # HeraTelemetry: per-invocation Effect Tracer + Logger, 48/32 ring, tail promotion, OTLP/JSON via waitUntil, scrubExceptionStack + fingerprint
@@ -35,7 +35,7 @@ src/
 │   ├── workflow/            # @sibylline-labs/hera/workflow: Hera.workflow (WorkflowEntrypoint class from Effects), Hera.nonRetryable, 1 MiB and event-type guards; the only importer of `cloudflare:workflows`, so never in a barrel
 │   ├── ambient/             # @sibylline-labs/hera/ambient: HeraAmbient.burstWindow (dedup, bursts, lease-and-purge), HeraAmbient.permit (posture, budgets, proposals, backoff), HeraAmbient.params (closed 0-100 settings, prompt block, tool contracts), Ambient* pipeline types
 │   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, door-storage (non-creating doors, `storageCreation`), key-codec, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema, state-*: the latest-state outbox), operations/ (keyed durable operations: store, attempt, memo), cache/ (HeraDurableCache: the SQLite tier behind HeraCache), socket/ (HeraDurableSocket: hibernating WebSockets, attachment, inbound allowlist, replay log), run-due (the bounded due-row loop), sql/sync-tx
-│   ├── service/             # Hera.createWorker: a Worker wired from its Pragma 2.0 `defineService` spec (exact doors, declared clients, owned tenant DOs)
+│   ├── service/             # Hera.createWorker: a Worker wired from its Pragma 2.0 `defineService` spec (exact doors, declared clients, owned tenant DOs); `dispatch` takes a HeraVerifiedOrg from Hera.verifiedOrg(verifier) or an authed route's ctx.verifiedOrg, never an OrgId
 │   ├── worker/              # Hera.worker guard (fetch/queue/scheduled + waitUntil), HeraBoundaryDefect
 │   ├── routes/              # publicRoute, authedRoute, tenantRoute, headers, body, response
 │   ├── rpc/                 # rpcMethod, rpcClient, envelope
@@ -76,7 +76,7 @@ src/
    - `src/cli/**` must **never** import from `src/server/**` or `src/testing/**` (nor `cloudflare:workers`).
    - `src/index.ts` must **never** re-export `src/cli/**` or `src/testing/**`.
 3. **AST-Grep Guardrails (`rules/ast-grep/`)**:
-   - `hera-no-raw-effect-run`: `Effect.runPromise` / `Effect.runSync` / `Effect.runFork` are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/server/workflow/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/crypto/token-hash.ts` (`sha256Hex` answers a Promise by contract), `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
+   - `hera-no-raw-effect-run`: `Effect.runPromise` / `runSync` / `runFork` / `runCallback` / `runPromiseExit` / `runSyncExit` and the `With` form of each, under any name (renamed namespace, named import, computed access, destructuring), are forbidden outside the designated boundary files (`src/server/routes/`, `src/server/durable-object/`, `src/server/workflow/`, `src/cli/runtime/`, `src/testing/runner/`, plus `src/core/crypto/token-hash.ts` (`sha256Hex` answers a Promise by contract), `src/core/telemetry/export.ts` and `src/server/worker/`, the `waitUntil` Promise boundaries, and the agent plane's Promise boundaries `src/server/agent/tool/registration.ts` and `src/server/agent/host/`).
    - `hera-agent-tool-via-hera`: Pi tool registrations (`ToolRegistration`, `defineTool`, `defineExtension`, `createRegistry`, raw `parameters` + `execute` literals) are built only in `src/server/agent/`; elsewhere use `Hera.agentTool`.
    - `hera-agent-sql-metered`: `storage.sql` is forbidden in `src/server/agent/` (the `LifecycleAlarmDriver` argument aside); pass `this.meteredSql`, so the SQL cost meter samples the statement.
    - `hera-no-effect-v3`: Legacy Effect v3 APIs (`Context.GenericTag`, `Effect.Service`, `Data.TaggedError`, `Schema.struct`, `@effect/schema`) are forbidden.

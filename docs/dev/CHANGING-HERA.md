@@ -37,7 +37,7 @@ bun run test
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md) asks for all three before every commit. `bun run test` runs the whole suite and is heavy. If your machine cannot take it, run the test files you touched, and do not merge until CI has passed.
 
-CI runs three jobs, and all must pass: `test` (the three gates), `secrets` (a scan for anything shaped like a credential) and `npm-pack` (builds the package and installs it the way a user does).
+CI runs three jobs, and all must pass: `test` (every gate in `scripts/ci.ts`, including `pragma lint` over Hera itself), `secrets` (a scan for anything shaped like a credential) and `npm-pack` (builds the package and installs it the way a user does).
 
 ## What stops you, and why
 

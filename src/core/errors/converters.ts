@@ -102,6 +102,18 @@ export function normalizeToHeraError(
   })
 }
 
+/** The set members of `error` under `keys`, or `undefined` when there is none. */
+function pickFields(
+  error: object,
+  keys: ReadonlyArray<string>
+): Readonly<Record<string, unknown>> | undefined {
+  const record = error as Readonly<Record<string, unknown>>
+  const set = keys.filter((key) => key in record && record[key] !== undefined)
+  return set.length > 0
+    ? Object.fromEntries(set.map((key) => [key, record[key]]))
+    : undefined
+}
+
 export function defineHeraErrorClass<
   const Tag extends string,
   const C extends HeraWireErrorCode,
@@ -122,7 +134,8 @@ export function defineHeraErrorClass<
     options.publicMessage ??
     resolveCatalogPublicMessage(options.code, resolvedStatus)
   const fieldSchemas = (options.fields ?? {}) as Fields
-  const fieldKeys = Object.keys(fieldSchemas)
+  const internalKeys: ReadonlyArray<string> = options.internal ?? []
+  const wireKeys = Object.keys(fieldSchemas).filter((key) => !internalKeys.includes(key))
 
   const TaggedBase = Schema.TaggedError<any>()(
     tag,
@@ -171,17 +184,11 @@ export function defineHeraErrorClass<
     }
 
     get definedFields(): Readonly<Record<string, unknown>> | undefined {
-      if (fieldKeys.length === 0) {
-        return undefined
-      }
-      const raw: Record<string, unknown> = {}
-      const selfRecord = this as unknown as Record<string, unknown>
-      for (const key of fieldKeys) {
-        if (key in selfRecord && selfRecord[key] !== undefined) {
-          raw[key] = selfRecord[key]
-        }
-      }
-      return sanitizeErrorFields(raw)
+      return sanitizeErrorFields(pickFields(this, wireKeys))
+    }
+
+    get internalFields(): Readonly<Record<string, unknown>> | undefined {
+      return pickFields(this, internalKeys)
     }
 
     toHeraError(opts?: { readonly requestId?: string | undefined }): HeraError {

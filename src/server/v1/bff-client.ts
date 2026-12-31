@@ -189,6 +189,7 @@ function buildBffClient(spec: BffClientSpec<any, any, any, any, any>): unknown {
 
     const fetched = yield* Effect.tryPromise({
       try: () =>
+        // @pragma-allow boundary-raw-transport: bffClient implements the governed client boundary
         binding.fetch(
           new Request(url, {
             method: request.method,

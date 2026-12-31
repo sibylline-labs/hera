@@ -14,7 +14,7 @@
 
 | Factory Method | Default Code | HTTP Status | Selected Catalog Codes in Band |
 |---|---|---|---|
-| `HeraError.badRequest(msg?, opts?)` | `bad_request` | `400` | `bad_request`, `invalid_request`, `invalid_body`, `invalid_query`, `invalid_headers`, `invalid_params`, `invalid_json`, `invalid_rpc_input`, `invalid_cursor`, `agent_tool_input_invalid`, `agent_model_refused` |
+| `HeraError.badRequest(msg?, opts?)` | `bad_request` | `400` | `bad_request`, `invalid_request`, `invalid_body`, `invalid_request_body`, `invalid_query`, `invalid_headers`, `invalid_params`, `invalid_path_params`, `invalid_json`, `invalid_rpc_input`, `invalid_cursor`, `agent_tool_input_invalid`, `agent_model_refused` |
 | `HeraError.unauthorized(msg?, opts?)` | `unauthorized` | `401` | `unauthorized`, `invalid_token`, `revoked`, `org_mismatch`, `invalid_session`, `invalid_signature`, `token_expired` |
 | `HeraError.paymentRequired(msg?, opts?)` | `entitlement_lapsed` | `402` | `entitlement_lapsed`, `no_seat` |
 | `HeraError.forbidden(msg?, opts?)` | `forbidden` | `403` | `forbidden`, `scope_denied`, `insufficient_scope`, `origin_denied`, `admin_required`, `actor_kind_denied`, `linear_input_forbidden`, `agent_egress_host_denied` |
@@ -90,7 +90,7 @@ The platform refused the step itself, for example for a malformed `config`. `det
 
 #### `TenantIdentityError`
 
-`400 invalid_subject`. The invocation's `org` is not an `OrgId`, is `null` on a service-binding door, or is `null` where a handler called `tenantDo`. Fix: pass the org the caller's boundary verified.
+`400 invalid_subject`. The invocation's `org` is not a proof (`HeraVerifiedOrg`), so a bare `OrgId` is refused; or it is `null` on a service-binding door (one with `exposure: "binding"`, or with none stated), or `null` where a handler called `tenantDo`. Fix: pass what `Hera.verifiedOrg(verifier(...))` answered, or `ctx.verifiedOrg` in a `Hera.authedRoute` handler. `ctx.verifiedOrg` is refused when the route has no `resolveAuth` and was passed no `tenant`: give it one. A proof built by another installed copy of Hera is refused too. `Hera.verifiedOrg` fails with this error when the verifier's payload has a malformed `orgId`.
 
 ### Defining Domain Errors (`HeraError.define`)
 
@@ -109,6 +109,25 @@ export class WorkspaceTakenError extends HeraError.define("WorkspaceTakenError",
   },
 }) {}
 ```
+
+#### Fields that stay in process (`internal`)
+
+Every declared field reaches the caller, on both wires. Name a field in `internal` when it holds text the caller must not read, such as a caught error's message:
+
+```ts
+import * as Schema from "effect/Schema";
+import { HeraError } from "@sibylline-labs/hera";
+
+export class ImportFailedError extends HeraError.define("ImportFailedError", {
+  code: "internal_error",
+  fields: { step: Schema.String, reason: Schema.String },
+  internal: ["reason"],
+}) {}
+```
+
+`error.reason` still reads on the instance, and `error.internalFields` answers `{ reason }`. The RPC envelope, the problem+json body and `toJSON()` carry `step` alone. A logger writes the field only under [`errorMessages: "scrubbed"`](guides/logging.md#keeping-an-errors-reason-errormessages). A name that is not a declared field is a type error, and so are `requestId`, `retryAfter`, `retry_after` and `retryable`, which Hera reads itself.
+
+`HeraSqlError`, `HeraMigrationError`, `SyncTxAsyncViolationError` and `TenantIdentityError` keep `reason` internal, since SQLite's own text names tables and columns.
 
 `HeraError.define` accepts catalog codes only. A service's own vocabulary goes through a registry.
 
@@ -142,7 +161,7 @@ export const DeviceCodeSlowDown = AccountsCodes.define("DeviceCodeSlowDown", {
 | Member | What it does |
 |---|---|
 | `codes.<code>` | The code as a `HeraDomainErrorCode<"<code>">`. A raw string never type-checks as one. |
-| `define(tag, { code, publicMessage?, fields? })` | A `HeraError.define`-style class at the registry's status. |
+| `define(tag, { code, publicMessage?, fields?, internal? })` | A `HeraError.define`-style class at the registry's status. |
 | `make(code, options?)` | A plain `HeraError` at the registry's status. |
 | `has(u)`, `status(code)`, `resolve(code)` | Lookups. `resolve` is what `Hera.rpcClient`'s `codes` option reads. |
 
@@ -186,8 +205,8 @@ Route boundaries (`publicRoute`, `authedRoute`, `tenantRoute`) answer every expe
     {
       "path": ["orgId"],
       "code": "Filter",
-      "expected": "OrgId matching /^(?:org_)?[0-9A-HJKMNP-TV-Z]{26}$/",
-      "message": "Expected OrgId matching /^(?:org_)?[0-9A-HJKMNP-TV-Z]{26}$/"
+      "expected": "OrgId matching /^(?:org_)?[0-9A-HJKMNP-TV-Z]{26}$/u",
+      "message": "Expected OrgId matching /^(?:org_)?[0-9A-HJKMNP-TV-Z]{26}$/u"
     }
   ],
   "request_id": "req_01HZX8VQXZ9K0M1N2P3Q4R5S6T"
@@ -205,6 +224,7 @@ Route boundaries (`publicRoute`, `authedRoute`, `tenantRoute`) answer every expe
 
 - **Zero Rejected Value Echoing**: `HeraSchema` decoders strip rejected input values so a malformed secret or token sent in a request payload is never echoed back in `issues`.
 - **Forbidden Field Stripping**: `sanitizeErrorFields` strips reserved envelope keys and any secret-like field names (`secret`, `token`, `password`, `authorization`, `cookie`, `api_key`, `private_key`) before serialization. The names are masked at every depth, inside records, arrays, `Map`s, `Set`s and what a `toJSON()` answers, in the RPC envelope and the problem+json body alike. Below the top level a bare `key` or `keys` is an ordinary identifier and is left alone, the reserved keys are kept, and a nested `Error` that holds a secret-like name is dropped. The rule reads names only: a secret inside free text or an unnamed array item is not masked.
+- **Internal Fields**: a field a `HeraError.define` class names in `internal` is on neither reply ([above](#fields-that-stay-in-process-internal)). Hera's storage errors name `reason`, so a failed statement answers `500` without SQLite's text.
 - **Fields Never Break the Reply**: no value in `fields` makes `new HeraError`, `toResponse()` or an RPC reply throw. A value with nothing to replace is passed on as it is and renders through its own `toJSON`. One that holds a secret-like name and has a `toJSON` is replaced by its masked `toJSON()` answer, on both replies. What cannot be shown is replaced:
 
   | Value | RPC envelope | problem+json |
@@ -286,7 +306,7 @@ Outbound calls fail with tagged errors, not `HeraError`: they describe what an u
 |---|---|---|---|
 | `HeraHttpError` | `Timeout` | `http-timeout` | The whole exchange exceeded `timeoutMs` |
 | `HeraHttpError` | `PayloadTooLarge` | `http-payload-too-large` | The body exceeded `maxBytes` |
-| `HeraHttpError` | `NetworkError` | `http-network-error` | `fetch` or the body read threw |
+| `HeraHttpError` | `NetworkError` | `http-network-error` | `fetch` or the body read threw, or `HeraHttp.graphql` had a credential and a `url` that `HeraHttp.bearerOrigin` refuses (`http:` off loopback): nothing was sent, there is no `status`, and `cause` says why. Use an `https:` URL |
 | `HeraHttpError` | `RedirectRefused` | `http-redirect-refused` | `redirect: "refuse"`, `"error"`, or `"manual"` (without `allowRedirect: true`) received a 3xx (or `opaqueredirect`); the body is cancelled unread, `status` holds the 3xx code, and neither `Location` nor `body` is echoed |
 | `HeraHttpError` | `HttpStatusError` | `http-status-error` | Any other non-2xx (`1xx` / `101 Switching Protocols` included, and for `HeraHttp.graphql`, a 3xx too: it never follows redirects); on `1xx` (`100`..`199`), the stream and any runtime `webSocket` handle are closed unread at once with `body: ""`, otherwise `body` holds the bounded text. For `HeraHttp.graphql`, a body that is a JSON object with a non-empty `errors` list also fills `graphqlErrors` (bounded as for `GraphqlError`) |
 | `HeraHttpError` | `DecodeError` | `http-decode-error` | The body was not JSON, or failed `schema` (GraphQL: not a JSON object, or `data` failed `schema`) |
@@ -298,7 +318,7 @@ Outbound calls fail with tagged errors, not `HeraError`: they describe what an u
 | `HeraSseReadError` | `ReadFailed` | `sse-read-failed` | Reading the body threw; `errorName` is the thrown error's `name`, and its message is never kept. Retry the request |
 | `HeraOAuth2Error` | `invalid_grant` | `oauth2-invalid-grant` | Token endpoint answered 400 with `error=invalid_grant`: the code or refresh token is dead |
 | `HeraOAuth2Error` | `invalid_client` | `oauth2-invalid-client` | Token endpoint answered 400/401 with `error=invalid_client`: our client credentials are wrong |
-| `HeraOAuth2Error` | `upstream` | `oauth2-upstream` | Anything else, a 3xx included (redirects are never followed); `upstream` names the `HeraHttpError` reason, `RateLimited` (with `retryAfterMs`) or `DecodeError` for an unusable token pair |
+| `HeraOAuth2Error` | `upstream` | `oauth2-upstream` | Anything else, a 3xx included (redirects are never followed), and a `tokenUrl` or `revokeUrl` that `HeraHttp.bearerOrigin` refuses (`NetworkError`, nothing sent); `upstream` names the `HeraHttpError` reason, `RateLimited` (with `retryAfterMs`) or `DecodeError` for an unusable token pair |
 
 `HeraHttp.readRefusal` and `HeraHttp.readReply` fail with none of these: they answer a refusal as a value (`HeraRefusal`), with the upstream's own `code` ([guide](guides/cli-and-http.md#reading-a-refusal-back-herahttpreadrefusal-herahttpreadreply)). The one code of their own is [`unexpected_response`](#unexpected_response).
 

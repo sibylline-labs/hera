@@ -1,4 +1,5 @@
 import * as Redacted from "effect/Redacted"
+import { setOwn } from "../errors/field-rules.js"
 import { scrubCredentialRuns } from "./shapes.js"
 import {
   CIRCULAR_VALUE,
@@ -137,15 +138,7 @@ function scrubErrorInstance(
       ? boundErrorMessage(rawMessage, rules)
       : REDACTED_VALUE
 
-  const out: {
-    _tag?: string
-    name: string
-    code: string
-    message: string
-    status?: number
-    retryAfterSeconds?: number
-    cause?: unknown
-  } = {
+  const out: { -readonly [K in keyof ScrubbedError]: ScrubbedError[K] } = {
     name,
     code,
     message,
@@ -176,6 +169,29 @@ function scrubErrorInstance(
           : REDACTED_VALUE
   }
 
+  const internal: unknown = Reflect.get(err, "internalFields")
+  if (rules.errorMessages === "scrubbed" && internal !== undefined) {
+    out.internal = scrubInternal(internal, whitelist, depth + 1, seen, rules)
+  }
+  return out
+}
+
+/** `entries` as a record, each value scrubbed under its scrubbed key and redacted whole when the key names a credential. */
+function scrubEntries(
+  entries: Iterable<readonly [unknown, unknown]>,
+  whitelist: ReadonlySet<string>,
+  depth: number,
+  seen: WeakSet<object>,
+  rules: ScrubRules | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [rawKey, value] of entries) {
+    const key = String(rawKey)
+    const scrubbed = isSecretKey(key, rules)
+      ? REDACTED_VALUE
+      : scrubInternal(value, whitelist, depth, seen, rules)
+    setOwn(out, scrubLogString(key, rules), scrubbed)
+  }
   return out
 }
 
@@ -234,14 +250,7 @@ export function scrubInternal(
         )
       }
       if (value instanceof Map) {
-        const mapped: Record<string, unknown> = {}
-        for (const [k, v] of value.entries()) {
-          const keyStr = String(k)
-          mapped[scrubLogString(keyStr, rules)] = isSecretKey(keyStr, rules)
-            ? REDACTED_VALUE
-            : scrubInternal(v, whitelist, depth + 1, seen, rules)
-        }
-        return mapped
+        return scrubEntries(value, whitelist, depth + 1, seen, rules)
       }
 
       const toJSON: unknown =
@@ -251,13 +260,7 @@ export function scrubInternal(
         return scrubInternal(serialized, whitelist, depth + 1, seen, rules)
       }
 
-      const out: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(value)) {
-        out[scrubLogString(k, rules)] = isSecretKey(k, rules)
-          ? REDACTED_VALUE
-          : scrubInternal(v, whitelist, depth + 1, seen, rules)
-      }
-      return out
+      return scrubEntries(Object.entries(value), whitelist, depth + 1, seen, rules)
     } finally {
       seen.delete(value)
     }
@@ -284,12 +287,5 @@ export function scrubLogMetadata(
   options?: ScrubOptions & RedactionRules
 ): Record<string, unknown> {
   const whitelist = normalizeWhitelist(options?.whitelistedErrorCodes)
-  const seen = new WeakSet<object>()
-  const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(metadata)) {
-    out[scrubLogString(key, options)] = isSecretKey(key, options)
-      ? REDACTED_VALUE
-      : scrubInternal(value, whitelist, 1, seen, options)
-  }
-  return out
+  return scrubEntries(Object.entries(metadata), whitelist, 1, new WeakSet(), options)
 }

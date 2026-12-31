@@ -13,6 +13,7 @@ import type {
 import {
   decodeRouteRequestParts,
   resolveCandidateTenant,
+  routeVerifiedOrg,
 } from "./body.js"
 import {
   enforceMethod,
@@ -39,6 +40,7 @@ import {
   type RouteBoundary,
 } from "./response.js"
 import type {
+  HeraAuthedRouteAllowedEnv,
   HeraAuthedRouteContext,
   HeraAuthedRouteEnv,
   HeraAuthedRouteSpec,
@@ -113,11 +115,7 @@ function buildAuthedRouteEffect<
       baseCtx,
       invokeOptions
     )
-    const { tenant, scopes } = yield* validateTenantAuth(
-      candidateTenant,
-      spec,
-      requestId
-    )
+    const { tenant, scopes } = yield* validateTenantAuth(candidateTenant, spec, requestId)
 
     const effectiveTenant: HeraTenantCtxShape = {
       ...tenant,
@@ -149,6 +147,7 @@ function buildAuthedRouteEffect<
         heraCtx: effectiveHeraCtx,
         tenant: effectiveTenant,
         orgId: effectiveTenant.orgId,
+        verifiedOrg: routeVerifiedOrg(spec, invokeOptions, effectiveTenant.orgId),
         actorId: effectiveTenant.actorId,
         actorKind: effectiveTenant.actorKind,
         scopes,
@@ -188,7 +187,7 @@ function buildAuthedRouteEffect<
 
 /**
  * Builds an authenticated, tenant-scoped HTTP route boundary,
- * or acts as a compile-time `HeraAuthedCtx` capability gate when passed an `Effect` or handler function directly.
+ * or acts as a compile-time capability gate (`HeraAuthedRouteEnv`) when passed an `Effect` or handler function directly.
  */
 export function authedRoute<A, E = never>(
   effect: Effect.Effect<A, E, HeraAuthedRouteEnv>
@@ -219,7 +218,7 @@ export function authedRoute<
 >(
   spec: Omit<HeraAuthorityRouteSpec<ParamsSchema, QuerySchema, HeadersSchema, BodySchema, A, E, R, V>, "authority" | "handler"> & {
     readonly authority: HeraRouteAuthorityFor<HeraAuthedRouteContext<NormalizedRouteSchema<NoInfer<ParamsSchema>>, NormalizedRouteSchema<NoInfer<QuerySchema>>, NormalizedRouteSchema<NoInfer<HeadersSchema>>, NormalizedRouteSchema<NoInfer<BodySchema>>>, V>
-    readonly handler: (ctx: HeraAuthedRouteContext<NormalizedRouteSchema<NoInfer<ParamsSchema>>, NormalizedRouteSchema<NoInfer<QuerySchema>>, NormalizedRouteSchema<NoInfer<HeadersSchema>>, NormalizedRouteSchema<NoInfer<BodySchema>>>, authority: HeraAuthorityCtx<NoInfer<V>>) => Effect.Effect<A, E, R>
+    readonly handler: (ctx: HeraAuthedRouteContext<NormalizedRouteSchema<NoInfer<ParamsSchema>>, NormalizedRouteSchema<NoInfer<QuerySchema>>, NormalizedRouteSchema<NoInfer<HeadersSchema>>, NormalizedRouteSchema<NoInfer<BodySchema>>>, authority: HeraAuthorityCtx<NoInfer<V>>) => Effect.Effect<A, E, R & HeraAuthedRouteAllowedEnv<R>>
   }
 ): HeraRoute<A, R>
 export function authedRoute<

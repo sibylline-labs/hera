@@ -51,6 +51,29 @@ describe("HeraRateLimit.bucket (pure arithmetic)", () => {
     expect(b.take({ tokens: 1, updatedAt: T0 }, 3)).toEqual({ tokens: -2, updatedAt: T0 })
   })
 
+  // admits: algorithmic: adding before the refill, or a missing cap, over-fills the bucket; no type holds it
+  it("give refills first, adds, and never lifts above capacity", () => {
+    expect(b.give({ tokens: -4, updatedAt: T0 }, 3, T0 + 1000)).toEqual({ tokens: 1, updatedAt: T0 + 1000 })
+    expect(b.give({ tokens: 7, updatedAt: T0 }, 5, T0 + 1000)).toEqual({ tokens: 10, updatedAt: T0 + 1000 })
+    expect(b.give({ tokens: 0, updatedAt: T0 }, 25, T0)).toEqual({ tokens: 10, updatedAt: T0 })
+  })
+
+  // admits: algorithmic: a refund that drifts the figure or the stamp stops undoing its take; arithmetic only
+  it("give(take(b, n), n) at the same instant restores b", () => {
+    for (const held of [{ tokens: 10, updatedAt: T0 }, { tokens: 2.5, updatedAt: T0 }, { tokens: -3, updatedAt: T0 }]) {
+      expect(b.give(b.take(held, 4), 4, held.updatedAt)).toEqual(held)
+    }
+  })
+
+  // admits: algorithmic: NaN or a negative refund poisons or drains the stored bucket; `number` allows both
+  it("give rejects a non-finite or negative token count and accepts zero", () => {
+    const held = { tokens: 4, updatedAt: T0 }
+    for (const tokens of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => b.give(held, tokens, T0)).toThrow(RangeError)
+    }
+    expect(b.give(held, 0, T0)).toEqual(held)
+  })
+
   // admits: a float rounding leaves an exhausted bucket short of its stated retry; runtime arithmetic
   it("drained(s) waits exactly s seconds for the next token", () => {
     expect(b.waitMs(b.drained(30, T0))).toBe(30_000)

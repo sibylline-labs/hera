@@ -85,8 +85,8 @@ export interface HeraOfrepOptions {
   /** A Logfire API key with `project:read_variables`; `undefined` answers every read `unconfigured`. */
   readonly token: Redacted.Redacted<string> | undefined
   /** The Logfire API host the token was minted for (`https://logfire-us.pydantic.dev`). Required:
-   *  a bearer goes only to the host it was configured for; missing or blank answers every read
-   *  `unconfigured` and never fetches. */
+   *  a bearer goes only to the host it was configured for; missing, blank, or
+   *  `http:` off loopback answers every read `unconfigured` and never fetches. */
   readonly base: string | undefined
   /** How long a context's answer is held (default 60 000 ms); a failed read is held as long. */
   readonly ttlMs?: number | undefined

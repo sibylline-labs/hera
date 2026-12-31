@@ -22,18 +22,18 @@ export const CANONICAL_ENV_NAMES = [
 ] as const;
 
 export const SERVICE_NAME_PATTERN =
-  /^(?=.{1,63}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+  /^(?=.{1,63}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 
-export const ENV_NAME_PATTERN = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const ENV_NAME_PATTERN = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 
-export const KEY_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
+export const KEY_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/u;
 
-export const GCP_PROJECT_ID_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+export const GCP_PROJECT_ID_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u;
 
 /** The Logfire SDK's `PROJECT_NAME_PATTERN`, bounded by the 50-char limit its `sanitize_project_name` states. */
-export const LOGFIRE_PROJECT_PATTERN = /^(?=.{1,50}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const LOGFIRE_PROJECT_PATTERN = /^(?=.{1,50}$)[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
-export const ERROR_SLUG_PATTERN = /^(?=.{3,128}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/;
+export const ERROR_SLUG_PATTERN = /^(?=.{3,128}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u;
 
 /**
  * Branded kebab-case service identifier (`^[a-z][a-z0-9-]{0,62}$`, no leading/trailing/double hyphens).

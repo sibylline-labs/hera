@@ -16,6 +16,7 @@ import * as Option from "effect/Option"
 import { HeraError, type AnyHeraDefinedError } from "../../core/errors/index.js"
 import type { HeraCtx } from "../../core/context/index.js"
 import { HeraLoggerService } from "../../core/logger/index.js"
+import type { HeraAuthedRouteAllowedEnv } from "../routes/env.js"
 import type { HeraRouter } from "../routes/router.js"
 import { rpcClient } from "./client.js"
 import {
@@ -56,7 +57,7 @@ export type HeraHttpRpcMethodSpec<E = HeraError | AnyHeraDefinedError, R = HeraC
           readonly handler: (
             request: Request,
             ctx: HeraRpcHandlerContext
-          ) => Effect.Effect<Response, E, R>
+          ) => Effect.Effect<Response, E, R & HeraAuthedRouteAllowedEnv<R>>
           readonly router?: undefined
         }
       | { readonly router: HeraRouter<never>; readonly handler?: undefined }
@@ -73,7 +74,7 @@ function answer<E, R>(
   spec: HeraHttpRpcMethodSpec<E, R>,
   request: Request,
   ctx: HeraRpcHandlerContext
-): Effect.Effect<Response, E, R> {
+): Effect.Effect<Response, E, R & HeraAuthedRouteAllowedEnv<R>> {
   if (spec.handler !== undefined) return spec.handler(request, ctx)
   const router = spec.router
   return Effect.flatMap(Effect.serviceOption(HeraLoggerService), (logger) =>
