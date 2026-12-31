@@ -134,7 +134,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun run test
+      # Core size 0: a test child ended by SIGQUIT otherwise spends tens of seconds writing a core.
+      - run: ulimit -c 0 && bun run test
 
       - name: Scan the archived tree
         run: |

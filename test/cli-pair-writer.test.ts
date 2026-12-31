@@ -25,6 +25,7 @@ import { AtomicPairWriter, type PairStep, writePair } from "../src/cli/fs/index.
 import { ErisError } from "../src/cli/errors/index.js";
 
 import { isPidAlive } from "../src/cli/fs/lock-helpers.js";
+import { noCore } from "./fixtures/no-core.js";
 
 const REPO = resolve(import.meta.dirname, "..");
 const HOLD = join(REPO, "test", "fixtures", "pair-writer-hold.ts");
@@ -279,7 +280,7 @@ async function holdWriteAt(
     ...(opts.settlingListener ? ["--settling-listener"] : []),
     ...(opts.child ? [`--child-${opts.child}`] : []),
   ];
-  const child = spawn("bun", argv, { cwd: REPO, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(...noCore("bun", argv), { cwd: REPO, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   await new Promise<void>((done, reject) => {
     child.stdout.on("data", (d: Buffer) => {

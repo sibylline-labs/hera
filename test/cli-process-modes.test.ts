@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect"
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest"
 import { ErisError, Runner, isPidAlive } from "../src/cli/index.js"
 import { HeraTest } from "../src/testing/index.js"
+import { noCore } from "./fixtures/no-core.js"
 
 const REPO = path.resolve(import.meta.dirname, "..")
 const PROCESS_MODULE = pathToFileURL(path.join(REPO, "src/cli/process/index.ts")).href
@@ -256,7 +257,7 @@ setInterval(() => {}, 1000)`
     const slug = `late-${signal}-${supervise}`
     const pidFile = supervise ? path.join(dir, `${slug}.pid`) : undefined
     const file = writeCli(slug, script(signal, pidFile))
-    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const run = spawnSync(...noCore("bun", [file]), { encoding: "utf8", timeout: 20_000 })
     const pid = pidFile === undefined ? undefined : Number(fs.readFileSync(pidFile, "utf8"))
     try {
       expect({ out: run.stdout, signal: run.signal }).toEqual({ out: "WENT-ON\n", signal })
@@ -290,7 +291,7 @@ console.log("WENT-ON")
 process.kill(process.pid, "${fatal}")
 setInterval(() => {}, 1000)`
     )
-    const run = spawnSync("bun", [file], { encoding: "utf8", timeout: 20_000 })
+    const run = spawnSync(...noCore("bun", [file]), { encoding: "utf8", timeout: 20_000 })
     const pid = Number(fs.readFileSync(pidFile, "utf8"))
     try {
       expect({ out: run.stdout, signal: run.signal }).toEqual({ out: "WENT-ON\n", signal: fatal })
