@@ -199,6 +199,73 @@ createWorker(unstated, { hook: tick })
 // @ts-expect-error in the curried form too
 createWorker<OrdersEnv>()(unstated, { hook: tick })
 
+const twoClients = defineService("acme-vault", {
+  archetype,
+  owns: { durableObjects: [defineDurableObject({ binding: "OrdersTenant", className: "OrdersTenant", jurisdiction: "us" })] },
+  doors: { rpc: defineDoor({ door: "srn:door:acme-vault/rpc", accepts: [] }), tick: defineDoor({ door: "srn:door:acme-vault/tick", exposure: "cron", accepts: [] }) },
+  clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }), stock: defineClient({ to: "srn:svc:acme-stock" }) },
+})
+const ticks = { rpc: tick, tick }
+const vault = createWorker<OrdersEnv>()(
+  twoClients,
+  {
+    rpc: {
+      balance: (ctx, input: { readonly id: string }) => ctx.clients.ledger.balance(input.id),
+      region: (ctx) => {
+        // @ts-expect-error only the Durable Object calls `stock`
+        void ctx.clients.stock
+        return Effect.succeed(ctx.env.REGION)
+      },
+    },
+    tick,
+  },
+  { clients, durableObjectClients: { OrdersTenant: ["stock"] } }
+)
+const balance = vault.dispatch("rpc", { env, org, method: "balance" }, { id: "a" })
+const region = vault.dispatch("rpc", { env, org, method: "region" })
+export const replyIsTheMethods: Equal<[Effect.Success<typeof balance>, Effect.Success<typeof region>], [number, string]> = true
+void vault.dispatch("tick", { env, org: null })
+// @ts-expect-error a method keeps its door's org rule
+void vault.dispatch("rpc", { env, org: null, method: "region" })
+// @ts-expect-error nor does an id prove an org
+void vault.dispatch("rpc", { env, org: orgId, method: "region" })
+// @ts-expect-error the method takes an input
+void vault.dispatch("rpc", { env, org, method: "balance" })
+// @ts-expect-error of its own type
+void vault.dispatch("rpc", { env, org, method: "balance" }, 7)
+// @ts-expect-error a door with methods needs one named
+void vault.dispatch("rpc", { env, org })
+// @ts-expect-error no such method
+void vault.dispatch("rpc", { env, org, method: "refund" })
+// @ts-expect-error a single handler has no method
+void vault.dispatch("tick", { env, org: null, method: "tick" })
+// @ts-expect-error a method answers an Effect
+createWorker(noClients, { rpc: { now: () => 7 } })
+
+const bothHeld = { OrdersTenant: ["ledger", "stock"] } as const
+void createWorker<OrdersEnv>()(twoClients, ticks, { durableObjectClients: bothHeld })
+// @ts-expect-error `ledger` is neither built nor held
+createWorker<OrdersEnv>()(twoClients, ticks, { durableObjectClients: { OrdersTenant: ["stock"] } })
+// @ts-expect-error a held client takes no factory
+createWorker<OrdersEnv>()(twoClients, ticks, { clients, durableObjectClients: bothHeld })
+// @ts-expect-error the spec declares no `accounts` client
+createWorker<OrdersEnv>()(twoClients, ticks, { clients, durableObjectClients: { OrdersTenant: ["stock", "accounts"] } })
+// @ts-expect-error the service owns no `Other` object
+createWorker<OrdersEnv>()(twoClients, ticks, { durableObjectClients: { ...bothHeld, Other: ["ledger"] } })
+const ownsNothing = defineService("acme-relay", {
+  archetype,
+  doors: { rpc: defineDoor({ door: "srn:door:acme-relay/rpc", accepts: [] }) },
+  clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
+})
+// @ts-expect-error a service with no Durable Object has none to hold a client
+createWorker<OrdersEnv>()(ownsNothing, { rpc: tick }, { durableObjectClients: { OrdersTenant: ["ledger"] } })
+declare const someHeld: { readonly OrdersTenant: ReadonlyArray<"ledger" | "stock"> }
+// @ts-expect-error a list of unknown length may leave one out
+createWorker<OrdersEnv>()(twoClients, ticks, { durableObjectClients: someHeld })
+declare const perhapsHeld: typeof bothHeld | undefined
+// @ts-expect-error an option that may be absent holds nothing
+createWorker<OrdersEnv>()(twoClients, ticks, { durableObjectClients: perhapsHeld })
+
 createWorker(noClients, {
   rpc: (ctx) => {
     // @ts-expect-error a spec that omits `clients` has none

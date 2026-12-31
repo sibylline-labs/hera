@@ -25,6 +25,8 @@ src/
 │   │   │   ├── index.ts
 │   │   │   ├── primitives.ts                 # ServiceName, EnvName, KeyName, GcpProjectId, LogfireProject, ErrorSlug
 │   │   │   └── srn.ts                        # Srn schema & parseSrn() (runtime names, srn:sibylline:...; not the /v1 graph grammar)
+│   │   ├── closed-struct.ts                  # HeraSchema.closedStruct(): refuses undeclared keys on one struct
+│   │   ├── open-struct.ts                    # HeraSchema.openStruct(): keeps undeclared keys on one struct
 │   │   └── json-schema/
 │   │       ├── pattern-guard.ts              # assertExportablePatterns(): refuses isPattern flags Effect drops on export
 │   │       └── wire-ast.ts                   # wireSchema() / wireAst(): wire-side Undefined → absent-or-T before JSON Schema export
@@ -49,6 +51,7 @@ src/
 │   │   ├── sanitizers.ts                     # sanitizeErrorFields(): secret-name masking at every depth
 │   │   ├── problem-body.ts                   # stringifyProblem(): the problem+json writer, masking as it writes
 │   │   ├── problem-details.ts                # buildProblemDetails() & serializeProblemResponse()
+│   │   ├── in-process.ts                     # keepInProcess(): a class whose named fields read on the instance and are not own properties
 │   │   ├── converters.ts                     # defineHeraErrorClass(), normalizeToHeraError(), schema/config adapters
 │   │   └── hera-error.ts                     # HeraError class & status factories
 │   ├── logger/
@@ -166,7 +169,7 @@ src/
 │   │   ├── egress/                           # config (gateway route, headers), allowlist, provider-chunk, metered-streams, thinking (level on the wire), sign-history (unsigned tool calls), meter, egress
 │   │   ├── capability/                       # types (HeraAgentCapability, prompt chunks, tool plans), compose (folds capabilities into tools, slots and planners)
 │   │   ├── tool/                             # agent-tool (Hera.agentTool, branded HeraAgentTool), registration (the only Pi ToolRegistration builder)
-│   │   ├── host/                             # agent-host (Hera.agent), agent-object (HeraAgentObject, the class it binds), types, build-harness (registry, hooks and models of one open), sealed-harness, run-models (_hera_agent_run_models), prompt-chunks (_hera_agent_prompt_chunks), plan-ledger (_hera_agent_tool_plans), tool-gate (beforeTool), after-tool (recover, cancelled waits), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
+│   │   ├── host/                             # agent-host (Hera.agent), agent-object (HeraAgentObject, the class it binds), types, build-harness (registry, hooks and models of one open), sealed-harness, run-models (_hera_agent_run_models), run-scope (puts a submission under the run it starts), prompt-chunks (_hera_agent_prompt_chunks), plan-ledger (_hera_agent_tool_plans), tool-gate (beforeTool), after-tool (recover, cancelled waits), operation-resolver, lifecycle-driver (LifecycleAlarmDriver, hera:composite)
 │   │   └── telemetry/                        # @sibylline-labs/hera/agent/telemetry (not in the root barrel): types, span, content-keys, scrub-span, genai-filter, otlp, pipeline, genai-map, carrier, pi-adapter, agent-telemetry
 │   ├── workflow/
 │   │   ├── index.ts                          # @sibylline-labs/hera/workflow (not in the root barrel): Hera (fn, workflow, nonRetryable)
@@ -200,7 +203,8 @@ src/
 │   │   │   ├── scheduler.ts                  # this.jobs writes & reads
 │   │   │   └── runner.ts                     # The due-jobs pass & runNow: lease, run, settle or back off
 │   │   ├── migrations/
-│   │   │   └── runner.ts                     # Monotonic SQLite migration runner under blockConcurrencyWhile
+│   │   │   ├── runner.ts                     # Monotonic SQLite migration runner under blockConcurrencyWhile
+│   │   │   └── wake-failure.ts               # The line and the caller-safe error of a migration that fails on wake
 │   │   ├── cache/
 │   │   │   ├── index.ts                      # HeraDurableCache namespace
 │   │   │   ├── durable-cache.ts              # _hera_cache: lazy table, schema codec, expiry and row cap
@@ -297,6 +301,8 @@ src/
 │   │   ├── types.ts                          # HeraServiceSpec mirror; door, client and Durable Object types derived from it
 │   │   ├── errors.ts                         # DurableObjectNotOwnedError, DurableObjectUnavailableError
 │   │   ├── tenant-do.ts                      # ctx.tenantDo(): ownership and tenant checks over getTenantStub
+│   │   ├── door-methods.ts                   # a door's map of named handlers: its types, construction check and lookup
+│   │   ├── durable-object-clients.ts         # durableObjectClients: declared clients left to an owned Durable Object
 │   │   ├── verified-org.ts                   # verifiedOrg(): a verifier that answers the HeraVerifiedOrg dispatch takes
 │   │   └── create-worker.ts                  # createWorker(): key checks, lazy client bag, dispatch, 404 fetch
 │   └── v1/                                   # @sibylline-labs/hera/v1 (Worker runtime wrappers + pure descriptor re-exports)
@@ -333,6 +339,10 @@ src/
 │   │   ├── help.ts                           # Prose help, eris-help/1 help-json, docs
 │   │   ├── completion.ts                     # Deterministic bash/zsh completion script
 │   │   └── run-pure.ts                       # runPure(): answers help, version, completion, docs without a handler
+│   ├── pool/                                 # @sibylline-labs/hera/cli/pool: no package imports, for a CLI's start-up path
+│   │   ├── index.ts
+│   │   ├── limits.ts                         # resolveConcurrency(), resolveDeadlineMs() & their defaults, shared by both pools
+│   │   └── run-pool.ts                       # runPool(): bounded pool over Promise workers
 │   ├── runtime/
 │   │   ├── index.ts
 │   │   ├── verb.ts                           # HeraCli.verb() overloads (plain / authority-guarded)
@@ -343,15 +353,16 @@ src/
 │   │   ├── handler.ts                        # HeraCli.handler, HeraCli.extensionHooks (lazy-loaded halves)
 │   │   ├── hooks.ts                          # HeraCliHooks service, HeraCli.hook, HeraCli.on
 │   │   ├── program.ts                        # HeraCli.program / runProgram: runPure, load, decode, run under verb()
-│   │   └── pool.ts                           # forEachBounded(), resolveConcurrency(), resolveDeadlineMs()
+│   │   └── pool.ts                           # forEachBounded(): bounded pool over Effects
 │   ├── process/
 │   │   ├── index.ts
 │   │   ├── types.ts                          # RunSpec, RunResult, RunnerShape; the detached & interactive specs and results
 │   │   ├── process-events.ts                 # Typed process exit & POSIX signal listener helpers
 │   │   ├── process-group.ts                  # POSIX process-group + ps tree supervision & live-child signal forwarding
 │   │   ├── spawn.ts                          # executeChildProcess, buildChildEnv & post-SIGKILL reap polling
+│   │   ├── exit-status.ts                    # exitStatus: a close event as an exit code, or 128 + n and the signal
 │   │   ├── detached.ts                       # startDetachedChild: own process group, no stdio, never torn down
-│   │   ├── interactive.ts                    # executeInteractiveChild: inherited stdio, signal hand-off
+│   │   ├── interactive.ts                    # executeInteractiveChild: inherited stdio, signal hand-off, optional own group
 │   │   ├── terminal.ts                       # captureTerminal: save and restore modes & foreground group
 │   │   └── runner.ts                         # Runner service, psSnapshot / psSnapshotWithPgids, subtree & signalTree
 │   ├── fs/

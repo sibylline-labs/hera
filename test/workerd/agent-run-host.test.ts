@@ -102,10 +102,10 @@ describe("a run-keyed Hera.agent on workerd", () => {
   // admits: boundary-io: an eviction stranding a run-keyed run, i.e. the alarm path not resuming it with no request.
   test("a run resumes on its alarm after a forced eviction", async () => {
     const name = run("resolve:epic-b:1")
-    const receipt = await call<Receipt>(name, "start", "&operation=op-evict")
+    const receipt = await call<Receipt>(name, "start", "&operation=op-evict&hold=1")
     expect(receipt.accepted).toBe(true)
-    const first = (await call<Observed>(name, "observe")).incarnation
-    await sleep(250)
+    // Generation 1 holds until evicted, so the eviction cannot land after the run settled.
+    const first = (await until(name, (o) => o.pending.length > 0)).incarnation
     await call(name, "evict") // mid generation 1
 
     // No requests from here: only the alarm can resume the run.

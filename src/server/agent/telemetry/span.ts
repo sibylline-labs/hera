@@ -48,6 +48,8 @@ export interface EndedSpan {
 
 export interface StartSpanOptions {
   readonly name: string
+  /** An id minted earlier (a started run's); absent, a fresh one. */
+  readonly spanId?: string | undefined
   /** The trace to join and the span to parent under; absent, the span is a new trace's root, and with no `spanId` a root in that trace. */
   readonly parent?: { readonly traceId: string; readonly spanId?: string | undefined } | undefined
   readonly attributes?: AgentAttributes | undefined
@@ -77,7 +79,7 @@ export class AgentSpan {
 
   constructor(options: StartSpanOptions, hooks: { readonly onEnd: (span: EndedSpan) => void; readonly now: () => number }) {
     this.traceId = options.parent?.traceId ?? randomHexId(16)
-    this.spanId = randomHexId(8)
+    this.spanId = options.spanId ?? randomHexId(8)
     this.parentSpanId = options.parent?.spanId
     this.#onEnd = hooks.onEnd
     this.#now = hooks.now

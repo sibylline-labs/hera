@@ -10,6 +10,25 @@ export function toFetchRedirect(
   return redirect === "refuse" || redirect === "error" ? "manual" : redirect
 }
 
+/** One controller for the whole exchange, and the two things that abort it before the body starts. */
+export function openExchange(headerTimeoutMs: number, signal: AbortSignal | undefined) {
+  const controller = new AbortController()
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    controller.abort()
+  }, headerTimeoutMs)
+  const forward = () => controller.abort(signal?.reason)
+  if (signal?.aborted) forward()
+  else signal?.addEventListener("abort", forward, { once: true })
+  return {
+    controller,
+    isLate: () => late,
+    stopTimer: () => clearTimeout(timer),
+    unlink: () => signal?.removeEventListener("abort", forward),
+  }
+}
+
 /** Closes the socket a `101` reply holds, which cancelling its body does not. */
 export function closeUpgradeSocket(res: Response): void {
   const ws = (

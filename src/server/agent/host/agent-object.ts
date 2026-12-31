@@ -22,6 +22,7 @@ import { readRunTraceCarrier } from "./operation-resolver.js"
 import { type PlanLedger, planLedger } from "./plan-ledger.js"
 import { promptChunkStore } from "./prompt-chunks.js"
 import { type HeraAgentRunModels, runModels, storedRunModel } from "./run-models.js"
+import { RunScope } from "./run-scope.js"
 import { isPiSealedError, makePiSealedError, type SealedPiHarness } from "./sealed-harness.js"
 import { TOOL_DECISION, TOOL_DECISION_KEY } from "./tool-gate.js"
 import type { HeraAgentBinding, HeraAgentHost, HeraAgentReceipt, HeraAgentSubmit } from "./types.js"
@@ -48,6 +49,7 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
   #models: HeraAgentEgressModels | undefined
   #submitted: ((session: string, operationId: string) => Promise<boolean>) | undefined
   #flushPending = false
+  readonly #runScope = new RunScope()
 
   constructor(ctx: DurableObjectState, env: Env, binding: HeraAgentBinding<Env>, options?: HeraTenantDurableObjectOptions) {
     const { service, durableObject } = binding.def
@@ -156,7 +158,7 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
         plans: this.#plans,
         chunks: promptChunkStore(this.meteredSql, () => this.#assertUnsealed("agent.state")),
         upstream: () => this.createEgressUpstream(),
-        telemetry: () => this.agentTelemetry?.context,
+        telemetry: () => this.#runScope.over(this.agentTelemetry?.context),
         opened: ({ models, submitted }) => {
           this.#models = models
           this.#submitted = submitted
@@ -223,10 +225,12 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
     const harness = (await this.pi()) as SealedPiHarness
     try {
       const run = await this.#pinRun(harness, input)
-      const receipt = await harness.submit(input.prompt, {
-        operationId: input.operationId,
-        ...(input.session === undefined ? {} : { session: input.session }),
-      })
+      // Open Pi first: work it resumes must not start inside this run's scope.
+      await harness.pi()
+      const { operationId, session } = input
+      const receipt = await this.#runScope.within(input.run, () =>
+        harness.submit(input.prompt, { operationId, ...(session === undefined ? {} : { session }) })
+      )
       // Export the run's spans once it settles, even when it settles inside this invocation.
       this.ctx.waitUntil(harness.wait(receipt.operationId, { session: receipt.session }).then(() => this.#flush(), () => this.#flush()))
       return { operationId: receipt.operationId, session: receipt.session, accepted: receipt.accepted, ...(run === undefined ? {} : { model: run }) }
@@ -272,12 +276,12 @@ export abstract class HeraAgentObject<Env> extends TenantDurableObject<Env> impl
   }
 
   /**
-   * The trace carrier of the newest Pi task in conversation `session`, so a run-level span (the
-   * consumer's `invoke_agent`) joins the trace its tasks ran in. Every task of a run shares that
-   * trace; `undefined` before Pi has written a task, or for a record with no carrier.
+   * The trace carrier Pi stored for the run `operationId`, to end it with `invokeAgent({ run })` in any
+   * isolate. With no `operationId`, the carrier of the newest task in conversation `session`, which another
+   * run may own. `undefined` before Pi has written the record, or for one with no carrier.
    */
-  protected runTraceCarrier(session: string): TelemetryCarrier | undefined {
-    return readRunTraceCarrier(this.meteredSql, session)
+  protected runTraceCarrier(session: string, operationId?: string): TelemetryCarrier | undefined {
+    return readRunTraceCarrier(this.meteredSql, session, operationId)
   }
 
   #flush(): void {

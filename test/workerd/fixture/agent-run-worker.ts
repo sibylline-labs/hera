@@ -13,10 +13,23 @@ const Lookup = Schema.Struct({ key: Schema.String })
 
 const ensureTables = (sql: SqlStorage) => {
   sql.exec("CREATE TABLE IF NOT EXISTS side_effects (call_id TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+  sql.exec("CREATE TABLE IF NOT EXISTS evictions (at INTEGER NOT NULL)")
+  sql.exec("CREATE TABLE IF NOT EXISTS fixture_cfg (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
 }
 
-/** Every step is slow enough that an eviction lands inside it. */
-const SCRIPT = [HeraAgentTest.toolCall("lookup", { key: "alpha" }, { delayMs: 600 }), HeraAgentTest.text("alpha=v", { delayMs: 600 })]
+/** Long enough that only an eviction ends a held step. */
+const HOLD_MS = 30_000
+
+/** Generation 1 of a `hold` run blocks until the first eviction; every later incarnation runs it at once. */
+const script = (sql: SqlStorage) => {
+  ensureTables(sql)
+  const held = sql.exec("SELECT v FROM fixture_cfg WHERE k = 'hold'").toArray()[0]?.v === "1"
+  const evicted = Number(sql.exec("SELECT count(*) AS n FROM evictions").toArray()[0]?.n) > 0
+  return [
+    HeraAgentTest.toolCall("lookup", { key: "alpha" }, { delayMs: held && !evicted ? HOLD_MS : 600 }),
+    HeraAgentTest.text("alpha=v", { delayMs: 600 }),
+  ]
+}
 
 const definition = (service: string) => ({
   service,
@@ -45,10 +58,12 @@ export class RunAgent extends Hera.agent<Env>({ ...definition("workerd-run-agent
   readonly incarnation = crypto.randomUUID().slice(0, 8)
 
   protected override createEgressUpstream(): HeraAgentUpstream {
-    return HeraAgentTest.script(SCRIPT)
+    return HeraAgentTest.script(script(this.ctx.storage.sql))
   }
 
-  start(operationId: string) {
+  start(operationId: string, hold = false) {
+    ensureTables(this.ctx.storage.sql)
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO fixture_cfg VALUES ('hold', ?)", hold ? "1" : "0")
     return this.submit({ operationId, prompt: "Call lookup with key alpha, then reply with the value." })
   }
 
@@ -57,7 +72,11 @@ export class RunAgent extends Hera.agent<Env>({ ...definition("workerd-run-agent
     return { status: outcome.status, text: outcome.text ?? null }
   }
 
-  evict(): void {
+  async evict(): Promise<void> {
+    ensureTables(this.ctx.storage.sql)
+    this.ctx.storage.sql.exec("INSERT INTO evictions VALUES (?)", Date.now())
+    // The row must be durable before the reset, or the next incarnation holds again.
+    await this.ctx.storage.sync()
     this.ctx.abort("forced eviction")
   }
 
@@ -112,7 +131,7 @@ export default {
       case "identity":
         return identity(() => stub.observe())
       case "start":
-        return Response.json(await stub.start(param("operation")))
+        return Response.json(await stub.start(param("operation"), param("hold") === "1"))
       case "wait":
         return Response.json(await stub.waitFor(param("operation"), param("session")))
       case "cancel":

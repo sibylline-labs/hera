@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
 import { ORG_A, ORG_B, targeted } from "../fixtures/ofrep"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * HeraFlags.ofrep on workerd: a Worker reads a flag per org through the real runtime's
@@ -26,13 +25,7 @@ let redirect: number | undefined
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "flags-worker.ts"), "--outdir", outDir, "--target", "browser", "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["flags-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "flags-worker.js"),

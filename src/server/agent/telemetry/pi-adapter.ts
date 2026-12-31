@@ -65,7 +65,7 @@ function start<T>(
   // export. A carrier crosses isolates, so it names only a span sure to export (a model request).
   const childParent = mayBeGenAi(options.name) ? span.spanId : parent.parent?.spanId
   const exported = isChatSpan(options.name) ? span.spanId : parent.exported
-  const pi = new PiSpan(parts, span, options.name, { parent: { traceId: span.traceId, spanId: childParent }, exported, conv })
+  const pi = new PiSpan(parts, span, options.name, { parent: { traceId: span.traceId, spanId: childParent }, exported, conv, run: parent.run })
   const end = (): void => {
     span.end()
     if (options.name === PHASE_SPAN) parts.onPhaseEnd?.()
@@ -181,7 +181,7 @@ class ExtractedParent implements TelemetryContext {
 export function makePiContext(options: Omit<Parts, "propagation">): TelemetryContext {
   const propagation: TelemetryPropagation = {
     inject(context): TelemetryCarrier | undefined {
-      return context instanceof PiSpan ? injectCarrier(context.span, context.scope.conv, context.scope.exported) : undefined
+      return context instanceof PiSpan ? injectCarrier(context.span, context.scope) : undefined
     },
     extract(carrier): TelemetryContext {
       const scope = extractCarrier(carrier)

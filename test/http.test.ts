@@ -128,47 +128,52 @@ describe("@sibylline-labs/hera/http — parseRetryAfter (RFC 9110 §10.2.3)", ()
 });
 
 describe("@sibylline-labs/hera/http — whole-exchange timeout, maxBytes streaming cap, and 429 RateLimitedError", () => {
+  // admits: boundary-io: a real node http server holds the connection open after the response head; only a live socket proves the one AbortController timer ends a mid-body hang as http-timeout (exit 124) and that the server sees the connection close.
   it("aborts the whole exchange when the server sends headers immediately and hangs mid-body stream", async () => {
-    let streamCancelledOnServer = false;
+    // The deadline is a real timer, so it is generous and the case proves it fired
+    // mid-body: `headersSeen` is set once the response head arrives, and the server's
+    // close is awaited as an event instead of read as a flag right after the abort.
+    // A slow runner can delay the head, but never turn this into a different case.
+    const TIMEOUT_MS = 1_000;
+    let resolveServerClosed!: () => void;
+    const serverClosed = new Promise<void>((resolve) => {
+      resolveServerClosed = resolve;
+    });
     const srv = await startTestServer((req, res) => {
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       res.write("partial-body-start:");
-      req.on("close", () => {
-        streamCancelledOnServer = true;
-      });
+      req.on("close", resolveServerClosed);
       // Intentionally never call res.end()
     });
 
-    const exit = await Effect.runPromiseExit(
-      HeraHttp.get(`${srv.url}/hang-after-headers`, {
-        timeoutMs: 80,
-      }),
-    );
-
-    expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure") {
-      const json = JSON.stringify(exit.cause);
-      expect(json).toContain("HeraHttpError");
-      expect(json).toContain("http-timeout");
-    }
+    let headersSeen = false;
+    const fetchObservingHead: typeof fetch = async (input, init) => {
+      const res = await fetch(input, init);
+      headersSeen = true;
+      return res;
+    };
 
     const flipped = await Effect.runPromise(
       Effect.flip(
         HeraHttp.get(`${srv.url}/hang-after-headers`, {
-          timeoutMs: 80,
+          timeoutMs: TIMEOUT_MS,
+          fetch: fetchObservingHead,
         }),
       ),
     );
+
+    expect(headersSeen).toBe(true);
     expect(HeraHttpError.is(flipped)).toBe(true);
     if (HeraHttpError.is(flipped)) {
+      expect(JSON.stringify(flipped)).toContain("HeraHttpError");
       expect(flipped.reason).toBe("Timeout");
       expect(flipped.slug).toBe("http-timeout");
-      expect(flipped.timeoutMs).toBe(80);
+      expect(flipped.timeoutMs).toBe(TIMEOUT_MS);
       const asEris = ErisError.fromHttpError(flipped);
       expect(asEris.exitCode).toBe(124);
       expect(asEris.slug).toBe("http-timeout");
     }
-    expect(streamCancelledOnServer).toBe(true);
+    await serverClosed;
   });
 
   it("enforces maxBytes on streaming responses by cancelling the stream early (fail and truncate modes)", async () => {

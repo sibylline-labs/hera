@@ -7,6 +7,33 @@ the version is 0.x, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- `startRun` on `HeraAgentTelemetry`, `run` on `submit` and on `invokeAgent`, and an `operationId` argument on `runTraceCarrier`: a `Hera.agent` run exports one tree, with `invoke_agent` as the root and the run's `chat` and `execute_tool` spans under it, across evictions. Start only a run you end with `invokeAgent({ run })`. A run you do not start exports as before ([guide](docs/guides/agent-telemetry.md#the-run-span)).
+- A `Hera.createWorker` door may be a map of named handlers, each with its own input and reply. `dispatch(door, { env, org, method }, input)` runs the one named, under the door's org rule and inside a span of its own name. A handler that is neither a function nor a map of functions now throws `TypeError` at construction, not on the first dispatch ([guide](docs/guides/v1-boundaries.md#a-door-with-several-methods)).
+- `Hera.createWorker` takes `durableObjectClients`, which lists the declared clients that only an owned Durable Object calls. They need no factory and are not in `ctx.clients`. A binding the service does not own, a client it does not declare, and a client that also has a factory do not compile and throw at construction ([guide](docs/guides/v1-boundaries.md#a-client-only-a-durable-object-calls-durableobjectclients)).
+- The subpath `@sibylline-labs/hera/config/positive-int`: `positiveInt` and `positiveSecondsMs` alone, from a file that imports nothing ([guide](docs/guides/schema-and-config.md#whole-number-env-values-heraconfigpositiveint-heraconfigpositivesecondsms)).
+- `onStart` on `runInteractive`: called once with the child's pid as soon as the child has started, with or without `ownGroup`, so a CLI can record the child while it runs. A callback that throws stops the child and its descendants, restores the terminal and fails the run with `runner-spawn-failed`, without carrying the thrown error. `HeraTest.runner` calls it too, with pid 4242 ([guide](docs/guides/cli-and-http.md#learning-the-childs-pid-while-it-runs-onstart)).
+- `ownGroup` on `runInteractive`: starts the child in a process group of its own, so that ending it also ends descendants whose parent has exited, for a CLI that wraps a build or a test run. The child keeps the CLI's stdin, stdout and stderr, and Ctrl-C and Ctrl-\ are passed on to it. `InteractiveSpec` is now an interface ([guide](docs/guides/cli-and-http.md#wrapping-a-build-or-a-test-run-owngroup)).
+- `runPool(items, worker, options?)` from the new subpath `@sibylline-labs/hera/cli/pool` (also `HeraCli.runPool`): a bounded pool over Promise workers, with the concurrency options of `forEachBounded`. The subpath loads no `effect`, so a CLI can import it at start-up ([guide](docs/guides/cli-and-http.md#a-pool-on-the-start-up-path-runpool)).
+- `signal` on `RunResult`: the name of the signal that ended a `run` or `runPromise` child ([guide](docs/guides/cli-and-http.md#2-subprocess-supervision--process-tree-termination-heraclirunner)).
+- `HeraSchema.openStruct(fields)` (also from `/schema`, `/core` and the root): a struct that keeps the string keys it does not declare under every decoder, while the structs around it and inside it still follow the caller ([guide](docs/guides/schema-and-config.md#open-structs-heraschemaopenstruct)).
+
+### Changed
+
+- `run` and `runPromise` answer `exitCode: 128 + n` for a child that signal `n` ended, where they answered 1: a SIGKILL is `137`. A timeout is still 124 and an interrupt 130. A caller that tests for exactly 1 has to change ([guide](docs/guides/cli-and-http.md#2-subprocess-supervision--process-tree-termination-heraclirunner)).
+
+### Fixed
+
+- A callback of a Hera Durable Object's `ctx.blockConcurrencyWhile` that rejects no longer sends its raw text to the caller and the runtime's exception record. Both get the fixed message of `HeraBoundaryDefect`, and one `hera.entry.defect` line has the class name and fingerprint. The platform still resets the object. A caller that matched the old text should read the line instead ([guide](docs/guides/durable-objects.md#a-blockconcurrencywhile-callback-that-rejects)).
+- The Durable Object guide says that a constructor that throws is not guarded: its raw message reaches the caller. It shows how to keep the text in ([guide](docs/guides/durable-objects.md#a-constructor-that-throws)).
+- A `HeraError`'s `cause`, and the `internal` fields and `cause` of a class made with `HeraError.define` or a code registry, no longer reach the caller when a Durable Object or `WorkerEntrypoint` method throws the error without `Hera.rpcMethod`. They still read on the instance (`error.reason`, `error.cause`, `error.internalFields`), but they are no longer own properties, so `Object.keys(error)` and `{ ...error }` leave them out ([errors](docs/ERRORS.md#errors-from-a-raw-stub-method)).
+- A `HeraHttpError`'s `cause`, `body` and `graphqlErrors`, and a `RateLimitedError`'s `body`, no longer reach the caller when a Durable Object or `WorkerEntrypoint` method throws the error without `Hera.rpcMethod`. They still read on the instance, and `JSON.stringify(error)` still writes them, but they are no longer own properties: `Object.keys(error)` and `{ ...error }` leave them out, and `"body" in error` is always true, so compare the value with `undefined` ([errors](docs/ERRORS.md#errors-from-a-raw-stub-method)).
+- A migration that fails while a Durable Object wakes is logged as `hera.entry.defect` with `entrypoint: "do.migrations"`, where nothing was logged before, and the `HeraMigrationError` its caller reads no longer carries SQLite's text in `reason` ([guide](docs/guides/durable-objects.md#lazy-storage-initialisation--legacy-ledgers)).
+- A promise handed to a Hera Durable Object's `ctx.waitUntil` that rejects no longer puts its raw text in the runtime's exception record. It is logged as `hera.worker.wait_until_rejected` with its class name, fingerprint and the object's log fields. An alert that counts those exceptions should read the line instead ([guide](docs/guides/telemetry.md#durable-object-entries-and-heraentry)).
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

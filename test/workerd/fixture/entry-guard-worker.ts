@@ -7,6 +7,8 @@ import { TenantDurableObject } from "../../../src/server/durable-object/index.js
 interface Env {
   readonly ORG: DurableObjectNamespace<ThrowingOrg>
   readonly AGENT: DurableObjectNamespace<ThrowingAgent>
+  readonly BLOCKED: DurableObjectNamespace<BlockedOrg>
+  readonly WAKING: DurableObjectNamespace<WakingOrg>
   readonly RAW: Service<typeof RawEntrypoint>
 }
 
@@ -38,6 +40,64 @@ export class ThrowingOrg extends TenantDurableObject.configure<Env>({ service: "
   arm(): Promise<void> {
     return this.ctx.storage.setAlarm(Date.now())
   }
+
+  background(): void {
+    this.ctx.waitUntil(Promise.reject(new AggregateError([], `background ${SECRET}`)))
+  }
+
+  async blocked(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      throw new BlockedCallError(`blocked ${SECRET}`)
+    })
+  }
+
+  blockedValue(): Promise<string> {
+    return this.ctx.blockConcurrencyWhile(async () => "blocked value")
+  }
+}
+
+class BlockedCallError extends Error {
+  override readonly name = "BlockedCallError"
+}
+
+class BlockedConstructorError extends Error {
+  override readonly name = "BlockedConstructorError"
+}
+
+/** Its subclass constructor blocks on a callback that rejects. */
+export class BlockedOrg extends TenantDurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env, { service: "entry-guard-blocked" })
+    void ctx.blockConcurrencyWhile(async () => {
+      throw new BlockedConstructorError(`constructor ${SECRET}`)
+    })
+  }
+
+  ping(): string {
+    return "pong"
+  }
+}
+
+/** A fresh object holds no ledger, so it constructs; once `seed` wrote one, every wake runs the bad migration. */
+export class WakingOrg extends TenantDurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env, {
+      service: "entry-guard-waking",
+      migrations: [{ version: 1, name: "001_seed", sql: "INSERT INTO private_wake_table VALUES (1)" }],
+    })
+  }
+
+  seed(): void {
+    this.ctx.storage.sql.exec("CREATE TABLE _hera_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)")
+  }
+
+  reset(): void {
+    this.ctx.abort("reset")
+  }
+
+  ping(): string {
+    return "pong"
+  }
 }
 
 /** An agent host whose Lifecycle cannot start, so `Lifecycle.alarm` itself rejects with raw text. */
@@ -67,6 +127,16 @@ export class RawEntrypoint extends WorkerEntrypoint<Env> {
 
 const NAME = "org:01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
+/** What a stub's caller reads of a rejection, the error's own properties included. */
+const readRejection = (call: Promise<unknown>): Promise<unknown> =>
+  call.then(
+    (value) => ({ value }),
+    (error: Error) => ({
+      rejected: String(error),
+      own: Object.fromEntries(Object.getOwnPropertyNames(error).map((key) => [key, String(Reflect.get(error, key))])),
+    })
+  )
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     switch (new URL(request.url).pathname) {
@@ -74,6 +144,22 @@ export default {
         return Response.json(await env.ORG.getByName(NAME).arm())
       case "/agent-alarm":
         return Response.json(await env.AGENT.getByName(NAME).arm())
+      case "/wait-until":
+        return Response.json((await env.ORG.getByName(NAME).background()) ?? null)
+      case "/blocked":
+        return Response.json([
+          await readRejection(env.ORG.getByName(NAME).blocked()),
+          await readRejection(env.ORG.getByName(NAME).blockedValue()),
+        ])
+      case "/blocked-constructor":
+        return Response.json([await readRejection(env.BLOCKED.getByName(NAME).ping())])
+      case "/wake":
+        await env.WAKING.getByName(NAME).seed()
+        await env.WAKING.getByName(NAME).reset().catch(() => undefined)
+        return Response.json([
+          await readRejection(env.WAKING.getByName(NAME).ping()),
+          await readRejection(env.WAKING.getByName(NAME).ping()),
+        ])
       case "/method":
         return Response.json({ rejected: await env.RAW.apply().catch((error: unknown) => String(error)) })
       default:

@@ -1,7 +1,7 @@
 // A Worker wired from a published-package `defineService` spec, as a consumer's `src/index.ts` is.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers"
 import * as Effect from "effect/Effect"
-import { defineArchetype, defineDoor, defineDurableObject, defineService, defineTenant } from "@sibylline-labs/pragma/contracts"
+import { defineArchetype, defineClient, defineDoor, defineDurableObject, defineService, defineTenant } from "@sibylline-labs/pragma/contracts"
 import { constantTimeEqual, createWorker, Hera, HeraError, type HeraDoorContext, type HeraRpcResult, type HeraVerifiedOrg, type OrgId } from "../../../src/index.js"
 import { verifier } from "../../../src/server/v1/index.js"
 
@@ -11,7 +11,23 @@ export class OrdersTenant extends DurableObject {
   }
 }
 
+/** The service the store below calls. */
+export class LedgerEntrypoint extends WorkerEntrypoint {
+  total(id: string): Promise<HeraRpcResult<string>> {
+    return Hera.rpcMethod({ name: "total", service: "ledger", handler: () => Effect.succeed(`total:${id}`) })()
+  }
+}
+
+/** The one caller of the `ledger` client. */
+export class VaultStore extends DurableObject<Env> {
+  total(id: string): Promise<HeraRpcResult<string>> {
+    return Hera.rpcMethod({ name: "total", service: "vault", handler: () => Hera.rpcClient(this.env.LEDGER).total(id) })()
+  }
+}
+
 interface Env {
+  readonly VaultStore: DurableObjectNamespace<VaultStore>
+  readonly LEDGER: Service<LedgerEntrypoint>
   readonly OrdersTenant: DurableObjectNamespace<OrdersTenant>
   readonly ForeignTenant: DurableObjectNamespace<OrdersTenant>
   readonly CALLER_KEY: string
@@ -107,6 +123,50 @@ export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
       name: "forwarded",
       service: "orders",
       handler: () => orders.dispatch("rpc", { env: this.env, org: orgId as HeraVerifiedOrg }, "OrdersTenant"),
+    })()
+  }
+}
+
+const vault = createWorker<Env>()(
+  defineService("acme-vault", {
+    archetype: service.archetype,
+    tenant: service.tenant!,
+    owns: { durableObjects: [defineDurableObject({ binding: "VaultStore", className: "VaultStore", jurisdiction: "us" })] },
+    doors: { rpc: defineDoor({ door: "srn:door:acme-vault/rpc", accepts: [] }) },
+    clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
+  }),
+  {
+    rpc: {
+      total: (ctx, id: string) =>
+        Hera.fn("vault.total")(function* () {
+          return yield* Hera.rpcClient(yield* ctx.tenantDo("VaultStore")).total(id)
+        })(),
+      clients: (ctx) => Effect.succeed(Object.keys(ctx.clients)),
+    },
+  },
+  { durableObjectClients: { VaultStore: ["ledger"] } }
+)
+
+/** A door with several methods, whose Durable Object makes the Worker's one outbound call. */
+export class VaultEntrypoint extends WorkerEntrypoint<Env> {
+  ask(key: string, method: "total" | "clients", id: string): Promise<HeraRpcResult<string | Array<string>>> {
+    const { env } = this
+    return Hera.rpcMethod({
+      name: "ask",
+      service: "vault",
+      handler: Hera.fn("vault.entry")(function* () {
+        const org = yield* callerOrg(env, key)
+        return yield* vault.dispatch("rpc", { env, org, method }, id)
+      }),
+    })()
+  }
+
+  /** The same door asked with no org, with the compile error silenced. */
+  orgless(): Promise<HeraRpcResult<string>> {
+    return Hera.rpcMethod({
+      name: "orgless",
+      service: "vault",
+      handler: () => vault.dispatch("rpc", { env: this.env, org: null as unknown as HeraVerifiedOrg, method: "total" }, "a"),
     })()
   }
 }

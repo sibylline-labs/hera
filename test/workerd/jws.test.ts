@@ -1,10 +1,9 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 import { freshKey, verifyWithNode } from "../fixtures/p256-keyring.js"
 import { freshEcPem, freshRsa, verifyRs256 } from "../fixtures/rsa-pem.js"
+import { bundleWorkerFixtures } from "./bundle"
 
 /** HeraJws on workerd: signed by the runtime's WebCrypto, verified here by `node:crypto`. */
 const repoRoot = join(import.meta.dirname, "..", "..")
@@ -25,13 +24,7 @@ async function start(bindings: Record<string, string>): Promise<Miniflare> {
 }
 
 beforeAll(() => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "jws-worker.ts"), "--outdir", outDir, "--target", "browser", "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["jws-worker.ts"], outDir)
 }, 30_000)
 
 afterAll(async () => {

@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * `hera.sql_hot_query` on workerd's own SQLite cursor. The node harness reports a statement's
@@ -16,24 +15,7 @@ const orgName = "org:01ARZ3NDEKTSV4RRFFQ69G5FAV"
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "sql-cost-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["sql-cost-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "sql-cost-worker.js"),

@@ -115,9 +115,11 @@ console.log("RESULT " + JSON.stringify(result))${look}`
   const cases: ReadonlyArray<{
     readonly name: string
     readonly child: readonly [cmd: string, ...args: string[]]
+    readonly ownGroup?: true
     readonly cli?: string
     readonly action?: string
     readonly result?: unknown
+    readonly out?: string
     readonly exit: number
   }> = [
     {
@@ -145,6 +147,29 @@ console.log("RESULT " + JSON.stringify(result))${look}`
       result: { exitCode: 5 },
       exit: 0
     },
+    {
+      name: "a child in its own group reads what is typed",
+      child: ["sh", "-c", `${READY}; stty -echo; read line; stty raw; [ "$line" = typed ] && exit 7`],
+      ownGroup: true,
+      action: "type",
+      result: { exitCode: 7 },
+      exit: 0
+    },
+    {
+      name: "Ctrl-C, passed on once to a child in its own group",
+      child: ["sh", "-c", `n=0; trap 'n=$((n+1))' INT; stty -echo; ${READY}; while [ $n = 0 ]; do sleep 0.1; done; sleep 0.5; exit $((n+4))`],
+      ownGroup: true,
+      action: "ctrl-c",
+      result: { exitCode: 5 },
+      exit: 0
+    },
+    {
+      name: "SIGTERM to the CLI of a child in its own group",
+      child: ["sh", "-c", `${RAW} exec sleep 60`],
+      ownGroup: true,
+      action: "SIGTERM",
+      exit: 143
+    },
     { name: "SIGTERM to the CLI", child: ["sh", "-c", `${RAW} exec sleep 60`], action: "SIGTERM", exit: 143 },
     { name: "SIGHUP to the CLI", child: ["sh", "-c", `${RAW} exec sleep 60`], action: "SIGHUP", exit: 129 },
     {
@@ -163,6 +188,35 @@ await Effect.runPromise(Fiber.interrupt(fiber))${look}`,
       exit: 0
     },
     {
+      name: "onStart throws",
+      child: ["sh", "-c", `${RAW} exec sleep 60`],
+      cli: `
+// The callback waits so that the child has taken the terminal before it throws.
+spec.onStart = () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700)
+  throw new Error("secret-detail")
+}
+const failed = await Effect.runPromise(Effect.flip(defaultRunner.runInteractive(spec)))
+console.log("FAILED " + failed.slug + " " + JSON.stringify(failed).includes("secret-detail"))${look}`,
+      out: "FAILED runner-spawn-failed false",
+      exit: 0
+    },
+    {
+      name: "onStart throws, in its own group",
+      child: ["sh", "-c", `${RAW} exec sleep 60`],
+      ownGroup: true,
+      cli: `
+// The callback waits so that the child has taken the terminal before it throws.
+spec.onStart = () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700)
+  throw new Error("secret-detail")
+}
+const failed = await Effect.runPromise(Effect.flip(defaultRunner.runInteractive(spec)))
+console.log("FAILED " + failed.slug + " " + JSON.stringify(failed).includes("secret-detail"))${look}`,
+      out: "FAILED runner-spawn-failed false",
+      exit: 0
+    },
+    {
       name: "the CLI calls process.exit",
       child: ["sh", "-c", `${RAW} : > "$MARK"; exec sleep 60`],
       cli: `
@@ -174,16 +228,17 @@ process.exit(9)`,
   ]
 
   // admits: boundary-io: terminal modes, the foreground group and signal delivery are kernel state.
-  test.each(cases)("the terminal comes back: $name", async ({ name, child, cli, action, result, exit }) => {
+  test.each(cases)("the terminal comes back: $name", async ({ name, child, ownGroup, cli, action, result, out: expectedOut, exit }) => {
     const slug = name.replace(/\W+/g, "-")
     const [cmd, ...args] = child
     const file = writeCli(
       slug,
-      `const spec = ${JSON.stringify({ cmd, args, killGraceMs: 300 })}
+      `const spec = ${JSON.stringify({ cmd, args, ownGroup, killGraceMs: 300 })}
 ${cli ?? report}`
     )
     const out = onTerminal(file, { PTY_ACTION: action ?? "", MARK: path.join(dir, `${slug}.mark`) })
     expect(out).toContain(`EXIT ${exit}`)
+    if (expectedOut !== undefined) expect(out).toContain(expectedOut)
     const reported = /RESULT (\{.*?\})/.exec(out)?.[1]
     expect(reported === undefined ? undefined : JSON.parse(reported)).toEqual(result)
     const modes = [...out.matchAll(/MODES (.*)/g)]
@@ -382,5 +437,18 @@ describe("HeraTest.runner", () => {
     expect(fake.runs).toEqual([{ cmd: "git" }])
     expect(fake.detached).toEqual([{ cmd: "eris", args: ["warm"] }])
     expect(fake.interactive).toEqual([{ cmd: "gcloud" }])
+  })
+
+  // admits: integration: a verb under test must see the same onStart contract as the live runner.
+  test("calls onStart with a pid, and fails like the live runner when it throws", async () => {
+    const fake = HeraTest.runner()
+    const pids: number[] = []
+    const ok = Runner.runInteractive({ cmd: "make", onStart: (pid) => void pids.push(pid) })
+    await Effect.runPromise(Effect.provide(ok, Runner.layer(fake.runner)))
+    expect(pids).toEqual([4_242])
+    const bad = Runner.runInteractive({ cmd: "make", onStart: () => { throw new Error("secret-detail") } })
+    const failed = await Effect.runPromise(Effect.flip(Effect.provide(bad, Runner.layer(fake.runner))))
+    expect(ErisError.is(failed) && failed.slug).toBe("runner-spawn-failed")
+    expect(JSON.stringify(failed)).not.toContain("secret-detail")
   })
 })

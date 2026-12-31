@@ -417,8 +417,8 @@ export class OrdersEntrypoint extends WorkerEntrypoint<Env> {
 export default orders;
 ```
 
-- **Handlers** have one key per door in the spec. A missing key and an extra key do not compile, and throw `TypeError` at construction for a caller TypeScript did not check. Annotate a handler's `input`; the spec does not state its type.
-- **`ctx.clients`** has exactly the clients in the spec. `options.clients` holds one factory for each, and is required when the spec declares any. Annotate the factory's `env`, or TypeScript types the bag before it has read the factories. A client is built when a handler first reads it, once per dispatch.
+- **Handlers** have one key per door in the spec. A missing key and an extra key do not compile, and throw `TypeError` at construction for a caller TypeScript did not check. Annotate a handler's `input`; the spec does not state its type. A door that callers reach through several methods takes [a map of handlers](#a-door-with-several-methods).
+- **`ctx.clients`** has exactly the clients in the spec. `options.clients` holds one factory for each, and is required when the spec declares any. A client that only a Durable Object calls [takes none](#a-client-only-a-durable-object-calls-durableobjectclients). Annotate the factory's `env`, or TypeScript types the bag before it has read the factories. A client is built when a handler first reads it, once per dispatch.
 - **`ctx.tenantDo(binding)`** answers the stub of `org:<OrgId>`, in the jurisdiction the spec declares. It takes only a namespace of `Env`, and refuses at run time a binding the spec does not own (`forbidden`), a service whose tenant key pattern is not `org:<ulid>` (`forbidden`), and an owned binding that `env` lacks (`durable_object_unavailable`). See [ERRORS](../ERRORS.md#service-worker-codes-heracreateworker).
 - **`org`** is a `HeraVerifiedOrg`: proof that this Worker verified who is calling. An `OrgId` does not compile, and is refused at run time (`invalid_subject`) before the handler runs, because its format says nothing about who sent it. The same goes for an object literal, a spread, a cast and a structured clone. A proof does not cross RPC or a queue, so each Worker verifies its own caller. The handler reads the plain `OrgId` as `ctx.org`. There are two ways to get a proof:
   - `Hera.verifiedOrg(verifier(...))` answers one when the verifier succeeds. The verifier's payload carries the `orgId` it read from the credential it checked. Never copy an `orgId` the caller sent beside the credential.
@@ -434,6 +434,47 @@ export default orders;
 - **`dispatch`** answers an Effect. Run it inside `Hera.rpcMethod` or a Hera route, which own the promise boundary, the wire envelope and telemetry.
 - **A streaming reply**: a `"public"` door's handler may answer a `Response` whose body is still being written, such as `text/event-stream`. `dispatch` hands it back untouched, and a Hera route delivers it chunk by chunk. Do not return one across a service binding's RPC ([which reply to use](workers-and-routes.md#streaming-from-a-public-door)).
 - **The default export** answers 404 on `fetch`, for a Worker reached only through its bindings. A Worker with a public door exports `Hera.worker({ fetch }, { service })` with its own router.
+
+### A Door With Several Methods
+
+One door often admits its caller to several operations. Give it a map of named handlers, and name the method in the invocation:
+
+```ts no-check
+// apps/tickets/src/index.ts
+const tickets = Hera.createWorker<Env>()(service, {
+  desk: {
+    issue: (ctx, order: Order) => issue(ctx, order),
+    verify: (ctx, barcode: string) => verify(ctx, barcode),
+  },
+  sweep: (ctx) => sweep(ctx.env),
+});
+
+tickets.dispatch("desk", { env, org, method: "verify" }, barcode);
+tickets.dispatch("sweep", { env, org: null });
+```
+
+- Each method has its own input and reply, and `dispatch` types both from the name. A door with methods needs one named, and a door with a single handler takes none.
+- The org rule belongs to the door. Every method of it needs the same proof, and no method can opt out.
+- A name the door does not have answers `not_found` before any handler runs. An empty map, or a member that is not a function, throws `TypeError` at construction.
+- The span is `<service>.<door>.<method>` and covers the whole operation. A door that answers a record of functions ends its span before the caller runs one.
+- TypeScript infers `ctx` in each method. The exception is a method named like a member of every function, such as `call`: annotate its `ctx` as `HeraDoorContext<Env, Clients>`.
+
+### A Client Only a Durable Object Calls (`durableObjectClients`)
+
+`pragma.ts` declares every client of the service, including one that only its Durable Object calls. The Worker has no use for that client, so list it under the binding of the object that calls it:
+
+```ts no-check
+// apps/tickets/src/worker.ts
+const worker = Hera.createWorker<Env>()(service, handlers, {
+  clients: { mail: (env: Env) => Hera.rpcClient(env.MAIL) },
+  durableObjectClients: { TicketLedger: ["payments", "signing"] },
+});
+```
+
+- A listed client takes no factory and is not in `ctx.clients`. Every other declared client still needs a factory. When all are listed, leave `clients` out.
+- The binding must be one the spec owns, and each client one it declares. Anything else does not compile and throws `TypeError` at construction, as does a client that is listed and also has a factory.
+- Write the lists inline or `as const`. A list whose length TypeScript does not know, or an option that may be `undefined`, exempts nothing.
+- The option passes nothing to the object, which builds the client from its own `env`. `pragma lint` still reports a listed client that no source calls (`arch-declaration-stale`).
 
 ### A Worker With No Org (`singleTenant`)
 

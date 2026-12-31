@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * Hera's composite pass as an `agents` `Lifecycle` host job, observed on workerd. A
@@ -28,26 +27,7 @@ type Observed = {
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "lifecycle-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-      "--external",
-      "node:*",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["lifecycle-worker.ts"], outDir, { external: ["node:*"] })
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "lifecycle-worker.js"),

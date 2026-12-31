@@ -51,6 +51,8 @@ beforeAll(async () => {
         durableObjects: {
           ORG: { className: "ThrowingOrg", useSQLite: true },
           AGENT: { className: "ThrowingAgent", useSQLite: true },
+          BLOCKED: { className: "BlockedOrg", useSQLite: true },
+          WAKING: { className: "WakingOrg", useSQLite: true },
         },
         serviceBindings: { RAW: { name: "guarded", entrypoint: "RawEntrypoint" } },
         tails: ["tail"],
@@ -141,6 +143,47 @@ test("a raw entrypoint method under entry rejects with fixed text", async () => 
   expect(rejected).toContain(FIXED)
   expect(JSON.stringify((await defects("URIError"))[0]?.logs)).toContain("rpc.apply")
 })
+
+// admits: boundary-io: only the runtime writes the exception record of a rejected `ctx.waitUntil`
+test("a rejected ctx.waitUntil leaves one scrubbed line and no exception", async () => {
+  await mf!.dispatchFetch("http://guarded/wait-until")
+  const [seen] = await defects("AggregateError")
+  expect(seen?.exceptions).toEqual([])
+  expect(seen?.logs).toHaveLength(1)
+  expect(JSON.stringify(seen?.logs)).toContain("hera.worker.wait_until_rejected")
+})
+
+// admits: boundary-io: only the runtime resets the object, records the exception and picks the error its caller reads
+test("a rejected ctx.blockConcurrencyWhile sends fixed text to the runtime and the caller", async () => {
+  const [rejection, next] = (await (await mf!.dispatchFetch("http://guarded/blocked")).json()) as ReadonlyArray<unknown>
+  const constructed = await (await mf!.dispatchFetch("http://guarded/blocked-constructor")).text()
+  expect(JSON.stringify(rejection)).toContain(FIXED)
+  expect(constructed).toContain(FIXED)
+  expect(JSON.stringify([rejection, constructed])).not.toContain(SECRET)
+  // The reset object is built again, and a callback's value comes back.
+  expect(next).toEqual({ value: "blocked value" })
+  for (const name of ["BlockedCallError", "BlockedConstructorError"]) {
+    const [seen] = await defects(name)
+    expect(seen?.exceptions).toEqual([expect.stringContaining(FIXED)])
+    expect(seen?.logs).toHaveLength(1)
+    expect(JSON.stringify(seen?.logs)).toContain("do.blockConcurrencyWhile")
+  }
+}, 20_000)
+
+// admits: boundary-io: only workerd copies the own properties of a constructor's error to the stub's caller
+test("a migration that fails on wake keeps SQLite's text in the object", async () => {
+  const rejections = await (await mf!.dispatchFetch("http://guarded/wake")).json()
+  const failed = {
+    rejected: "HeraMigrationError: Durable Object SQLite migration failed",
+    own: expect.objectContaining({ migrationName: "001_seed" }),
+  }
+  expect(rejections).toEqual([failed, failed])
+  expect(JSON.stringify(rejections)).not.toContain("private_wake_table")
+  const seen = await defects("HeraMigrationError", 2)
+  expect(seen.map((s) => [s.exceptions.length, s.logs.length])).toEqual([[0, 1], [0, 1]])
+  expect(JSON.stringify(seen)).toContain("do.migrations")
+  expect(JSON.stringify(seen)).not.toContain("private_wake_table")
+}, 20_000)
 
 // admits: boundary-io: any raw text the cases above did not look for, in every record of the run
 test("no record of the run holds the raw text", () => {

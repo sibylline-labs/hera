@@ -1,11 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { constants } from "node:os";
 import { setImmediate, setTimeout } from "node:timers/promises";
+import { exitStatus } from "./exit-status.js";
 import { onProcessExit, onProcessSignal } from "./process-events.js";
 import {
+  USE_PROCESS_GROUP,
   interruptTrackedSubtree,
   rearmLiveChildren,
   releaseSignalHandlers,
+  signalProcessGroup,
   signalTrackedSubtree,
   terminateAllLiveChildren,
 } from "./process-group.js";
@@ -16,10 +18,11 @@ import {
   POST_SIGKILL_REAP_WAIT_MS,
   buildChildEnv,
 } from "./spawn.js";
+import { StartCallbackError } from "./start-callback.js";
 import { captureTerminal } from "./terminal.js";
 import type { InteractiveResult, InteractiveSpec } from "./types.js";
 
-/** Sent by the terminal to the whole foreground group, so the child already has them. */
+/** Sent by the terminal to its foreground group: a child in this process's group already has them. */
 const CHILD_SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGQUIT"];
 /** Aimed at this process: they stop the child first, then this process. */
 const OWN_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
@@ -28,7 +31,9 @@ const CHILD_SIGNAL_GRACE_MS = 100;
 
 /**
  * Runs `spec` on this process's own stdio, with no capture and no deadline. The child stays in this
- * process's group, which keeps it in the terminal's foreground. However it ends, and when this
+ * process's group, which keeps it in the terminal's foreground, unless `spec.ownGroup` is set. A child
+ * in a session of its own is outside the terminal's job control: it reads and writes the terminal
+ * without being stopped, and gets none of the terminal's signals. However it ends, and when this
  * process is interrupted, signalled or calls `process.exit`, the terminal is restored to the state
  * it had before the child started. Rejects when the child cannot be started.
  */
@@ -36,18 +41,21 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
   readonly promise: Promise<InteractiveResult>;
   readonly interrupt: () => Promise<void>;
 } {
+  const ownGroup = spec.ownGroup === true && USE_PROCESS_GROUP;
   let stop = (): Promise<void> => Promise.resolve();
+  let passOn = (_sig: NodeJS.Signals): void => {};
 
   const promise = new Promise<InteractiveResult>((resolve, reject) => {
     const restoreTerminal = captureTerminal();
     const listeners = new Map<NodeJS.Signals, () => void>();
     let stopping: Promise<unknown> | undefined;
     let received: NodeJS.Signals | undefined;
+    let startFailed = false;
     const removeListeners = (): void => {
       for (const [sig, listener] of listeners) process.removeListener(sig, listener);
     };
 
-    for (const sig of CHILD_SIGNALS) listeners.set(sig, () => {});
+    for (const sig of CHILD_SIGNALS) listeners.set(sig, () => passOn(sig));
     for (const sig of OWN_SIGNALS) {
       listeners.set(sig, () => {
         received ??= sig;
@@ -64,6 +72,7 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
       proc = spawn(spec.cmd, [...(spec.args ?? [])], {
         cwd: spec.cwd,
         env: buildChildEnv(spec.env),
+        detached: ownGroup,
         stdio: "inherit",
       });
     } catch (err) {
@@ -73,6 +82,8 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
     }
     const pids = new Set<number>(proc.pid === undefined ? [] : [proc.pid]);
     const pgids = new Set<number>();
+    const { pid } = proc;
+    if (ownGroup && pid !== undefined) passOn = (sig) => signalProcessGroup(pid, sig);
 
     stop = async () => {
       stopping ??= interruptTrackedSubtree(
@@ -106,6 +117,16 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
 
     onProcessExit(onExit);
 
+    // Armed before the callback runs: a signal that lands in it, or a throw from it, ends the child.
+    if (pid !== undefined && spec.onStart !== undefined) {
+      try {
+        spec.onStart(pid);
+      } catch {
+        startFailed = true;
+        void stop();
+      }
+    }
+
     proc.on("error", (err) => {
       if (proc.pid !== undefined) return;
       release();
@@ -117,14 +138,14 @@ export function executeInteractiveChild(spec: InteractiveSpec): {
       await stopping;
       // This process may handle the child's exit before the terminal signal that caused it, so the
       // listeners stay for the grace window. The turn after it polls a signal that came in during it.
-      await setTimeout(CHILD_SIGNAL_GRACE_MS);
-      await setImmediate();
+      // The terminal sends an `ownGroup` child nothing, so a signal still on its way is not the child's.
+      if (!ownGroup) {
+        await setTimeout(CHILD_SIGNAL_GRACE_MS);
+        await setImmediate();
+      }
       release();
-      resolve(
-        signal === null
-          ? { exitCode: code ?? 1 }
-          : { exitCode: 128 + constants.signals[signal], signal },
-      );
+      if (startFailed) reject(new StartCallbackError());
+      else resolve(exitStatus(code, signal));
     });
   });
 

@@ -21,6 +21,7 @@ export * from "./errors/index.js";
 export * from "./manifest/index.js";
 export * from "./fs/index.js";
 export * from "./process/index.js";
+export * from "./pool/index.js";
 export * from "./runtime/index.js";
 export * from "./hal/index.js";
 export { HeraCli } from "./hera-cli.js";

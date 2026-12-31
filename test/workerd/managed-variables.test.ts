@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * HeraConfig.managedVariables on workerd: a Worker reads a variable through the real runtime's
@@ -17,13 +16,7 @@ let redirect: number | undefined
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "managed-variables-worker.ts"), "--outdir", outDir, "--target", "browser", "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["managed-variables-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "managed-variables-worker.js"),

@@ -1,7 +1,7 @@
 import type { SpanAttributes, TelemetryCarrier, TelemetryContext } from "@earendil-works/pi-telemetry"
 import { type ResolvedTelemetryConfig, resolveTelemetryConfig } from "../../../core/telemetry/config.js"
 import { GITLEAKS_SHAPES } from "../../../core/logger/gitleaks.js"
-import { extractCarrier } from "./carrier.js"
+import { extractCarrier, mintRunCarrier } from "./carrier.js"
 import { capText } from "./genai-content.js"
 import { makePiContext, toAttributes } from "./pi-adapter.js"
 import { makePipeline, type Pipeline } from "./pipeline.js"
@@ -26,14 +26,25 @@ export interface InvokeAgentInput {
   readonly startMs: number
   readonly endMs: number
   readonly error?: { readonly name: string; readonly message: string } | undefined
-  /** A carrier from `context.propagation.inject`, to parent the run under an earlier span. */
+  /** A carrier from `context.propagation.inject`, to parent the run under an earlier span. Unread with a started `run`. */
   readonly parent?: TelemetryCarrier | undefined
+  /**
+   * The run this span ends: `startRun`'s carrier, or one Pi stored for the run. The span takes the id
+   * and parent minted at the start, so end each run once. A carrier of a run nobody started is a `parent`.
+   */
+  readonly run?: TelemetryCarrier | undefined
 }
 
 export interface HeraAgentTelemetry {
   /** Pass to Pi as its telemetry context. */
   readonly context: TelemetryContext
   readonly conversationId: (piConversation: string | number) => string
+  /**
+   * Mints a run's `invoke_agent` span before the run's first span opens, so `chat` and `execute_tool` can
+   * parent under it. Answers a carrier of strings: pass it to the host's `submit({ run })`, and end the run
+   * with `invokeAgent({ run })`. Nothing exports until then, so start only a run you will end.
+   */
+  readonly startRun: (options?: { readonly parent?: TelemetryCarrier | undefined }) => TelemetryCarrier
   readonly invokeAgent: (input: InvokeAgentInput) => void
   /** Export what has ended; call it, via `waitUntil`, at the end of each request and alarm. */
   readonly flush: () => Promise<void>
@@ -111,12 +122,16 @@ function makeWithPhaseHook(options: HeraAgentTelemetryOptions, onPhaseEnd?: (() 
       ...(onPhaseEnd === undefined ? {} : { onPhaseEnd }),
     }),
     conversationId,
+    startRun: (start) => mintRunCarrier(extractCarrier(start?.parent)),
     invokeAgent(input) {
       const content = options.contentExport === true
-      const parent = extractCarrier(input.parent)
+      const scope = extractCarrier(input.run)
+      const started = scope?.run
+      const parent = (scope ?? extractCarrier(input.parent))?.parent
       const span = open({
         name: `invoke_agent ${input.agent}`,
-        parent: parent?.parent,
+        spanId: started?.spanId,
+        parent: parent && started ? { traceId: parent.traceId, spanId: started.parentSpanId } : parent,
         startMs: input.startMs,
         attributes: toAttributes({
           "gen_ai.operation.name": "invoke_agent",

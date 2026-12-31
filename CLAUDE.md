@@ -36,7 +36,7 @@ src/
 │   ├── mcp/                 # @sibylline-labs/hera/mcp: HeraMcp.serve (sessionless MCP over Effect's request-scoped server, older handshakes answered without a session), HeraMcp.Call, HeraMcp.refusal; imports `effect/ai`, so never in a barrel
 │   ├── ambient/             # @sibylline-labs/hera/ambient: HeraAmbient.burstWindow (dedup, bursts, lease-and-purge), HeraAmbient.permit (posture, budgets, proposals, backoff), HeraAmbient.params (closed 0-100 settings, prompt block, tool contracts), Ambient* pipeline types
 │   ├── durable-object/      # TenantDurableObject, KeyedDurableObject, base-do, door-storage (non-creating doors, `storageCreation`), key-codec, jobs/, naming, migrations/runner, outbox/ (drainer, store, schema, state-*: the latest-state outbox), operations/ (keyed durable operations: store, attempt, memo), cache/ (HeraDurableCache: the SQLite tier behind HeraCache), socket/ (HeraDurableSocket: hibernating WebSockets, attachment, inbound allowlist, replay log), run-due (the bounded due-row loop), sql/sync-tx
-│   ├── service/             # Hera.createWorker: a Worker wired from its Pragma 2.0 `defineService` spec (exact doors, declared clients, owned tenant DOs); `dispatch` takes a HeraVerifiedOrg from Hera.verifiedOrg(verifier) or an authed route's ctx.verifiedOrg, never an OrgId
+│   ├── service/             # Hera.createWorker: a Worker wired from its Pragma 2.0 `defineService` spec (exact doors with one handler or a map of methods, declared clients, `durableObjectClients` only an owned DO calls, owned tenant DOs); `dispatch` takes a HeraVerifiedOrg from Hera.verifiedOrg(verifier) or an authed route's ctx.verifiedOrg, never an OrgId
 │   ├── worker/              # Hera.worker guard (fetch/queue/scheduled + waitUntil), Hera.entry and the Durable Object entry guard, HeraBoundaryDefect
 │   ├── routes/              # publicRoute, authedRoute, tenantRoute, headers, body, response, bffPassthrough (a portal's pass-through over a service binding: the reply unchanged, 503 when it fails)
 │   ├── rpc/                 # rpcMethod, rpcClient, envelope
@@ -44,6 +44,7 @@ src/
 ├── cli/                     # Plane 3: Runtime-neutral CLI plane (@sibylline-labs/hera/cli)
 │   ├── errors/              # ErisError (exit codes 1/2/3/124), failure-block, scrubber
 │   ├── manifest/            # @sibylline-labs/hera/cli/manifest: pure verb/group/plugin specs → routing, strict argv, help, eris-help/1, docs, bash/zsh completion (imports only siblings)
+│   ├── pool/                # @sibylline-labs/hera/cli/pool: runPool (bounded pool over Promise workers) and the pool limits; reaches no package, for a CLI's start-up path
 │   ├── runtime/             # HeraCli.verb (optional `authority` guard), HeraCli.program (runs a manifest), handler/hook, HeraCliCtx, bounded concurrency pool (forEachBounded)
 │   ├── process/             # Runner subprocess supervisor, process tree snapshot & SIGTERM->SIGKILL escalation, detached and interactive (terminal hand-off) spawn modes
 │   ├── fs/                  # writeFileAtomic, AtomicPairWriter (atomic env-file set), swapDirAtomic (whole directory) & PID-aware DirLock
@@ -99,6 +100,7 @@ src/
 5. **Documentation Parity**:
    - Any new public export or subpath must update `README.md`, `docs/README.md`, and the corresponding guide under `docs/guides/`.
    - `test/hygiene/repo-layout.test.ts` verifies that all required docs exist and every relative markdown link resolves.
+   - A changelog entry is a new file `changelog.d/<slug>.<category>.md`, never a line in `CHANGELOG.md` (`test/hygiene/changelog.test.ts`).
 6. **Public Tree**:
    - The public tree is `git archive <ref>`: every tracked file except the `export-ignore` paths in `.gitattributes` (write them in the `/dir/**` form). Shipped files carry no tracker key (`ABC-123` shape outside public standards), no private register label (`PRD-…`, `NFR-…`), no private-org URL and no internal product name. Provenance belongs in the tracker and the PR, not in code prose.
    - `test/hygiene/public-tree.test.ts` scans every shipped file and prints `path:line [rule]`. Internal names and private tracker prefixes are held as SHA-256 digests; add one with `printf '%s' <name> | shasum -a 256`.

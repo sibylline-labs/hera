@@ -19,6 +19,18 @@ const ensureTables = (sql: SqlStorage) => {
   sql.exec("CREATE TABLE IF NOT EXISTS side_effects (call_id TEXT PRIMARY KEY, at INTEGER NOT NULL)")
   sql.exec("CREATE TABLE IF NOT EXISTS tool_ops (session TEXT NOT NULL, call_id TEXT NOT NULL, operation_id TEXT)")
   sql.exec("CREATE TABLE IF NOT EXISTS fixture_cfg (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+  sql.exec("CREATE TABLE IF NOT EXISTS evictions (at INTEGER NOT NULL)")
+}
+
+/** Long enough that only an eviction ends a held step. */
+const HOLD_MS = 30_000
+
+const evictionsSoFar = (sql: SqlStorage) => Number(sql.exec("SELECT count(*) AS n FROM evictions").toArray()[0]?.n)
+
+/** Whether step `index` of a `held` run still waits for the eviction aimed at it: generation 1 for the first, the tool for the second, generation 2 for the third. */
+const held = (sql: SqlStorage, index: 1 | 2 | 3) => {
+  ensureTables(sql)
+  return sql.exec("SELECT v FROM fixture_cfg WHERE k = 'script'").toArray()[0]?.v === "held" && evictionsSoFar(sql) < index
 }
 
 const Lookup = Schema.Struct({ key: Schema.String })
@@ -47,7 +59,7 @@ export class AgentOrg extends Hera.agent<Env>({
           ensureTables(sql)
           sql.exec("INSERT INTO tool_ops VALUES (?, ?, ?)", session, callId, operationId ?? null)
           sql.exec("INSERT INTO tool_exec VALUES (?, ?)", callId, Date.now())
-          await new Promise((resolve) => setTimeout(resolve, 600))
+          await new Promise((resolve) => setTimeout(resolve, held(sql, 2) ? HOLD_MS : 600))
           sql.exec("INSERT OR IGNORE INTO side_effects VALUES (?, ?)", callId, Date.now())
           return `${key}=v`
         }),
@@ -62,6 +74,13 @@ export class AgentOrg extends Hera.agent<Env>({
   protected override createEgressUpstream(): HeraAgentUpstream {
     ensureTables(this.ctx.storage.sql)
     const mode = this.ctx.storage.sql.exec("SELECT v FROM fixture_cfg WHERE k = 'script'").toArray()[0]?.v
+    if (mode === "held") {
+      const sql = this.ctx.storage.sql
+      return HeraAgentTest.script([
+        HeraAgentTest.toolCall("lookup", { key: "alpha" }, { delayMs: held(sql, 1) ? HOLD_MS : 0 }),
+        HeraAgentTest.text("alpha=v", { delayMs: held(sql, 3) ? HOLD_MS : 0 }),
+      ])
+    }
     return HeraAgentTest.script(SCRIPTS[String(mode ?? "chaos")] ?? [])
   }
 
@@ -73,7 +92,18 @@ export class AgentOrg extends Hera.agent<Env>({
   async start(script: string, operationId: string) {
     ensureTables(this.ctx.storage.sql)
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO fixture_cfg VALUES ('script', ?)", script)
-    return this.submit({ operationId, prompt: "Call lookup with key alpha, then reply with the value." })
+    const run = this.agentTelemetry?.startRun()
+    return this.submit({ operationId, prompt: "Call lookup with key alpha, then reply with the value.", run })
+  }
+
+  /** Ends the run from what Pi stored for it: nothing of the start is held in memory. */
+  async endRun(session: string, operationId: string) {
+    const run = this.runTraceCarrier(session, operationId)
+    this.agentTelemetry?.invokeAgent({
+      agent: "fixture", conversationId: session, attributes: { "test.operation": operationId }, startMs: 1, endMs: 2, run,
+    })
+    await this.agentTelemetry?.flush()
+    return run ?? null
   }
 
   /** Two conversations on one host, one operation each, submitted together. */
@@ -88,15 +118,19 @@ export class AgentOrg extends Hera.agent<Env>({
     const prompt = "Call lookup with key alpha, then reply with the value."
     const sessionB = String(second.id)
     const [a, b] = await Promise.all([
-      this.submit({ operationId: operationA, prompt }),
-      this.submit({ operationId: operationB, prompt, session: sessionB }),
+      this.submit({ operationId: operationA, prompt, run: this.agentTelemetry?.startRun() }),
+      this.submit({ operationId: operationB, prompt, session: sessionB, run: this.agentTelemetry?.startRun() }),
     ])
     return { a, b }
   }
 
   readonly incarnation = crypto.randomUUID().slice(0, 8)
 
-  evict(): void {
+  async evict(): Promise<void> {
+    ensureTables(this.ctx.storage.sql)
+    this.ctx.storage.sql.exec("INSERT INTO evictions VALUES (?)", Date.now())
+    // The row must be durable before the reset, or the next incarnation holds again.
+    await this.ctx.storage.sync()
     this.ctx.abort("forced eviction")
   }
 
@@ -184,6 +218,8 @@ export default {
         return Response.json(await stub.start(url.searchParams.get("script") ?? "chaos", url.searchParams.get("operation") ?? "op-1"))
       case "startTwo":
         return Response.json(await stub.startTwo(url.searchParams.get("a") ?? "op-a", url.searchParams.get("b") ?? "op-b"))
+      case "endRun":
+        return Response.json(await stub.endRun(url.searchParams.get("session") ?? "", url.searchParams.get("operation") ?? ""))
       case "evict":
         try {
           await stub.evict()

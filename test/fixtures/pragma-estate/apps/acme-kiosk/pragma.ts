@@ -10,5 +10,8 @@ export default defineService("acme-kiosk", {
     ],
   },
   doors: { search: defineDoor({ door: "srn:door:acme-kiosk/search", accepts: ["srn:obj:acme/session#ctx@1"] }) },
-  clients: { ledger: defineClient({ to: "srn:svc:acme-ledger" }) },
+  clients: {
+    ledger: defineClient({ to: "srn:svc:acme-ledger" }),
+    stock: defineClient({ to: "srn:svc:acme-stock" }),
+  },
 })

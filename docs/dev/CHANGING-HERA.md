@@ -15,7 +15,7 @@ How to make one change, from the first edit to a pull request. This page is for 
 3. Export anything public from the module's `index.ts`, from its plane's `index.ts`, and from `src/index.ts` if Workers use it ([adding a module or subpath](LAYOUT.md#4-adding-a-new-module-or-subpath)).
 4. Add or change a test in `test/`. A test that needs the real Worker runtime goes in `test/workerd/`.
 5. Update the guide that covers the feature. Every `ts` example in `docs/` is type-checked, so an example that no longer compiles fails the build. Mark a deliberate fragment ` ```ts no-check `.
-6. Add a line under `[Unreleased]` in [CHANGELOG.md](../../CHANGELOG.md) if a user would notice.
+6. If a user would notice, add a new file `changelog.d/<slug>.<category>.md` holding the `- ` bullet ([naming](../../changelog.d/README.md)). Do not edit [CHANGELOG.md](../../CHANGELOG.md): parallel pull requests conflict there, and the hygiene test refuses an entry under `[Unreleased]`.
 
 ## Check it
 

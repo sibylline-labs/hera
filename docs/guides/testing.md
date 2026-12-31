@@ -365,7 +365,7 @@ it("exports the failing invocation, scrubbed", async () => {
 
 ## 6. Faking the Process Runner (`HeraTest.runner`)
 
-`HeraTest.runner(spec?)` (`makeTestRunner`) returns `{ runner, runs, detached, interactive }`. `runner` starts no process. Provide it with `Runner.layer(fake.runner)`, from a verb's `layer` or in the test. The three lists hold the spec of every `run` (and `runPromise`), `spawnDetached` and `runInteractive` call, in order, so a test can assert that a child was started and not awaited. Each mode succeeds by default: exit code 0, no output, a made-up pid. To answer something else, pass a function of the same name that returns an `Effect` of the fields that differ, or fails with an `ErisError`.
+`HeraTest.runner(spec?)` (`makeTestRunner`) returns `{ runner, runs, detached, interactive }`. `runner` starts no process. Provide it with `Runner.layer(fake.runner)`, from a verb's `layer` or in the test. The three lists hold the spec of every `run` (and `runPromise`), `spawnDetached` and `runInteractive` call, in order, so a test can assert that a child was started and not awaited. Each mode succeeds by default: exit code 0, no output, a made-up pid. `runInteractive` calls the spec's `onStart` with that pid (4242) before it answers, and a throwing `onStart` fails with `runner-spawn-failed`, as the live runner does. To answer something else, pass a function of the same name that returns an `Effect` of the fields that differ, or fails with an `ErisError`.
 
 ```ts
 import * as Effect from "effect/Effect";

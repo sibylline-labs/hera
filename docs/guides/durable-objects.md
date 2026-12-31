@@ -171,6 +171,7 @@ Construction writes nothing to an object that has no state, so a read naming a t
 
 - **On wake**, under `blockConcurrencyWhile`, an object that already holds `_hera_migrations` (or the configured legacy ledger) is brought to the end of its migrations before it serves a request, so its reads see the current schema. A fresh object is left untouched. Migration descriptors are still validated at construction, so a duplicate version throws from `new`.
 - **The first write** creates Hera's own tables (`_hera_migrations`, `_hera_outbox`, `_hera_state_outbox`, `_hera_jobs`, `_hera_job_keys` and the rest) and applies every migration. `transactSync` and `transactWithOutbox` do this inside their own transaction, before your effect runs, so a rolled-back first write rolls the initialisation back too. `db.exec`, a bare `db.enqueueOutbox` and `scheduleDomainAlarm` are write paths as well. A migration that fails on the first write surfaces as that write's `HeraMigrationError`.
+- **A migration that fails on wake** makes the constructor throw, so every call to the object fails until a deploy fixes the migration, and nothing is applied. The caller reads a `HeraMigrationError` with `version` and `migrationName`, but not SQLite's text. Hera logs one `hera.entry.defect` line with `entrypoint: "do.migrations"`. Its `error` field holds SQLite's text only if you pass a logger with [`errorMessages: "scrubbed"`](logging.md#keeping-an-errors-reason-errormessages).
 - **Reads on an uninitialised object answer empty.** `getAppliedMigrations()` returns `[]`, the outbox and alarm getters return `[]` / `null`, `drainOutbox()` and `drainStateOutbox()` return a zero result, `cancelDomainAlarm()` is a no-op, and `alarm()` writes and arms nothing. `db.query` stays a pure read, so guard reads of your own tables with `this.isInitialized()` or `db.isInitialized()`. `transactSync` is a write path even when its body only reads. A public door that goes through `runDoor` declares this instead ([§10](#doors-that-never-create-storage)):
 
 ```ts
@@ -186,6 +187,41 @@ export class LookupTenantDO extends TenantDurableObject.configure({ service: "lo
 
 - **Re-entrant after a purge.** Once an object reads as initialised, that answer is cached, so a hot object runs no `sqlite_master` probe per transaction or read. `ctx.storage.deleteAll()`, whoever calls it, clears the cache: the object then reads as uninitialised and the next write initialises it again. An initialisation inside a `db.transactSync` that rolls back is never cached. Open transactions through `db.transactSync` / `transactWithOutbox`: an initialisation inside an async `ctx.storage.transaction()` that rolls back after an `await` is not seen.
 - **Adopting a pre-Hera ledger.** An object that kept its own ledger declares it with `legacyMigrationLedger: { table: "yak_migrations", versionColumn: "id" }` (`versionColumn` defaults to `version`). When `_hera_migrations` is first created, every version in that table is recorded under the declared migration of the same version and is never re-run, which matters for non-idempotent statements such as `ALTER TABLE ... ADD COLUMN`. Versions the ledger lacks are then applied. A recorded version with no declared migration fails closed with `HeraMigrationError`. The legacy table is left in place.
+
+### A constructor that throws
+
+Hera does not guard your own code in a Durable Object's constructor. What yours throws reaches the caller of the stub with its raw message, on every call until a construction succeeds, and Hera logs nothing. The base constructor cannot catch it, because your code runs after `super()` has returned.
+
+Keep work that can fail out of the constructor, and do it in the method that needs it, where the [entry guards](telemetry.md#durable-object-entries-and-heraentry) apply. If it must run there, catch the error and throw one with a fixed message:
+
+```ts
+import { Hera } from "@sibylline-labs/hera";
+
+interface Env {
+  readonly ROOM_LIMITS: string;
+}
+
+declare const parseLimits: (raw: string) => { readonly maxMembers: number };
+
+export class LimitedRoom extends Hera.TenantDurableObject<Env> {
+  readonly limits: { readonly maxMembers: number };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env, { service: "limited-room" });
+    try {
+      this.limits = parseLimits(env.ROOM_LIMITS);
+    } catch {
+      throw new Error("ROOM_LIMITS is not valid");
+    }
+  }
+}
+```
+
+### A `blockConcurrencyWhile` callback that rejects
+
+A callback of `ctx.blockConcurrencyWhile` that rejects makes the platform reset the object, whether you call it in a method or in your constructor. Hera logs it as `hera.entry.defect` with `entrypoint: "do.blockConcurrencyWhile"`. The caller and the runtime's exception record get the fixed message of `HeraBoundaryDefect`, not your error's text.
+
+A `try` / `catch` around the call does not help: the platform resets the object before the `catch` runs. To recover from a failure, catch it inside the callback and return a value. In the in-memory test harness nothing is reset, so there the `catch` does run, and it reads your own error.
 
 ---
 

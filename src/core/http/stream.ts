@@ -20,7 +20,7 @@ import {
   makeTimeoutHttpError,
   type RateLimitedError,
 } from "./errors.js"
-import { cancelBody, closeUpgradeSocket, makeRefusedReplyError, toFetchRedirect } from "./exchange-parts.js"
+import { cancelBody, closeUpgradeSocket, makeRefusedReplyError, openExchange, toFetchRedirect } from "./exchange-parts.js"
 import { liveBody } from "./stream-body.js"
 
 /** The longest delay `setTimeout` takes; a longer one fires at once. */
@@ -76,25 +76,6 @@ function requestInit(options: HeraHttpStreamOptions, method: HttpMethod, signal:
     ...(isBun() ? { timeout: false, decompress: options.relay !== true } : {}),
   }
   return init as RequestInit
-}
-
-/** One controller for the whole exchange, and the two things that abort it before the body starts. */
-function openExchange(headerTimeoutMs: number, signal: AbortSignal | undefined) {
-  const controller = new AbortController()
-  let late = false
-  const timer = setTimeout(() => {
-    late = true
-    controller.abort()
-  }, headerTimeoutMs)
-  const forward = () => controller.abort(signal?.reason)
-  if (signal?.aborted) forward()
-  else signal?.addEventListener("abort", forward, { once: true })
-  return {
-    controller,
-    isLate: () => late,
-    stopTimer: () => clearTimeout(timer),
-    unlink: () => signal?.removeEventListener("abort", forward),
-  }
 }
 
 /**

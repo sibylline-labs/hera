@@ -14,7 +14,13 @@ export interface RunSpec {
 }
 
 export interface RunResult {
+  /**
+   * The child's exit code, or `128 + n` when signal `n` ended it. 124 after a timeout, 130 after an
+   * interrupt, 127 when the command could not be started.
+   */
   readonly exitCode: number;
+  /** The signal that ended the child. Absent after a timeout or an interrupt, which send their own. */
+  readonly signal?: string | undefined;
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
@@ -30,7 +36,25 @@ export interface DetachedResult {
 }
 
 /** A child that owns the terminal. `killGraceMs` applies only when this process has to stop it. */
-export type InteractiveSpec = Pick<RunSpec, "cmd" | "args" | "cwd" | "env" | "killGraceMs">;
+export interface InteractiveSpec
+  extends Pick<RunSpec, "cmd" | "args" | "cwd" | "env" | "killGraceMs"> {
+  /**
+   * Starts the child in a session and process group of its own, so that stopping it also ends the
+   * descendants whose parent has exited. It keeps this process's stdio, terminal included, and this
+   * process passes Ctrl-C and Ctrl-\ on to the group. The child cannot open `/dev/tty`, and Ctrl-Z
+   * and window-size changes do not reach it: leave it off for a login, an editor or a TUI. No effect
+   * on Windows. Default false.
+   */
+  readonly ownGroup?: boolean | undefined;
+  /**
+   * Called once, with the child's pid, as soon as the child has started and before it ends: the pid
+   * of the group leader under `ownGroup`. Never called for a child that cannot be started. It runs
+   * on the event loop that started the child, so keep it short and synchronous (an async return is
+   * not awaited). When it throws, the child and its descendants are stopped, the terminal is
+   * restored, and the run fails with `runner-spawn-failed`; the thrown error is not carried.
+   */
+  readonly onStart?: ((pid: number) => void) | undefined;
+}
 
 export interface InteractiveResult {
   /** The child's exit code, or `128 + n` when signal `n` ended it. */

@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /** HeraDurableSocket over workerd's own hibernation: the object is evicted while its sockets stay open. */
 const repoRoot = join(import.meta.dirname, "..", "..")
@@ -12,24 +11,7 @@ const NAME = "org:01ARZ3NDEKTSV4RRFFQ69G5FAV"
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "durable-socket-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["durable-socket-worker.ts"], outDir)
   mf = new Miniflare({
     name: "live",
     modules: true,

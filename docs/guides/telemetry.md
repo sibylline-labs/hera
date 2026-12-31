@@ -266,6 +266,18 @@ object's own log fields), then:
 
 Declare them as methods. A class field (`fetch = async () => ...`) replaces the guard.
 
+A promise you pass to the object's `ctx.waitUntil` is guarded too. A rejection is caught and logged as
+`hera.worker.wait_until_rejected`, the event `Hera.worker` uses, with `entrypoint: "do.waitUntil"` and
+the object's own log fields. The `waitUntil` you import from `cloudflare:workers` does not go through
+`ctx`, so it is not guarded.
+
+A callback of the object's `ctx.blockConcurrencyWhile` that rejects is logged as `hera.entry.defect`
+with `entrypoint: "do.blockConcurrencyWhile"`. The platform still resets the object, and the caller gets
+the fixed message ([guide](durable-objects.md#a-blockconcurrencywhile-callback-that-rejects)). A
+migration that fails while the object wakes is logged the same way, with `entrypoint: "do.migrations"`.
+
+One path is not guarded: [your own constructor code that throws](durable-objects.md#a-constructor-that-throws).
+
 `Hera.entry(site, run, onDefect?)` is the same guard for what no base class owns, such as a
 `WorkerEntrypoint` method that does raw work instead of going through `Hera.rpcMethod`. Without
 `onDefect` the caller gets a rejection with a fixed message:

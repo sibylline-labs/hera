@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare, Response as MiniflareResponse } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 const repoRoot = join(import.meta.dirname, "..", "..")
 const outDir = join(repoRoot, "data", "scratch", "workerd-streaming")
@@ -33,13 +32,7 @@ const upstreams: Readonly<Record<string, () => Promise<MiniflareResponse>>> = {
 }
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "streaming-worker.ts"), "--outdir", outDir, "--target", "browser", "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["streaming-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "streaming-worker.js"),

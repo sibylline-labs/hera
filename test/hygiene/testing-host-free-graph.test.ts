@@ -58,3 +58,10 @@ describe("testing subpaths that load outside Node", () => {
     expect(run(false).shrunkCounterexample).toEqual(JSON.parse(JSON.stringify(runDst(spendSuite(false)).shrunkCounterexample)));
   });
 });
+
+describe("subpaths a CLI loads at start-up", () => {
+  // admits: integration: one transitive import puts effect, or a node:* module, on every shell start of a CLI that loads the entry; no type or single-file lint sees it
+  it.each(["cli/pool/index.ts", "core/config/positive-int.ts"])("%s reaches nothing but Hera's own files", (entry) => {
+    expect([...reachedSpecifiers(path.join(SRC, entry))].filter((s) => !s.startsWith("."))).toEqual([]);
+  });
+});

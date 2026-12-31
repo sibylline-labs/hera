@@ -136,18 +136,26 @@ export function applyStorageInitialization(
 
 /**
  * Runs `initialize` under `blockConcurrencyWhile`, synchronously when the state's callback ran
- * inline, and rethrows its error from the constructor.
+ * inline, and throws from the constructor what `onFailure` answers for its error.
  */
 export function runWithBlockConcurrency(
   ctx: DurableObjectState,
-  initialize: () => void
+  initialize: () => void,
+  onFailure: (error: unknown) => Error
 ): void {
   let initError: unknown
   let initRan = false
+  const run = (): void => {
+    try {
+      initialize()
+    } catch (err) {
+      throw onFailure(err)
+    }
+  }
   const initPromise = ctx.blockConcurrencyWhile(async () => {
     initRan = true
     try {
-      initialize()
+      run()
     } catch (err) {
       initError = err
       throw err
@@ -157,7 +165,7 @@ export function runWithBlockConcurrency(
     initPromise.catch(() => undefined)
   }
   if (!initRan) {
-    initialize()
+    run()
   }
   if (initError !== undefined) {
     throw initError

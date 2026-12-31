@@ -270,7 +270,7 @@ describe("HeraHttp.graphql: GraphQL errors in a non-2xx body", () => {
     const err = (await failureOf(HeraHttp.graphql({ url, query: "q", schema: Viewer }))) as HeraHttpError;
     expect(err.reason).toBe("HttpStatusError");
     expect(err.graphqlErrors).toBeUndefined();
-    expect("graphqlErrors" in err).toBe(false);
+    expect(err.graphqlErrors).toBeUndefined();
   });
 
   // admits: a non-2xx errors[] copied unbounded, unlike the 2xx path; runtime size

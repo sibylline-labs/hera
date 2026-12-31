@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * A WebSocket upgrade returned from `Hera.publicRoute`, observed on workerd. The boundary
@@ -15,24 +14,7 @@ const outDir = join(repoRoot, "data", "scratch", "workerd-upgrade")
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "upgrade-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["upgrade-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "upgrade-worker.js"),

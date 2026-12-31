@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import type { ErisError } from "../../cli/errors/eris-error.js";
+import { startCallbackFailed } from "../../cli/process/start-callback.js";
 import type {
   DetachedResult,
   DetachedSpec,
@@ -9,6 +10,9 @@ import type {
   RunSpec,
   RunnerShape,
 } from "../../cli/process/types.js";
+
+/** The pid every fake child answers, and `onStart` receives. */
+const FAKE_PID = 4_242;
 
 /** A scripted answer: the fields the test cares about, over the mode's defaults, or an `ErisError`. */
 export type HeraTestRunnerAnswer<A> = Effect.Effect<Partial<A>, ErisError>;
@@ -56,6 +60,7 @@ export function makeTestRunner(spec: HeraTestRunnerSpec = {}): HeraTestRunner {
   const runs: RunSpec[] = [];
   const detached: DetachedSpec[] = [];
   const interactive: InteractiveSpec[] = [];
+  const answerInteractive = recorded(interactive, spec.runInteractive, { exitCode: 0 });
   const run = recorded<RunSpec, RunResult>(runs, spec.run, {
     exitCode: 0,
     stdout: "",
@@ -67,8 +72,17 @@ export function makeTestRunner(spec: HeraTestRunnerSpec = {}): HeraTestRunner {
     runner: {
       run,
       runPromise: (runSpec) => Effect.runPromise(run(runSpec)),
-      spawnDetached: recorded(detached, spec.spawnDetached, { pid: 4_242 }),
-      runInteractive: recorded(interactive, spec.runInteractive, { exitCode: 0 }),
+      spawnDetached: recorded(detached, spec.spawnDetached, { pid: FAKE_PID }),
+      runInteractive: (interactiveSpec) =>
+        Effect.suspend(() => {
+          try {
+            interactiveSpec.onStart?.(FAKE_PID);
+          } catch {
+            interactive.push(interactiveSpec);
+            return Effect.fail(startCallbackFailed());
+          }
+          return answerInteractive(interactiveSpec);
+        }),
     },
     runs,
     detached,

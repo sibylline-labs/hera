@@ -11,7 +11,8 @@ to npm with provenance through GitHub Actions trusted publishing (OIDC).
 While `@sibylline-labs/hera` is on `0.x`:
 
 - **Breaking changes come with a minor bump (`0.x.0`).** Every breaking change is
-  recorded under `### Changed` or `### Removed` in [CHANGELOG.md](../../CHANGELOG.md).
+  recorded as a `changed` or `removed` entry ([changelog.d/](../../changelog.d/README.md)),
+  which the release files under `### Changed` or `### Removed` in [CHANGELOG.md](../../CHANGELOG.md).
 - **Bug fixes and backwards-compatible additive changes ship in patch releases
   (`0.x.y`).**
 - Pre-release tags (`v0.3.0-rc.1`) publish under the npm `next` dist-tag and are marked
@@ -22,14 +23,19 @@ While `@sibylline-labs/hera` is on `0.x`:
 Cut the changelog heading first, in a change that lands before the tag, so the tagged tree
 (and the `CHANGELOG.md` in the npm tarball) names its own version:
 
-1. In [CHANGELOG.md](../../CHANGELOG.md), put `## [X.Y.Z] - YYYY-MM-DD` directly under
-   `## [Unreleased]`, so every entry now sits under the new version and `[Unreleased]` is empty.
-2. Keep under `[Unreleased]` only entries that the tagged commit does not contain.
-3. Merge it, then tag that commit or a later one that adds nothing to the release.
+1. From a branch off `main`, run `bun scripts/changelog.ts X.Y.Z` (add `YYYY-MM-DD` to set the
+   date; the default is today in UTC). It writes `## [X.Y.Z] - YYYY-MM-DD` under `## [Unreleased]`,
+   files every [changelog.d/](../../changelog.d/README.md) entry under it and deletes those files.
+2. Commit the result, open the pull request and merge it, then tag that commit or a later one that
+   adds nothing to the release.
+3. If another change merges while that pull request is open, merge `main` into the branch, then
+   redo the cut so its entry is included:
+   `git restore --source=origin/main CHANGELOG.md changelog.d && bun scripts/changelog.ts X.Y.Z`.
 
-**Who, and which number.** The maintainer who pushes the tag writes the heading; a feature change only adds its
-entry under `[Unreleased]`. The number follows the [stability policy](#0x-stability-policy) applied to those
-entries: a **Breaking** or `### Removed` entry takes the next minor (`0.x.0`), anything else the next patch.
+**Who, and which number.** The maintainer who pushes the tag cuts the heading; a feature change only
+adds its file in `changelog.d/`. The number follows the [stability policy](#0x-stability-policy)
+applied to those entries: a **Breaking** or `removed` entry takes the next minor (`0.x.0`), anything
+else the next patch.
 
 `release.yml` does not read the changelog (the GitHub release notes are generated), so nothing
 fails if this step is missed. A pre-release tag gets no heading of its own.

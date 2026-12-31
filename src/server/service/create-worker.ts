@@ -4,6 +4,8 @@ import { HeraError } from "../../core/errors/index.js"
 import { fn } from "../../core/fn/index.js"
 import type { OrgId } from "../../core/schema/index.js"
 import { TenantIdentityError } from "../durable-object/types.js"
+import { requireHandlers, resolveHandler } from "./door-methods.js"
+import { heldClients, type HeraDurableObjectClients } from "./durable-object-clients.js"
 import { tenantDoAccessor } from "./tenant-do.js"
 import type {
   HeraClientBag,
@@ -90,21 +92,23 @@ function provenOrg(rule: ReturnType<typeof orgRule>, org: unknown): Effect.Effec
 
 type CreateWorker<Env extends object> = <
   const S extends HeraServiceSpec,
-  Factories extends HeraClientFactories<S, Env>,
+  Factories extends HeraClientFactories<S, Env, Held>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
   Single extends HeraSingleTenant | undefined = undefined,
+  const Held extends HeraDurableObjectClients<S> | undefined = undefined,
 >(
   service: S & HeraStatedDoors<S>,
-  handlers: Handlers & HeraDoorHandlers<S, Env, HeraClientBag<S, Factories>, Handlers>,
-  ...options: HeraCreateWorkerOptions<S, Factories, Single>
+  handlers: Handlers & HeraDoorHandlers<S, Env, HeraClientBag<S, Factories, Held>, Handlers>,
+  ...options: HeraCreateWorkerOptions<S, Factories, Single, Held>
 ) => HeraServiceWorker<S, Env, Handlers, Single>
 
 function build(
   service: HeraServiceSpec,
-  handlers: Readonly<Record<string, AnyHandler>>,
+  handlers: Readonly<Record<string, AnyHandler | Readonly<Record<string, AnyHandler>>>>,
   options?: {
     readonly clients?: Readonly<Record<string, HeraClientFactory<object>>>
     readonly singleTenant?: HeraSingleTenant
+    readonly durableObjectClients?: unknown
   }
 ) {
   const doors = service.doors ?? {}
@@ -113,15 +117,20 @@ function build(
   requireStatedExposure(service.name, doors)
   requireReason(service.name, singleTenant)
   requireSameKeys(service.name, "handlers", doors, handlers)
-  requireSameKeys(service.name, "clients", service.clients ?? {}, factories)
+  requireHandlers(service.name, handlers)
+  const held = heldClients(service, options?.durableObjectClients, factories)
+  const called = Object.fromEntries(Object.entries(service.clients ?? {}).filter(([key]) => !held.has(key)))
+  requireSameKeys(service.name, "clients", called, factories)
 
-  const dispatch = (key: string, invocation: HeraDoorInvocation<object>, input?: unknown) =>
-    fn(`${service.name}.${key}`)(function* () {
-      const door = Object.hasOwn(doors, key) ? doors[key] : undefined
-      const handler = Object.hasOwn(handlers, key) ? handlers[key] : undefined
-      if (door === undefined || handler === undefined) {
-        return yield* Effect.fail(HeraError.notFound("No such door"))
-      }
+  const dispatch = (key: string, invocation: HeraDoorInvocation<object> & { readonly method?: unknown }, input?: unknown) => {
+    const door = Object.hasOwn(doors, key) ? doors[key] : undefined
+    const method = invocation.method
+    const handler = resolveHandler(Object.hasOwn(handlers, key) ? handlers[key] : undefined, method)
+    // Only a method that exists reaches the span's name, so a caller's text cannot.
+    const span = handler !== undefined && typeof method === "string" ? `${key}.${method}` : key
+    return fn(`${service.name}.${span}`)(function* () {
+      if (door === undefined) return yield* Effect.fail(HeraError.notFound("No such door"))
+      if (handler === undefined) return yield* Effect.fail(HeraError.notFound("No such method on this door"))
       const org = yield* provenOrg(orgRule(service, singleTenant !== undefined, door), invocation.org)
       const ctx: HeraDoorContext<object, object> = {
         service: service.name,
@@ -133,6 +142,7 @@ function build(
       }
       return yield* handler(ctx, input)
     })()
+  }
 
   return Object.freeze({
     service,
@@ -145,9 +155,12 @@ function build(
  * Wires a Worker from its `pragma.ts` `defineService(...)` value, so no second file restates its
  * boundaries.
  *
- * - `handlers` has one entry per declared door, and no other.
+ * - `handlers` has one entry per declared door, and no other: a handler, or a map of named methods
+ *   that `dispatch` picks from by `invocation.method`.
  * - `ctx.clients` has one entry per declared client. `options.clients` builds each from `env`;
  *   annotate that parameter, or TypeScript types the bag before it has read the factories.
+ * - `options.durableObjectClients` lists the clients that only an owned Durable Object calls. They
+ *   take no factory and are not in `ctx.clients`.
  * - `ctx.tenantDo(binding)` answers the verified org's instance of a Durable Object the service owns.
  *
  * `env` is `Cloudflare.Env`; for another type call `createWorker<Env>()(service, handlers, options)`.
@@ -158,19 +171,20 @@ function build(
  *
  * Handlers and `dispatch` are Effects: run `dispatch` inside `Hera.rpcMethod` or a Hera route,
  * which own the promise boundary. Construction does no I/O and throws `TypeError` when the
- * handlers or clients do not match the spec, an `open` door leaves out its `exposure`, or
- * `singleTenant` gives no reason.
+ * handlers, clients or `durableObjectClients` do not match the spec, an `open` door leaves out its
+ * `exposure`, or `singleTenant` gives no reason.
  */
 export function createWorker<Env extends object>(): CreateWorker<Env>
 export function createWorker<
   const S extends HeraServiceSpec,
-  Factories extends HeraClientFactories<S, Cloudflare.Env>,
+  Factories extends HeraClientFactories<S, Cloudflare.Env, Held>,
   Handlers extends Readonly<Record<HeraDoorKey<S>, unknown>>,
   Single extends HeraSingleTenant | undefined = undefined,
+  const Held extends HeraDurableObjectClients<S> | undefined = undefined,
 >(
   service: S & HeraStatedDoors<S>,
-  handlers: Handlers & HeraDoorHandlers<S, Cloudflare.Env, HeraClientBag<S, Factories>, Handlers>,
-  ...options: HeraCreateWorkerOptions<S, Factories, Single>
+  handlers: Handlers & HeraDoorHandlers<S, Cloudflare.Env, HeraClientBag<S, Factories, Held>, Handlers>,
+  ...options: HeraCreateWorkerOptions<S, Factories, Single, Held>
 ): HeraServiceWorker<S, Cloudflare.Env, Handlers, Single>
 export function createWorker(...args: ReadonlyArray<unknown>): unknown {
   return args.length === 0 ? build : build(...(args as unknown as Parameters<typeof build>))

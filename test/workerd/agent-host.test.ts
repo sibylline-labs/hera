@@ -46,6 +46,20 @@ const dangling = (among: ReadonlyArray<ExportedSpan>) => {
   const ids = new Set(spans.map((s) => s.spanId))
   return among.flatMap((s) => (s.parentSpanId !== undefined && !ids.has(s.parentSpanId) ? [`${s.name} -> ${s.parentSpanId}`] : []))
 }
+/** The run `operationId` as exported: its `invoke_agent` span and every GenAI span of that trace. */
+const runTree = (operationId: string) => {
+  const roots = spans.filter((s) => s.attributes["test.operation"] === operationId)
+  const inTrace = spans.filter((s) => s.traceId === roots[0]?.traceId && s.name !== "invoke_agent fixture")
+  return { roots, children: inTrace }
+}
+/** One tree: a single root, and every other span of its trace directly under it. */
+const expectOneTree = (operationId: string, kinds: ReadonlyArray<string> = ["chat", "execute_tool"]) => {
+  const { roots, children } = runTree(operationId)
+  expect(roots.map((s) => [s.name, s.parentSpanId])).toEqual([["invoke_agent fixture", undefined]])
+  expect(new Set(children.map((s) => s.name.split(" ")[0]))).toEqual(new Set(kinds))
+  expect(new Set(children.map((s) => s.parentSpanId))).toEqual(new Set([roots[0]?.spanId]))
+  expect(dangling(spans.filter((s) => s.traceId === roots[0]?.traceId))).toEqual([])
+}
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
@@ -139,20 +153,18 @@ async function until(name: string, done: (o: Observed) => boolean): Promise<Obse
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe("Hera.agent on workerd", () => {
-  // admits: boundary-io: an eviction stranding the run, a replay repeating a side effect, a restart starting a new trace, or a phase's telemetry span dropping across evictions on workerd.
-  test("settles through three forced evictions: one side effect per callId, one trace id", async () => {
+  // admits: boundary-io: an eviction stranding the run, a replay repeating a side effect, a restart starting a new trace or losing the run span its spans parent under, or a phase's telemetry span dropping across evictions on workerd.
+  test("settles through three forced evictions: one side effect per callId, one trace rooted at invoke_agent", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FB1"
-    const receipt = await call<{ accepted: boolean }>(name, "start", "&script=chaos&operation=op-chaos")
+    const receipt = await call<{ accepted: boolean; session: string }>(name, "start", "&script=held&operation=op-chaos")
     expect(receipt.accepted).toBe(true)
-    const incarnations = new Set([(await call<Observed>(name, "observe")).incarnation])
+    // Each step holds until the eviction aimed at it, so no eviction can land after its step finished.
+    const incarnations = new Set([(await until(name, (o) => o.pending.length > 0)).incarnation])
 
-    await sleep(250)
     await call(name, "evict") // mid generation 1
     incarnations.add((await until(name, (o) => o.toolExec.length > 0)).incarnation)
-    await sleep(150)
     await call(name, "evict") // mid tool call
     incarnations.add((await until(name, (o) => o.sideEffects.length > 0)).incarnation)
-    await sleep(250)
     await call(name, "evict") // mid generation 2
 
     // No requests from here: only the alarm can resume the run.
@@ -184,7 +196,9 @@ describe("Hera.agent on workerd", () => {
     const exported = exportedForRun()
     expect(exported.length).toBeGreaterThanOrEqual(1)
     expect(new Set(exported.map((s) => s.traceId))).toEqual(new Set([runTrace]))
-    expect(dangling(exported)).toEqual([])
+    // The fourth object ends the span the first one minted, reading it back from Pi's own record.
+    await call(name, "endRun", `&operation=op-chaos&session=${receipt.session}`)
+    expectOneTree("op-chaos")
     // Real pi-ai output: the GenAI attributes Logfire's Agents view reads, the environment on every
     // batch, and none of Pi's per-block events (pi-ai emits one per completed content block).
     const chats = exported.filter((s) => s.name.startsWith("chat "))
@@ -195,7 +209,7 @@ describe("Hera.agent on workerd", () => {
     expect(chats.some((s) => "first_chunk_latency_ms" in s.attributes)).toBe(true)
   }, 60_000)
 
-  // admits: a tool or meter row attributed to "the latest running run" instead of its own operation.
+  // admits: boundary-io: a tool or meter row attributed to "the latest running run" instead of its own operation, or two submissions in flight swapping run spans on workerd.
   test("two operations at once on one host each see their own operationId in the tool and on the meter", async () => {
     const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FB4"
     const receipts = await call<{ a: { operationId: string; session: string }; b: { operationId: string; session: string } }>(
@@ -207,6 +221,26 @@ describe("Hera.agent on workerd", () => {
       [[receipts.a.session, "op-a"], [receipts.b.session, "op-b"]].sort((x, y) => String(x[0]).localeCompare(String(y[0])))
     )
     expect([...settled.meterOperations].sort()).toEqual(["op-a", "op-a", "op-b", "op-b"])
+    await call(name, "endRun", `&operation=op-a&session=${receipts.a.session}`)
+    await call(name, "endRun", `&operation=op-b&session=${receipts.b.session}`)
+    expectOneTree("op-a")
+    expectOneTree("op-b")
+    expect(runTree("op-a").roots[0]?.traceId).not.toBe(runTree("op-b").roots[0]?.traceId)
+  }, 30_000)
+
+  // admits: boundary-io: a run ended with a later run's span id, or a resubmit moving a run to a span nobody ends; Pi's own queue and stored records decide both.
+  test("a follow-up queued on one conversation, and a resubmit, each keep their own run span", async () => {
+    const name = "org:01ARZ3NDEKTSV4RRFFQ69G5FB7"
+    const first = await call<{ session: string }>(name, "start", "&script=concurrent&operation=op-first")
+    await call(name, "start", "&script=concurrent&operation=op-next")
+    const again = await call<{ accepted: boolean }>(name, "start", "&script=concurrent&operation=op-first")
+    expect(again.accepted).toBe(false)
+    await until(name, (o) => o.pending.length === 0)
+    await call(name, "endRun", `&operation=op-first&session=${first.session}`)
+    await call(name, "endRun", `&operation=op-next&session=${first.session}`)
+    expectOneTree("op-first")
+    expectOneTree("op-next", ["chat"]) // the script has no third step, so the follow-up only answers
+    expect(runTree("op-first").roots[0]?.spanId).not.toBe(runTree("op-next").roots[0]?.spanId)
   }, 30_000)
 
   // admits: Pi's coercion ({key:3} -> "3") reaching the handler on the real runtime.

@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /** `Hera.bffPassthrough` between two Workers on workerd, over a real service binding. */
 const repoRoot = join(import.meta.dirname, "..", "..")
@@ -16,26 +15,7 @@ let bound: Miniflare | undefined
 let unbound: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const fixture = (name: string) => join(import.meta.dirname, "fixture", `${name}.ts`)
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      fixture("bff-passthrough-portal"),
-      fixture("bff-passthrough-upstream"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" }
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["bff-passthrough-portal.ts", "bff-passthrough-upstream.ts"], outDir)
   const worker = (name: string) => ({
     name,
     modules: true,

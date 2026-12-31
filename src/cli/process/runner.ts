@@ -6,6 +6,7 @@ import { ErrorSlug } from "../../core/schema/index.js";
 import { ErisError } from "../errors/eris-error.js";
 import { startDetachedChild } from "./detached.js";
 import { executeInteractiveChild } from "./interactive.js";
+import { StartCallbackError, startCallbackFailed } from "./start-callback.js";
 import { executeChildProcess } from "./spawn.js";
 import type {
   DetachedResult, DetachedSpec, InteractiveResult, InteractiveSpec, RunResult, RunSpec, RunnerShape,
@@ -121,6 +122,7 @@ export function signalTree(
 
 /** The system error is not attached as `cause`: its `spawnargs` holds the child's raw arguments. */
 function spawnFailed(err: unknown): ErisError {
+  if (err instanceof StartCallbackError) return startCallbackFailed();
   return ErisError.operational(ErrorSlug.make("runner-spawn-failed"), {
     what: err instanceof Error ? err.message : "Subprocess execution failed",
     fix: "check that the command is installed and on PATH, and that its working directory exists",

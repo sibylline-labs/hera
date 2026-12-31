@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync, rmSync } from "node:fs"
+import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /** Durable operations on workerd, where the platform fires every alarm. */
 const repoRoot = join(import.meta.dirname, "..", "..")
@@ -28,24 +28,7 @@ async function start(version: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "operations-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["operations-worker.ts"], outDir)
   rmSync(persistDir, { recursive: true, force: true })
   await start("v1")
 }, 30_000)

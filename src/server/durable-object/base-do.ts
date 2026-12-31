@@ -116,7 +116,7 @@ export abstract class HeraDurableObjectBase<
       cancelTimers: () => this.alarmRunner.cancelTimers(), beforePurge: () => this.beforePurge(), afterPurge: () => this.afterPurge(),
     })
     const statics = this.constructor as unknown as { readonly migrations?: ReadonlyArray<HeraMigration>; readonly jobs?: HeraJobRegistry; readonly operations?: HeraOperationRegistry }
-    const init = createStorageInitializer({ ctx: this.ctx, now: this.now, migrations: options?.migrations ?? statics.migrations ?? [], legacyLedger: options?.legacyMigrationLedger })
+    const init = createStorageInitializer({ ctx: this.ctx, now: this.now, site: this, migrations: options?.migrations ?? statics.migrations ?? [], legacyLedger: options?.legacyMigrationLedger })
     this.doorStorage = createDoorStorage({ init, creation: options?.storageCreation, isPurged: this.purger.isPurged })
     this.storageInit = guardInitAfterPurge(guardInitDuringAlarm(this.doorStorage.init, this.inAlarmPass.held), this.purger.isPurged)
     this.alarmRunner = createAlarmRunner({

@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * HTTP over Service Binding JS RPC on real workerd (cloudflare/workerd#8674). A raw `Request` with a
@@ -19,18 +18,11 @@ let mf: Miniflare | undefined
 const outcomes: Array<string> = []
 
 function bundle(name: string): string {
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", `${name}.ts`), "--outdir", outDir, "--target", "browser",
-      "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures([`${name}.ts`], outDir)
   return join(outDir, `${name}.js`)
 }
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
   const callee = bundle("http-rpc-callee")
   const caller = bundle("http-rpc-caller")
   const tail = bundle("http-rpc-tail")

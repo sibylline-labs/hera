@@ -45,7 +45,9 @@ export class CapableAgent extends Hera.agent<Env>({
         recover: ({ order }, { callId, operationId }) =>
           Effect.promise(async () => {
             ran("pay", "recover", callId, operationId)
-            await new Promise((resolve) => setTimeout(resolve, 400))
+            // The first recover waits for the next eviction, so the test's second eviction cannot land after it finished.
+            const first = Number(sql.exec("SELECT count(*) AS n FROM ran WHERE tool = 'pay' AND phase = 'recover'").toArray()[0]?.n) === 1
+            await new Promise((resolve) => setTimeout(resolve, first ? 30_000 : 0))
             return `payment for ${order} had landed`
           }),
       }),

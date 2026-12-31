@@ -129,6 +129,22 @@ export class ImportFailedError extends HeraError.define("ImportFailedError", {
 
 `HeraSqlError`, `HeraMigrationError`, `SyncTxAsyncViolationError` and `TenantIdentityError` keep `reason` internal, since SQLite's own text names tables and columns.
 
+#### Errors from a raw stub method
+
+When a public method of a Durable Object or a `WorkerEntrypoint` throws without going through `Hera.rpcMethod`, workerd copies the error's own properties to the caller. These are not own properties, so they stay in process here too:
+
+- An `internal` field, and the `cause`, of a `HeraError` or a defined error.
+- The `cause`, `body` and `graphqlErrors` of a `HeraHttpError`, and the `body` of a `RateLimitedError`.
+
+Each still reads on the instance (`error.body`), but `Object.keys(error)` and `{ ...error }` leave it out, and `"body" in error` is always true: compare the value with `undefined`. Everything else crosses as it is:
+
+- The other declared fields, and `requestId`, `retryAfter` and `issues`. A field whose name looks like a credential is not masked, as the RPC envelope would mask it.
+- The message and the stack.
+- The `url` of a `HeraHttpError` or a `RateLimitedError`, which the message holds too.
+- Every property of an error that is not one of these classes, a plain `Error`'s `cause` included.
+
+Answer through [`Hera.rpcMethod`](guides/workers-and-routes.md), or wrap the call in [`Hera.entry`](guides/telemetry.md#durable-object-entries-and-heraentry), to choose what the caller reads.
+
 `HeraError.define` accepts catalog codes only. A service's own vocabulary goes through a registry.
 
 ### Service Domain Codes (`HeraError.codes`)
@@ -294,7 +310,7 @@ Filesystem slugs from `@sibylline-labs/hera/cli/fs`:
 
 Process slug from `@sibylline-labs/hera/cli/process`:
 
-- `runner-spawn-failed`: `Runner.spawnDetached` or `Runner.runInteractive` could not start the command; `what` is the system's reason. Fix: check that the command is installed and on `PATH`, and that `cwd` exists. `Runner.run` answers exit code `127` with the reason on `stderr` instead.
+- `runner-spawn-failed`: `Runner.spawnDetached` or `Runner.runInteractive` could not start the command, or a `runInteractive` `onStart` callback threw and the child was stopped; `what` is the system's reason, or says the callback threw. Fix: check that the command is installed and on `PATH`, and that `cwd` exists. `Runner.run` answers exit code `127` with the reason on `stderr` instead.
 
 `ErisError.fromHttpError(err)` maps a `HeraHttpError` or `RateLimitedError` from `HeraHttp`: a timeout becomes `timeout` (`124`), a rate limit becomes `operational` (`1`) with the `Retry-After` hint in `fix`, a refused redirect (`RedirectRefused`, `http-redirect-refused`) becomes `operational` (`1`) with a `fix` hint to call the final target URL directly, and any other HTTP failure (`GraphqlError` included) becomes `operational` (`1`).
 
@@ -355,9 +371,9 @@ and `exception_fingerprint` only: never a message, a stack or a field the caller
 | `hera.worker.defect` | error | `worker-defect` | A `Hera.worker` `fetch` (answered `503 internal_unavailable`), `queue` or `scheduled` handler threw (rethrown as `HeraBoundaryDefect`) |
 | `hera.bff.failed` | error | `bff-failed` | `Hera.bffPassthrough` answered its `503`: no binding (`error: "Unbound"`), a rejected call, or a request that could not be built. Carries `error` (the name only), `code`, `method` and the caller's `route` label, no defect fields. Fix: bind the service for that environment, or read the upstream Worker's own log |
 | `hera.bff.upstream_error` | error | `bff-upstream-error` | The Worker behind a `Hera.bffPassthrough` answered a 5xx, returned as it came. Carries `status`, `method` and `route`, no defect fields |
-| `hera.worker.wait_until_rejected` | error | `worker-wait-until-rejected` | A promise passed to a guarded `ctx.waitUntil` rejected |
+| `hera.worker.wait_until_rejected` | error | `worker-wait-until-rejected` | A promise passed to a guarded `ctx.waitUntil` rejected, in a `Hera.worker` handler or in a Hera Durable Object (`entrypoint` `do.waitUntil`, with the object's log fields) |
 | `hera.alarm.defect` | error | `alarm-defect` | A Durable Object alarm pass rejected; rethrown as `HeraBoundaryDefect` so the alarm retries |
-| `hera.entry.defect` | error | `entry-defect` | A Durable Object's `fetch` (answered `503 internal_unavailable`), `webSocketMessage`, `webSocketClose` or `webSocketError` (the socket was closed `1011`) or `alarm` (rethrown as `HeraBoundaryDefect`, so it retries) threw, or a call under `Hera.entry` did; also carries `entrypoint`, and `request_id` for a `fetch`. Fix: find the throw by its `defect_name` and `exception_fingerprint` |
+| `hera.entry.defect` | error | `entry-defect` | A Durable Object's `fetch` (answered `503 internal_unavailable`), `webSocketMessage`, `webSocketClose` or `webSocketError` (the socket was closed `1011`) or `alarm` (rethrown as `HeraBoundaryDefect`, so it retries) threw, a callback of its `ctx.blockConcurrencyWhile` rejected (`entrypoint` `do.blockConcurrencyWhile`; the platform resets the object), a migration failed while it woke (`do.migrations`; every call fails until it is fixed), or a call under `Hera.entry` threw; also carries `entrypoint`, `request_id` for a `fetch`, and for `do.migrations` an `error`, written under the logger's [error rules](guides/logging.md#keeping-an-errors-reason-errormessages). Fix: find the throw by its `defect_name` and `exception_fingerprint`; for `do.migrations`, correct the migration that the caller's `HeraMigrationError` names and deploy |
 | `hera.state_outbox.flush_failed` | warn | `state-outbox-flush-failed` | A pass could not deliver some states; carries `failedCount` and the first redacted `reason`, no defect fields. They are retried on their backoff |
 | `hera.state_outbox.stalled` | error | `state-outbox-stalled` | A state failed `stateOutboxAlertAfterAttempts` deliveries or more; at most one line a pass, with `stalledCount` and the most-attempted state's `channel`, `key`, `version`, `attempts` and redacted `lastError`. It is still retried. Fix: restore the receiver that `deliverStateOutboxBatch` calls, or configure one |
 | `hera.operations.retrying` | warn | `operations-retrying` | An operation's attempt failed or timed out and will be retried; carries `channel`, `operationId`, `op`, `attempt`, `nextAttemptAt` and the redacted `reason`, no defect fields |

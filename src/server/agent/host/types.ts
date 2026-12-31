@@ -1,3 +1,4 @@
+import type { TelemetryCarrier } from "@earendil-works/pi-telemetry"
 import type { HeraManagedVariables } from "../../../core/config/managed-variables.js"
 import type { TenantDurableObject } from "../../durable-object/tenant-do.js"
 import type { HeraTenantDurableObjectOptions } from "../../durable-object/types.js"
@@ -68,6 +69,12 @@ export interface HeraAgentSubmit {
   readonly session?: string | undefined
   /** Runs on this model instead of reading the variable: a choice `resolveModel()` answered earlier. */
   readonly model?: HeraAgentRunModel | undefined
+  /**
+   * The run's carrier from `agentTelemetry.startRun()`: the run's `chat` and `execute_tool` spans parent under
+   * its `invoke_agent` span, which you end with `invokeAgent({ run })`. Pi stores it with the operation, so a
+   * resubmit keeps the first. Omitted, the run's spans are roots of one trace.
+   */
+  readonly run?: TelemetryCarrier | undefined
 }
 
 /** The doors and seams every `Hera.agent` class has. */

@@ -64,11 +64,41 @@ With `contentExport: true` Hera records the conversation itself, in the OTel Gen
 
 Each text part is capped at 32 000 characters (`…[truncated N chars]`), so every value stays valid JSON. With `contentExport: false` nothing is recorded and no content is serialized. A recording failure is dropped, never thrown into the agent.
 
-A run-level span joins the run's trace with the host's `runTraceCarrier(session)`, the carrier of the newest Pi task in that conversation; pass it as `invokeAgent`'s `parent`.
+No exported span names a parent that is never exported. A Pi span that is always dropped (a submission, a task) is skipped as a parent when it opens: its children parent under the nearest span that may export, or start at the root of the same trace. A carrier Hera writes also records, as `hera.ep`, the nearest span sure to export (empty for none), and a child extracted from it parents there, because Pi reads carriers back in later isolates that cannot see which spans were dropped. A carrier without `hera.ep` (a caller's own span) stays the parent. A started run is the one exception you control: it counts as sure to export, because you end it.
 
-No exported span names a parent that is never exported. A Pi span that is always dropped (a submission, a task) is skipped as a parent when it opens: its children parent under the nearest span that may export, or start at the root of the same trace. A carrier Hera writes also records, as `hera.ep`, the nearest span sure to export (empty for none), and a child extracted from it parents there, because Pi reads carriers back in later isolates that cannot see which spans were dropped. A carrier without `hera.ep` (a caller's own span) stays the parent. So `invoke_agent`, `chat` and `execute_tool` share the run's trace with no dangling parent; `invoke_agent` is a root, emitted after the spans it summarises.
+## The run span
 
-Pi emits no `invoke_agent` span, so the host emits it when a run settles:
+Pi emits no `invoke_agent` span, so your agent emits it when a run settles. Start it with the run, and the run exports one tree: `invoke_agent` is the root, and the run's `chat` and `execute_tool` spans are its children.
+
+```ts no-check
+export class ReviewAgent extends Hera.agent<Env>({ ...definition, telemetry }) {
+  async start(operationId: string, prompt: string) {
+    return this.submit({ operationId, prompt, run: this.agentTelemetry?.startRun() })
+  }
+
+  // Call it once, when the run has settled. The isolate may not be the one that started it.
+  settled(session: string, operationId: string, startMs: number) {
+    this.agentTelemetry?.invokeAgent({
+      agent: "review",
+      conversationId: session,
+      startMs,
+      endMs: Date.now(),
+      run: this.runTraceCarrier(session, operationId),
+    })
+  }
+}
+```
+
+- `startRun()` mints the span's trace and id and answers them as a carrier, a flat record of strings. It exports nothing: a span leaves when it ends. `startRun({ parent })` puts the run under an earlier span, given that span's carrier.
+- `submit({ run })` hands the carrier to Pi, which stores it with the operation and with each of its tasks. An eviction loses nothing, and a resubmit of the operation keeps the first carrier.
+- `runTraceCarrier(session, operationId)` reads the operation's carrier back in any isolate. Read it before you delete Pi's rows. Without `operationId` it answers for the conversation's newest task, which another run may own.
+- `invokeAgent({ run })` ends the span with the id and parent minted at the start, and ignores `parent`. End a run once: a second call exports a second span with the same id.
+- **Start only a run you will end.** Its children name the run span as their parent, so a run that never reaches `invokeAgent` leaves them pointing at a span that was never exported.
+- To nest one agent's run under another's, pass the outer run's carrier as `parent`, never as `run`.
+
+A run that was not started still shares one trace: its `chat` and `execute_tool` spans are roots, and `invokeAgent({ parent: this.runTraceCarrier(session) })` adds `invoke_agent` as another root beside them. A `run` carrier of such a run is read as `parent`, so a run in flight while you deploy this ends as it did before.
+
+The input of `invokeAgent`:
 
 ```ts
 import { HeraAgentTelemetry } from "@sibylline-labs/hera/agent/telemetry"
@@ -93,6 +123,7 @@ telemetry.invokeAgent({
 
 | Case | Behaviour |
 |---|---|
+| `startRun` | Mints ids and exports nothing; the run span is posted when `invokeAgent({ run })` ends it |
 | `make` | Writes nothing; the pipeline is built on the first span, per instance. Nothing is shared between instances |
 | `invoke_agent` ends | A flush is scheduled through `waitUntil` |
 | `flush()` | Exports what has ended; concurrent calls send each span once; an empty buffer sends nothing |

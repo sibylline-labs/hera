@@ -48,7 +48,6 @@ const BaseHeraError = Data.TaggedError("HeraError")<{
   readonly retryAfter?: number | undefined
   readonly fields?: Readonly<Record<string, unknown>> | undefined
   readonly issues?: ReadonlyArray<HeraSchemaIssue> | undefined
-  readonly cause?: unknown
 }>
 
 function createStatusError(
@@ -77,6 +76,7 @@ function createStatusError(
  * Closed-catalog yieldable error for Hera services.
  */
 export class HeraError extends BaseHeraError {
+  readonly #cause: unknown
   constructor(props: HeraErrorShape) {
     const resolvedPublic =
       props.publicMessage ??
@@ -93,9 +93,12 @@ export class HeraError extends BaseHeraError {
         : {}),
       ...(sanitizedFields !== undefined ? { fields: sanitizedFields } : {}),
       ...(props.issues !== undefined ? { issues: props.issues } : {}),
-      ...(props.cause !== undefined ? { cause: props.cause } : {}),
     })
+    this.#cause = props.cause
   }
+
+  /** A getter: workerd copies an own `cause` to the caller of a raw stub method. */
+  override get cause(): unknown { return #cause in this ? this.#cause : undefined }
 
   get status(): HeraErrorStatus {
     return this.httpStatus

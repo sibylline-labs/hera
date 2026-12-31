@@ -37,12 +37,14 @@ pinned() {
 smoke='
 import { HeraError } from "@sibylline-labs/hera/core";
 import { HeraSchema } from "@sibylline-labs/hera/schema";
+import { positiveInt } from "@sibylline-labs/hera/config/positive-int";
 import { defineVerb } from "@sibylline-labs/hera/cli/manifest";
+import { runPool } from "@sibylline-labs/hera/cli/pool";
 import { HeraTui } from "@sibylline-labs/hera/tui";
 import { HeraTest } from "@sibylline-labs/hera/testing";
-const seen = [HeraError.notFound, HeraSchema.decode, defineVerb, HeraTui.run, HeraTest.runTest].map((f) => typeof f);
+const seen = [HeraError.notFound, HeraSchema.decode, positiveInt, defineVerb, runPool, HeraTui.run, HeraTest.runTest].map((f) => typeof f);
 if (seen.some((t) => t !== "function")) throw new Error(`a subpath did not resolve: ${seen}`);
-console.log(`bun ${Bun.version}: 5 subpaths load`);
+console.log(`bun ${Bun.version}: 7 subpaths load`);
 '
 
 # The lowest effect the manifest accepts, so both installs prove the floor.

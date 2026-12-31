@@ -1,12 +1,11 @@
-import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync } from "node:fs"
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * `HeraHttp.forward` through `Hera.publicRoute` on workerd, with a real Node HTTP server as the
@@ -61,24 +60,7 @@ function serveUpgrades(upstream: Server): void {
 }
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "forward-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["forward-worker.ts"], outDir)
 
   const upstream = createServer((request, response) => {
     if (request.url === "/gzip") {

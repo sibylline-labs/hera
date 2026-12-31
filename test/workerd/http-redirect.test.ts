@@ -1,12 +1,11 @@
-import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { join } from "node:path"
 import type { Duplex } from "node:stream"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * HeraHttp redirect refusal ("refuse" and "error") and HeraObjectStore.credentialsFromApiToken
@@ -26,24 +25,7 @@ let verifyStatus = 200
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "http-redirect-worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-    ],
-    { cwd: repoRoot, encoding: "utf8" }
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["http-redirect-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "http-redirect-worker.js"),

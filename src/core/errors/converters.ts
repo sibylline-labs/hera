@@ -11,6 +11,7 @@ import {
 } from "./catalog.js"
 import type { HeraWireErrorCode } from "./domain-code.js"
 import type { HeraError } from "./hera-error.js"
+import { keepInProcess } from "./in-process.js"
 import { sanitizeErrorFields } from "./sanitizers.js"
 import {
   type AnyHeraDefinedError,
@@ -136,6 +137,7 @@ export function defineHeraErrorClass<
   const fieldSchemas = (options.fields ?? {}) as Fields
   const internalKeys: ReadonlyArray<string> = options.internal ?? []
   const wireKeys = Object.keys(fieldSchemas).filter((key) => !internalKeys.includes(key))
+  const inProcessKeys = [...new Set([...internalKeys, "cause"])]
 
   const TaggedBase = Schema.TaggedError<any>()(
     tag,
@@ -145,7 +147,7 @@ export function defineHeraErrorClass<
     makeOptions?: Schema.MakeOptions
   ) => Cause.YieldableError & Record<string, unknown>
 
-  class DefinedHeraError extends TaggedBase {
+  class DefinedHeraError extends keepInProcess(TaggedBase, inProcessKeys) {
     static readonly [HeraDefinedErrorTypeId] = HeraDefinedErrorTypeId
     static readonly _tag = tag
     static readonly code = options.code

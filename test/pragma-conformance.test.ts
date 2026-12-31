@@ -113,6 +113,7 @@ describe("the installed pragma", () => {
     ['from: "srn:door:acme-portal/app",\n    to: "srn:door:acme-gateway/dash-bff"', 'from: "srn:door:acme-portal/app",\n    to: "srn:door:acme-gateway/absent"', "portal.ts contract-target-missing"],
     ["yield* ctx.clients.ledger.record(input.id, total);", "", "orders/pragma.ts arch-declaration-stale"],
     ["ctx.clients.ledger.total(id)", "Hera.fn(id)", "kiosk/pragma.ts arch-declaration-stale"],
+    ["Hera.rpcClient(this.env.STOCK).count(id)", "Hera.fn(id)", "kiosk/pragma.ts arch-declaration-stale"],
     ["yield* ctx.clients.ledger.record(input.id, total);", "yield* Hera.rpcClient(env.BILLING).record(input.id, total);", "orders/src/index.ts arch-declaration-missing"],
   ])("turns a broken form into a finding: %s -> %s", (from, to, finding) => {
     const repo = { ...estate, ...guideFiles(guide) }

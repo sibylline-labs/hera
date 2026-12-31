@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { scrubFreeText } from "../errors/scrubber.js";
+import { exitStatus } from "./exit-status.js";
 import {
   USE_PROCESS_GROUP, hasAnyLiveTarget, hasLiveDescendants, interruptTrackedSubtree,
   refreshTrackedTree, registerLiveChild, armSignalForwarding, disarmIdleSignalForwarding, signalTrackedSubtree, unregisterLiveChild,
@@ -106,13 +107,13 @@ export function executeChildProcess(spec: RunSpec): {
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
 
-    const finish = (code: number | null): void => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null = null): void => {
       if (settled) return;
       settled = true;
       clearTimers();
       unregisterLiveChild(proc);
       resolve({
-        exitCode: timedOut ? 124 : (code ?? 1),
+        ...(timedOut ? { exitCode: 124 } : exitStatus(code, signal)),
         stdout: Buffer.concat(outChunks).toString("utf8"),
         stderr: Buffer.concat(errChunks).toString("utf8"),
         timedOut,
@@ -205,7 +206,7 @@ export function executeChildProcess(spec: RunSpec): {
       }
     });
 
-    proc.on("close", (code) => {
+    proc.on("close", (code, signal) => {
       procClosed = true;
       if (timedOut && proc.pid !== undefined) {
         if (escalated) {
@@ -215,7 +216,7 @@ export function executeChildProcess(spec: RunSpec): {
         refreshTrackedTree(proc.pid, trackedPids, trackedPgids);
         if (hasLiveDescendants(proc.pid, trackedPids, trackedPgids, true)) return;
       }
-      finish(code);
+      finish(code, signal);
     });
   });
 

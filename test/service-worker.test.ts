@@ -235,6 +235,68 @@ describe("createWorker", () => {
     expect(await outcome(withClients.dispatch("rpc", { env, org }))).toEqual([2, 2, ["ledger", "broken"]])
   })
 
+  // admits: algorithmic: which keys still need a factory is computed from the option at run time
+  it("leaves a client that only an owned Durable Object calls out of the factories and ctx.clients", async () => {
+    const twoClients = { ...spec, doors: { rpc: spec.doors.rpc }, clients: { ledger: { to: "srn:svc:acme-ledger" }, stock: { to: "srn:svc:acme-stock" } } } as const
+    const keys = { rpc: (ctx: { readonly clients: object }) => Effect.succeed(Object.keys(ctx.clients)) }
+    const one = createWorker<TestEnv>()(twoClients, keys, { clients: { ledger: (_env: TestEnv) => 1 }, durableObjectClients: { OrdersTenant: ["stock"] } })
+    expect(await outcome(one.dispatch("rpc", { env, org }))).toEqual(["ledger"])
+    const none = createWorker<TestEnv>()(twoClients, keys, { durableObjectClients: { OrdersTenant: ["stock"], EuTenant: ["ledger", "stock"] } })
+    expect(await outcome(none.dispatch("rpc", { env, org }))).toEqual([])
+  })
+
+  // admits: algorithmic: a widened spec or a JavaScript caller passes tsc with a binding, a key or a factory that disagrees
+  it("throws at construction when durableObjectClients disagrees with the spec", () => {
+    const build = (durableObjectClients: unknown, clients: object = {}, owns: object = spec.owns) => () =>
+      (createWorker as unknown as (...args: ReadonlyArray<unknown>) => unknown)(
+        { name: "acme-vault", owns, doors: { rpc: spec.doors.rpc }, clients: { ledger: { to: "srn:svc:acme-ledger" }, stock: { to: "srn:svc:acme-stock" } } },
+        { rpc: () => Effect.void },
+        { clients, durableObjectClients }
+      )
+    const factory = () => 1
+    expect(build({ OrdersTenant: ["ledger", "stock"] })).not.toThrow()
+    expect(build({ OrdersTenant: ["stock"] })).toThrow(/clients .*missing: ledger/)
+    expect(build({ Foreign: ["ledger", "stock"] })).toThrow(/does not own \(Foreign\)/)
+    expect(build({ OrdersTenant: ["ledger", "stock"] }, {}, {})).toThrow(/does not own \(OrdersTenant\)/)
+    expect(build({ OrdersTenant: ["ledger", "stock", "accounts"] })).toThrow(/does not declare \(accounts\)/)
+    expect(build({ OrdersTenant: ["toString"] }, { ledger: factory, stock: factory })).toThrow(/does not declare \(toString\)/)
+    expect(build({ OrdersTenant: ["ledger", "stock"] }, { ledger: factory })).toThrow(/`clients` builds for the Worker \(ledger\)/)
+    for (const given of [null, true, "stock", ["ledger", "stock"], { OrdersTenant: "stock" }, { OrdersTenant: undefined }]) {
+      expect(build(given, { ledger: factory, stock: factory })).toThrow(/`durableObjectClients` must/)
+    }
+  })
+
+  // admits: algorithmic: the name may be a run-time string, and an inherited one such as `toString` must reach nothing
+  it("runs the method an invocation names, under its door's org rule", async () => {
+    let ran = 0
+    const methods = createWorker<TestEnv>()(spec, {
+      rpc: { echo: (ctx, text: string) => Effect.sync(() => [ctx.org, text, ++ran]), count: () => Effect.sync(() => ++ran) },
+      bound: () => Effect.sync(() => ++ran),
+      tick: { count: () => Effect.sync(() => ++ran) },
+    })
+    const loose = methods.dispatch as unknown as (door: string, at: object, input?: unknown) => Effect.Effect<unknown, unknown>
+    for (const method of ["toString", "constructor", "__proto__", "refund", "", 0, null, undefined]) {
+      expect(await outcome(loose("rpc", { env, org, method }))).toEqual(["not_found", undefined])
+    }
+    expect(await outcome(loose("bound", { env, org, method: "call" }))).toEqual(["not_found", undefined])
+    for (const given of [null, orgId, { orgId }]) {
+      expect((await outcome(loose("rpc", { env, org: given, method: "count" }))) as Array<unknown>).toContain("invalid_subject")
+    }
+    expect(ran).toBe(0)
+    expect(await outcome(methods.dispatch("rpc", { env, org, method: "echo" }, "a"))).toEqual([orgId, "a", 1])
+    expect(await outcome(methods.dispatch("tick", { env, org: null, method: "count" }))).toBe(2)
+  })
+
+  // admits: algorithmic: a JavaScript caller passes tsc, and an empty map satisfies the type
+  it("throws at construction when a door has neither a handler nor a map of them", () => {
+    const build = (rpc: unknown) => () =>
+      (createWorker as unknown as (...args: ReadonlyArray<unknown>) => unknown)({ name: "acme-notes", doors: { rpc: spec.doors.rpc } }, { rpc })
+    for (const given of [undefined, null, 7, {}, { list: 7 }, { list: () => Effect.void, add: undefined }]) {
+      expect(build(given)).toThrow(/the `rpc` door needs a handler, or a map of named handlers/)
+    }
+    expect(build({ list: () => Effect.void })).not.toThrow()
+  })
+
   // admits: algorithmic: a spec widened to `HeraServiceSpec`, or a JavaScript caller, passes tsc with keys that disagree
   it("throws at construction when handlers or clients disagree with the spec", () => {
     const untyped = createWorker as unknown as (...args: ReadonlyArray<unknown>) => unknown

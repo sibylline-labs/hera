@@ -8,6 +8,7 @@ import {
   runWithBlockConcurrency,
   validateMigrationDescriptors,
 } from "./runner.js"
+import { wakeFailure, type WakeSite } from "./wake-failure.js"
 
 /**
  * Lazy storage initialisation for a tenant Durable Object.
@@ -35,6 +36,7 @@ export function createStorageInitializer(options: {
   readonly migrations: ReadonlyArray<HeraMigration>
   readonly now: () => number
   readonly legacyLedger?: HeraLegacyMigrationLedger | undefined
+  readonly site: WakeSite
 }): HeraStorageInitializer {
   const { ctx, now } = options
   const sorted = validateMigrationDescriptors(options.migrations)
@@ -60,7 +62,7 @@ export function createStorageInitializer(options: {
     if (isInitialized() || hasLegacyLedger(ctx.storage.sql, legacyLedger) || hasPendingSeed()) {
       ctx.storage.transactionSync(apply)
     }
-  })
+  }, (error) => wakeFailure(options.site, error))
 
   return { isInitialized, ensureInline, ensure }
 }

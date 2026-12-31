@@ -66,15 +66,19 @@ export function makeOperationResolver(storage: OperationStorage, context: Contex
 }
 
 /**
- * Reads the trace carrier of the newest `pi_tasks` row in conversation `session`, or `undefined`. It filters on
- * Pi's `conversation_id` column, which Pi indexes with `id`; a filter on the JSON record would scan the table.
+ * Reads the trace carrier Pi stored for operation `operationId` of conversation `session`, or, with no
+ * `operationId`, for the conversation's newest task; `undefined` when there is none. Both filter on columns Pi
+ * indexes; a filter on the JSON record would scan the table.
  */
-export function readRunTraceCarrier(sql: MeterSql, session: string): TelemetryCarrier | undefined {
+export function readRunTraceCarrier(sql: MeterSql, session: string, operationId?: string | undefined): TelemetryCarrier | undefined {
   try {
-    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pi_tasks'").toArray().length === 0) return undefined
-    const raw = sql
-      .exec("SELECT record FROM pi_tasks WHERE conversation_id = ? ORDER BY id DESC LIMIT 1", session)
-      .toArray()[0]?.record
+    const table = operationId === undefined ? "pi_tasks" : "pi_submissions"
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length === 0) return undefined
+    const rows =
+      operationId === undefined
+        ? sql.exec("SELECT record FROM pi_tasks WHERE conversation_id = ? ORDER BY id DESC LIMIT 1", session)
+        : sql.exec("SELECT record FROM pi_submissions WHERE conversation_id = ? AND request_id = ?", session, operationId)
+    const raw = rows.toArray()[0]?.record
     if (typeof raw !== "string") return undefined
     const trace = (JSON.parse(raw) as { readonly trace?: unknown }).trace
     return typeof trace === "object" && trace !== null && typeof (trace as TelemetryCarrier)["traceparent"] === "string"

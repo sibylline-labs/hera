@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { keepInProcess } from "../errors/in-process.js"
 import { ErrorSlug, type HeraSchemaIssue } from "../schema/index.js"
 import type { RetryAfterParsed } from "./retry-after.js"
 
@@ -21,9 +22,10 @@ const IDLE_TIMEOUT_SLUG = "http-idle-timeout"
  * Typed error surfaced on `429 Too Many Requests` responses.
  *
  * `HeraHttp` never auto-retries `429` responses by default; callers inspect
- * `retryAfterSeconds` / `retryAfterMs` to schedule or fail fast.
+ * `retryAfterSeconds` / `retryAfterMs` to schedule or fail fast. `body` is the upstream's own text,
+ * so it is not an own property: workerd would copy it to the caller of a raw stub method.
  */
-export class RateLimitedError extends Schema.TaggedError<RateLimitedError>()(
+export class RateLimitedError extends keepInProcess(Schema.TaggedError<RateLimitedError>()(
   "RateLimitedError",
   {
     slug: ErrorSlug,
@@ -34,7 +36,7 @@ export class RateLimitedError extends Schema.TaggedError<RateLimitedError>()(
     retryAfterMs: Schema.NullOr(Schema.Number),
     body: Schema.optional(Schema.String),
   }
-) {
+), ["body"]) {
   static is(u: unknown): u is RateLimitedError {
     return (
       typeof u === "object" &&
@@ -78,9 +80,10 @@ export type HeraGraphqlErrorEntry = typeof HeraGraphqlErrorEntry.Type
 /**
  * Typed error surfaced by `HeraHttp` on whole-exchange timeouts, oversized payloads,
  * network failures, non-2xx statuses, response schema decode failures, or
- * a GraphQL reply carrying `errors[]` (`GraphqlError`).
+ * a GraphQL reply carrying `errors[]` (`GraphqlError`). `body`, `graphqlErrors` and `cause` hold the
+ * upstream's own text or what the transport threw, so none is an own property (see `RateLimitedError`).
  */
-export class HeraHttpError extends Schema.TaggedError<HeraHttpError>()(
+export class HeraHttpError extends keepInProcess(Schema.TaggedError<HeraHttpError>()(
   "HeraHttpError",
   {
     reason: HeraHttpErrorReasonSchema,
@@ -95,7 +98,7 @@ export class HeraHttpError extends Schema.TaggedError<HeraHttpError>()(
     graphqlErrors: Schema.optional(Schema.Array(HeraGraphqlErrorEntry)),
     cause: Schema.optional(Schema.Unknown),
   }
-) {
+), ["body", "graphqlErrors", "cause"]) {
   static is(u: unknown): u is HeraHttpError {
     return (
       typeof u === "object" &&

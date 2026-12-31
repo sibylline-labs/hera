@@ -47,6 +47,10 @@
       "types": "./src/core/config/index.ts",
       "default": "./src/core/config/index.ts"
     },
+    "./config/positive-int": {
+      "types": "./src/core/config/positive-int.ts",
+      "default": "./src/core/config/positive-int.ts"
+    },
     "./flags": {
       "types": "./src/core/flags/index.ts",
       "default": "./src/core/flags/index.ts"
@@ -134,6 +138,10 @@
     "./cli/manifest": {
       "types": "./src/cli/manifest/index.ts",
       "default": "./src/cli/manifest/index.ts"
+    },
+    "./cli/pool": {
+      "types": "./src/cli/pool/index.ts",
+      "default": "./src/cli/pool/index.ts"
     },
     "./cli/fs": {
       "types": "./src/cli/fs/index.ts",

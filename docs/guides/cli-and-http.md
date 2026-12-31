@@ -4,7 +4,7 @@ Standalone CLI binaries (such as `eris`) import CLI host capabilities from `@sib
 
 `@sibylline-labs/hera/cli` contains zero `cloudflare:workers` imports so `bun build --compile` produces self-contained native executables. Its only hard dependency is `effect`: the agent plane's packages (`agents`, `@earendil-works/*`) are optional peers that a CLI never installs ([agent guide](agent.md) for the consumers that do).
 
-A CLI that needs one module imports its subpath instead of the barrel: `@sibylline-labs/hera/cli/errors` (`ErisError`, `failureLines`, `scrubFreeText`), `/cli/manifest` (the pure verb declarations, help and completion), `/cli/fs` (`DirLock`, `AtomicPairWriter`, `writeFileAtomic`, `swapDirAtomic`), `/cli/process` (`Runner`) and `/cli/runtime` (`HeraCli.verb`'s building blocks, `forEachBounded`). The barrel also re-exports the core planes, so it loads more at start-up.
+A CLI that needs one module imports its subpath instead of the barrel: `@sibylline-labs/hera/cli/errors` (`ErisError`, `failureLines`, `scrubFreeText`), `/cli/manifest` (the pure verb declarations, help and completion), `/cli/fs` (`DirLock`, `AtomicPairWriter`, `writeFileAtomic`, `swapDirAtomic`), `/cli/process` (`Runner`), `/cli/pool` (`runPool`, which loads no `effect`) and `/cli/runtime` (`HeraCli.verb`'s building blocks, `forEachBounded`). The barrel also re-exports the core planes, so it loads more at start-up.
 
 `scrubFreeText` covers the same 13 credential classes as eris's outbound scan (`REDACTION_CLASSES`: `pem`, `jwt`, `sib-token`, `sibdc-code`, `aws-key`, `github-token`, `slack-token`, `google-api-key`, `sk-key`, `auth-header`, `gcp-private-key`, `conn-string`, `assignment`). Scrubbing its output again changes nothing.
 
@@ -217,7 +217,7 @@ export const cli = HeraCli.program(
 
 ## 2. Subprocess Supervision & Process Tree Termination (`HeraCli.Runner`)
 
-`HeraCli.Runner` (`Runner`) executes child processes from a `cmd` plus an `args` array (no shell), with a child environment built by `buildChildEnv`, captured `stdout` / `stderr`, and full descendant process-tree termination on timeout or fiber interrupt (`SIGTERM` -> grace period -> `SIGKILL` across a dedicated POSIX process group plus `psSnapshot` / `signalTree`, polling until all target process groups and tracked PIDs are reaped from the OS process table before resolving). `runner.run(spec)` takes `{ cmd, args?, cwd?, env?, stdin?, timeoutMs?, killGraceMs?, streamStdout?, streamStderr? }` and returns an `Effect` of `{ exitCode, stdout, stderr, timedOut, ... }`. A timed-out command resolves with `timedOut: true` and `exitCode: 124`; it does not fail the Effect.
+`HeraCli.Runner` (`Runner`) executes child processes from a `cmd` plus an `args` array (no shell), with a child environment built by `buildChildEnv`, captured `stdout` / `stderr`, and full descendant process-tree termination on timeout or fiber interrupt (`SIGTERM` -> grace period -> `SIGKILL` across a dedicated POSIX process group plus `psSnapshot` / `signalTree`, polling until all target process groups and tracked PIDs are reaped from the OS process table before resolving). `runner.run(spec)` takes `{ cmd, args?, cwd?, env?, stdin?, timeoutMs?, killGraceMs?, streamStdout?, streamStderr? }` and returns an `Effect` of `{ exitCode, signal?, stdout, stderr, timedOut, ... }`. A command that signal `n` ended resolves with `exitCode: 128 + n` and the signal's name, so a SIGKILL reads as `137` and `"SIGKILL"`. A timed-out command resolves with `timedOut: true` and `exitCode: 124`, and no `signal`. Neither fails the Effect.
 
 ```ts
 import { HeraCli, fn } from "@sibylline-labs/hera/cli";
@@ -237,7 +237,7 @@ export const runGitCheck = fn("Git.check")(function* () {
 
 | Mode | Child's stdio | Waits | Deadline and teardown | Answers |
 |---|---|---|---|---|
-| `run` | piped and captured | yes | `timeoutMs`; the whole tree is stopped on timeout, interrupt or a signal to the CLI | `{ exitCode, stdout, stderr, timedOut, ... }` |
+| `run` | piped and captured | yes | `timeoutMs`; the whole tree is stopped on timeout, interrupt or a signal to the CLI | `{ exitCode, signal?, stdout, stderr, timedOut, ... }` |
 | `spawnDetached` | none | no | none: the child outlives the CLI | `{ pid }` |
 | `runInteractive` | the CLI's own | yes | no deadline; stopped on interrupt or a signal to the CLI | `{ exitCode, signal? }` |
 
@@ -276,6 +276,74 @@ The CLI gets the terminal back however the child ends: the modes it had before (
 
 A mode the child sets on purpose, such as `stty -echo`, is undone too. Taking the foreground back from a job-control shell that was killed needs `perl` on the machine. Run one interactive child at a time.
 
+#### Learning the child's pid while it runs (`onStart`)
+
+`runInteractive` answers only once the child has ended. A CLI that records the child, so that a later command can find and end a build the CLI left behind, needs the pid sooner: `onStart(pid)` is called once, right after the child has started and before it ends, with or without `ownGroup` (under `ownGroup` the pid is the group leader's, which `process.kill(-pid)` signals as a group).
+
+```ts
+import { writeFileSync } from "node:fs";
+import { HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+export const build = fn("Build.run")(function* () {
+  const runner = yield* HeraCli.Runner;
+  const { exitCode } = yield* runner.runInteractive({
+    cmd: "make",
+    args: ["all"],
+    ownGroup: true,
+    onStart: (pid) => writeFileSync(".build.json", JSON.stringify({ pid })),
+  });
+  return exitCode;
+});
+```
+
+- **Never called** for a command that cannot be started: that run fails with `runner-spawn-failed`, as before.
+- **A callback that throws ends the run.** The child and its descendants are stopped, the terminal is restored, and the run fails with `runner-spawn-failed` whose `what` says the callback threw. The thrown error is not carried, as its message may name a path or a secret. This is the right answer for a record that must exist while the child runs: a failed write leaves no child behind.
+- **Keep it short and synchronous.** It runs before the CLI looks at the child again, and a returned promise is not awaited.
+
+#### Wrapping a build or a test run (`ownGroup`)
+
+A CLI that wraps a user's own command wants everything that command started to end with it. By default the child shares the CLI's process group, and a descendant whose own parent has exited is out of reach. `ownGroup: true` starts the child in a session and process group of its own, and stopping it ends the whole group.
+
+```ts
+import { HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+export const build = fn("Build.run")(function* () {
+  const runner = yield* HeraCli.Runner;
+  const { exitCode } = yield* runner.runInteractive({
+    cmd: "make",
+    args: ["all"],
+    ownGroup: true,
+  });
+  return exitCode;
+});
+```
+
+- **Same stdio.** The child still reads and writes the CLI's stdin, stdout and stderr, whether that is a terminal or a pipe.
+- **Ctrl-C and Ctrl-\\** reach only the CLI, which passes them on to the group. The CLI keeps running and answers the child's exit status. One that arrives after the child ended is the CLI's, and there is no 100 ms wait.
+- **Leave it off for a login, an editor or a TUI.** The child cannot open `/dev/tty`, where `ssh` and `sudo` ask for a password, and Ctrl-Z and window-size changes do not reach it.
+- **A child that exits by itself** leaves its background processes running.
+- On Windows the option does nothing.
+
+A verb's `run()`, and `HeraCli.program(...).run(argv)`, answer only the CLI's own codes (0 to 3, and 124). To exit with the wrapped command's code, keep it and set `process.exitCode` after the run:
+
+```ts
+import { HeraCli, fn } from "@sibylline-labs/hera/cli";
+
+let wrapped = 0;
+
+const buildVerb = HeraCli.verb({
+  name: "tool build",
+  handler: () =>
+    fn("Tool.build")(function* () {
+      const runner = yield* HeraCli.Runner;
+      const child = yield* runner.runInteractive({ cmd: "make", args: ["all"], ownGroup: true });
+      wrapped = child.exitCode;
+    })(),
+});
+
+process.exitCode = (await buildVerb.run()) || wrapped;
+```
+
 A test provides `HeraTest.runner()` instead of starting processes: see [testing](testing.md#6-faking-the-process-runner-heratestrunner).
 
 ---
@@ -289,6 +357,24 @@ A mid-write crash, a signal or a concurrent CLI invocation must never leave a ha
 - **`HeraCli.swapDirAtomic({ target, files, verify })`**: Replaces a whole directory as one unit; see [below](#replacing-a-directory-swapdiratomic).
 - **`HeraCli.withDirLock` (`DirLock`)**: Takes `<dir>/.eris-lock`, a directory holding a `pid` file, and releases it when the wrapped Effect succeeds, fails, or is interrupted. A lock is reclaimed when its holder PID is dead (`isPidAlive`), fails an optional `isHolderLive?: (pid: number) => boolean` predicate on `DirLockOptions` (so a crashed daemon whose PID was recycled by the OS to an unrelated live process is treated as stale even under a large `maxAgeMs`; throwing from `isHolderLive` propagates without breaking the lock), or the lock is older than `maxAgeMs` (default 30 s). Breaking a stale lock and releasing one remove the lock only while it is still the lock observed (same directory inode, same `pid`): every removal runs under a sibling `<lock>.break` mutex, re-checks that identity before moving the directory aside, and re-reads both the moved directory's inode and `pid` file afterwards (restoring the directory on any mismatch), so a contender acting on an old observation never removes another holder's lock, and a release never removes a lock taken since. A `.break` mutex left by a process that died inside it is cleared by the next remover. Contention fails with an `ErisError` whose slug is `lock-held`.
 - **`forEachBounded` deadlines**: `deadlineMs` and `defaultDeadlineMs` are milliseconds; `deadlineEnvVar` names an env var read as integer seconds, as eris's `ERIS_BATCH_TIMEOUT` is (`60` is 60 000 ms). An unset, non-integer, zero or negative value falls back to the default (60 s).
+
+#### A pool on the start-up path (`runPool`)
+
+`forEachBounded` is an Effect, so importing it loads `effect`. A module that every start of your CLI loads can import `runPool` from `@sibylline-labs/hera/cli/pool` instead, which loads three small files and no package. Its workers answer Promises. It runs at most `concurrency` of them at a time and answers in input order, and it takes the concurrency options of `forEachBounded` (`concurrency`, `envVar`, `defaultConcurrency`, `maxConcurrency`, with the same default of 8 and cap of 64).
+
+The first worker to fail rejects the pool with its own error, and no further item starts. A Promise cannot be interrupted, so workers already running carry on and their answers are dropped. For a deadline, interruption or a report of every item's outcome, use `forEachBounded`.
+
+```ts
+import { runPool } from "@sibylline-labs/hera/cli/pool";
+
+declare const packageDirs: ReadonlyArray<string>;
+declare function readVersion(dir: string): Promise<string>;
+
+export const versions = await runPool(packageDirs, (dir) => readVersion(dir), {
+  envVar: "TOOL_CONCURRENCY",
+  defaultConcurrency: 4,
+});
+```
 
 #### A signal that arrives late
 

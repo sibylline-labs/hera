@@ -19,9 +19,7 @@ import {
   makeTimeoutHttpError,
   type RateLimitedError,
 } from "./errors.js"
-import { cancelBody, closeUpgradeSocket, makeRefusedReplyError, toFetchRedirect } from "./exchange-parts.js"
-
-const TIMEOUT_REASON = Symbol.for("@sibylline-labs/hera/HeraHttpTimeout")
+import { cancelBody, closeUpgradeSocket, makeRefusedReplyError, openExchange, toFetchRedirect } from "./exchange-parts.js"
 
 /** A completed 2xx exchange, or a 3xx under `redirect: "manual"` with `allowRedirect: true` (body unread, empty). */
 export interface HeraHttpExchange {
@@ -63,27 +61,7 @@ export function exchange<A>(
   const nowFn = options.nowMs ?? Date.now
 
   return Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const controller = new AbortController()
-      let timedOut = false
-      // Aborts the fetch from outside the fiber; `cleanup` clears it.
-      // @effect-diagnostics-next-line globalTimersInEffect:off
-      const timer = setTimeout(() => {
-        timedOut = true
-        controller.abort(TIMEOUT_REASON)
-      }, timeoutMs)
-      return {
-        controller,
-        isTimedOut: () =>
-          timedOut || controller.signal.reason === TIMEOUT_REASON,
-        cleanup: () => {
-          clearTimeout(timer)
-          if (!controller.signal.aborted) {
-            controller.abort()
-          }
-        },
-      }
-    }),
+    Effect.sync(() => openExchange(timeoutMs, undefined)),
     (state) =>
       Effect.gen(function* () {
         const { serialized, isJson } = serializeRequestBody(options.body)
@@ -102,7 +80,7 @@ export function exchange<A>(
               signal: state.controller.signal,
             }),
           catch: (cause) =>
-            state.isTimedOut()
+            state.isLate()
               ? makeTimeoutHttpError(url, method, timeoutMs)
               : makeNetworkHttpError(url, method, cause),
         })
@@ -117,12 +95,7 @@ export function exchange<A>(
           cancelBody(res)
           return yield* finish({ url, method, res, body: EMPTY_BODY })
         }
-        if (
-          (options.redirect === "refuse" ||
-            options.redirect === "error" ||
-            options.redirect === "manual") &&
-          isRedirect
-        ) {
+        if (fetchRedirect === "manual" && isRedirect) {
           cancelBody(res)
           return yield* makeRedirectRefusedHttpError(url, method, res.status)
         }
@@ -151,7 +124,7 @@ export function exchange<A>(
           try: () =>
             readBytesBounded(res.body, maxBytes, state.controller.signal),
           catch: (cause) =>
-            state.isTimedOut()
+            state.isLate()
               ? makeTimeoutHttpError(url, method, timeoutMs)
               : makeNetworkHttpError(url, method, cause, res.status),
         })
@@ -177,6 +150,10 @@ export function exchange<A>(
 
         return yield* finish({ url, method, res, body })
       }),
-    (state) => Effect.sync(() => state.cleanup())
+    (state) =>
+      Effect.sync(() => {
+        state.stopTimer()
+        state.controller.abort()
+      })
   )
 }

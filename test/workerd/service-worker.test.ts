@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { kCurrentWorker, Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 const repoRoot = join(import.meta.dirname, "..", "..")
 const outDir = join(repoRoot, "data", "scratch", "workerd-service")
@@ -19,29 +18,35 @@ interface Kiosk {
   orgless(): Promise<unknown>
 }
 
+interface Vault {
+  ask(key: string, method: string, id: string): Promise<unknown>
+  orgless(): Promise<unknown>
+}
+
 let mf: Miniflare | undefined
 let entrypoint: Entrypoint
 let kiosk: Kiosk
+let vault: Vault
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "service-worker.ts"), "--outdir", outDir, "--target", "browser", "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["service-worker.ts"], outDir)
   mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "service-worker.js"),
     compatibilityDate: "2026-07-01",
     bindings: { HERA_LOCAL_WORKERD: "1", CALLER_KEY: callerKey, CALLER_ORG: org },
-    durableObjects: { OrdersTenant: { className: "OrdersTenant", useSQLite: true }, ForeignTenant: { className: "OrdersTenant", useSQLite: true } },
-    serviceBindings: { ORDERS: { name: kCurrentWorker, entrypoint: "OrdersEntrypoint" }, KIOSK: { name: kCurrentWorker, entrypoint: "KioskEntrypoint" } },
+    durableObjects: { VaultStore: { className: "VaultStore", useSQLite: true }, OrdersTenant: { className: "OrdersTenant", useSQLite: true }, ForeignTenant: { className: "OrdersTenant", useSQLite: true } },
+    serviceBindings: {
+      ORDERS: { name: kCurrentWorker, entrypoint: "OrdersEntrypoint" },
+      KIOSK: { name: kCurrentWorker, entrypoint: "KioskEntrypoint" },
+      LEDGER: { name: kCurrentWorker, entrypoint: "LedgerEntrypoint" },
+      VAULT: { name: kCurrentWorker, entrypoint: "VaultEntrypoint" },
+    },
   })
-  const bindings = await mf.getBindings<{ ORDERS: Entrypoint; KIOSK: Kiosk }>()
+  const bindings = await mf.getBindings<{ ORDERS: Entrypoint; KIOSK: Kiosk; VAULT: Vault }>()
   entrypoint = bindings.ORDERS
   kiosk = bindings.KIOSK
+  vault = bindings.VAULT
 }, 30_000)
 
 afterAll(async () => {
@@ -66,6 +71,14 @@ describe("createWorker on workerd", () => {
       expect(await kiosk.ask(worker, "tenantDo")).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
     }
     expect(await kiosk.orgless()).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
+  })
+
+  // admits: integration: the held client is called from inside a real Durable Object, and the method name crosses a real service binding
+  test("runs a door's method whose Durable Object calls a client the Worker does not have", async () => {
+    expect(await vault.ask(callerKey, "total", "a")).toEqual({ ok: true, value: "total:a" })
+    expect(await vault.ask(callerKey, "clients", "a")).toEqual({ ok: true, value: [] })
+    expect(await vault.ask(callerKey, "toString", "a")).toMatchObject({ ok: false, status: 404, code: "not_found" })
+    expect(await vault.orgless()).toMatchObject({ ok: false, status: 400, code: "invalid_subject" })
   })
 
   // admits: integration: whether workerd takes the wired worker, with its extra members, as a default export

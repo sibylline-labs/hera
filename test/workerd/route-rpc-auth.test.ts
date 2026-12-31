@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { bundleWorkerFixtures } from "./bundle"
 
 /**
  * `resolveAuth` over a service binding on workerd, where an un-awaited RPC call is a callable proxy:
@@ -14,14 +13,7 @@ const outDir = join(repoRoot, "data", "scratch", "workerd-route-rpc-auth")
 let mf: Miniflare | undefined
 
 beforeAll(async () => {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    ["build", join(import.meta.dirname, "fixture", "route-rpc-auth-worker.ts"), "--outdir", outDir, "--target", "browser",
-      "--format", "esm", "--external", "cloudflare:workers"],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["route-rpc-auth-worker.ts"], outDir)
   mf = new Miniflare({
     name: "api",
     modules: true,

@@ -40,5 +40,6 @@ Never report a vulnerability in public. Follow [SECURITY.md](SECURITY.md).
 - `package.json` exports `src/*.ts` for installs pinned to a git SHA; the npm
   package is compiled by `bun run build:package`. Never add a `prepare` script
   ([docs/dev/RELEASING.md](docs/dev/RELEASING.md#the-npm-package)).
-- Record each user-visible change in [CHANGELOG.md](CHANGELOG.md).
+- Record each user-visible change as a new file in [changelog.d/](changelog.d/README.md).
+  [CHANGELOG.md](CHANGELOG.md) is written only when a release is cut.
 - Cut public npm releases by tagging `sibylline-labs/hera` as [docs/dev/RELEASING.md](docs/dev/RELEASING.md) describes.

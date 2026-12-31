@@ -3,6 +3,8 @@ import type { HeraVerifiedOrg } from "../../core/authority/verified-org.js"
 import type { HeraError } from "../../core/errors/index.js"
 import type { OrgId } from "../../core/schema/index.js"
 import type { TenantIdentityError } from "../durable-object/types.js"
+import type { HeraDoorMethodChoice, HeraDoorMethodName, HeraDoorMethods, HeraDoorTarget } from "./door-methods.js"
+import type { HeldClientKey, HeraDurableObjectClients } from "./durable-object-clients.js"
 import type { DurableObjectNotOwnedError, DurableObjectUnavailableError } from "./errors.js"
 
 /**
@@ -56,14 +58,17 @@ export type HeraClientKey<S extends HeraServiceSpec> = DeclaredKey<NonNullable<S
 /** Builds one declared client from the invocation's `env`. */
 export type HeraClientFactory<Env> = (env: Env) => unknown
 
-/** One factory per declared client, and no other. */
-export type HeraClientFactories<S extends HeraServiceSpec, Env> = {
-  readonly [K in HeraClientKey<S>]: HeraClientFactory<Env>
+/** The declared clients the Worker itself calls: all but those `Held` leaves to a Durable Object. */
+type WorkerClientKey<S extends HeraServiceSpec, Held> = Exclude<HeraClientKey<S>, HeldClientKey<Held>>
+
+/** One factory per declared client that the Worker calls, and no other. */
+export type HeraClientFactories<S extends HeraServiceSpec, Env, Held = undefined> = {
+  readonly [K in WorkerClientKey<S, Held>]: HeraClientFactory<Env>
 }
 
-/** `ctx.clients`: what each declared client's factory answered. */
-export type HeraClientBag<S extends HeraServiceSpec, Factories> = {
-  readonly [K in HeraClientKey<S>]: K extends keyof Factories
+/** `ctx.clients`: what each factory answered. A client left to a Durable Object is not in it. */
+export type HeraClientBag<S extends HeraServiceSpec, Factories, Held = undefined> = {
+  readonly [K in WorkerClientKey<S, Held>]: K extends keyof Factories
     ? Factories[K] extends (...args: ReadonlyArray<never>) => infer C
       ? C
       : never
@@ -107,9 +112,11 @@ export type HeraDoorHandler<Env, Clients> = (
   input: never
 ) => Effect.Effect<unknown, unknown, unknown>
 
-/** Types each key of `Handlers` as its door's handler, and a key that names no door as `never`. */
+/** Types each key of `Handlers` as its door's handler or methods, and a key that names no door as `never`. */
 export type HeraDoorHandlers<S extends HeraServiceSpec, Env, Clients, Handlers> = {
-  readonly [K in keyof Handlers]: K extends HeraDoorKey<S> ? HeraDoorHandler<Env, Clients> : never
+  readonly [K in keyof Handlers]: K extends HeraDoorKey<S>
+    ? HeraDoorHandler<Env, Clients> | HeraDoorMethods<Env, Clients>
+    : never
 }
 
 /** Turns every key of `T` outside `Allowed` into a compile error at that key. */
@@ -127,10 +134,23 @@ export interface HeraSingleTenant {
   readonly because: string
 }
 
-/** The trailing arguments of `createWorker`: `clients` is required exactly when the spec declares one. */
-export type HeraCreateWorkerOptions<S extends HeraServiceSpec, Factories, Single = undefined> = [HeraClientKey<S>] extends [never]
-  ? [options?: { readonly clients?: never; readonly singleTenant?: Single }]
-  : [options: { readonly clients: Factories & NoOtherKeys<Factories, HeraClientKey<S>>; readonly singleTenant?: Single }]
+/** The options any Worker may state, whether or not it builds a client. */
+interface HeraWorkerStatements<S extends HeraServiceSpec, Single, Held> {
+  readonly singleTenant?: Single
+  /** The declared clients that only an owned Durable Object calls, by that object's binding. */
+  readonly durableObjectClients?: Held & NoOtherKeys<Held, keyof HeraDurableObjectClients<S> & string>
+}
+
+/** The trailing arguments of `createWorker`: `clients` is required exactly when the Worker calls a declared one. */
+export type HeraCreateWorkerOptions<S extends HeraServiceSpec, Factories, Single = undefined, Held = undefined> = [
+  WorkerClientKey<S, Held>,
+] extends [never]
+  ? [options?: HeraWorkerStatements<S, Single, Held> & { readonly clients?: never }]
+  : [
+      options: HeraWorkerStatements<S, Single, Held> & {
+        readonly clients: Factories & NoOtherKeys<Factories, WorkerClientKey<S, Held>>
+      },
+    ]
 
 /** `true` for each member of `S` whose type has a `tenant`, optional or not. */
 type MayDeclareTenant<S> = S extends unknown ? ("tenant" extends keyof S ? true : never) : never
@@ -190,12 +210,18 @@ type ReplyOf<H> = H extends (...args: never) => Effect.Effect<infer A, infer E, 
 /** A Worker wired from its service spec. */
 export interface HeraServiceWorker<S extends HeraServiceSpec, Env, Handlers, Single = undefined> {
   readonly service: S
-  /** Runs one door's handler with its scoped context. Refuses before the handler on a bad org. */
-  readonly dispatch: <K extends HeraDoorKey<S> & keyof Handlers>(
+  /**
+   * Runs one door's handler with its scoped context. A door with several methods takes the one
+   * `invocation.method` names. Refuses before the handler on a bad org.
+   */
+  readonly dispatch: <
+    K extends HeraDoorKey<S> & keyof Handlers,
+    M extends HeraDoorMethodName<Handlers[K]> = HeraDoorMethodName<Handlers[K]>,
+  >(
     door: K,
-    invocation: HeraDoorInvocation<Env, DoorOf<S, K>, S, Single>,
-    ...input: InputOf<Handlers[K]>
-  ) => ReplyOf<Handlers[K]>
+    invocation: HeraDoorInvocation<Env, DoorOf<S, K>, S, Single> & HeraDoorMethodChoice<M>,
+    ...input: InputOf<HeraDoorTarget<Handlers[K], M>>
+  ) => ReplyOf<HeraDoorTarget<Handlers[K], M>>
   /** Answers 404: a Worker reached only through its bindings exports this as its default. */
   readonly fetch: () => Response
 }

@@ -35,6 +35,7 @@ import {
 } from "./decode/decoders.js";
 import { HeraSchemaError, isHeraSchemaError } from "./decode/error.js";
 import { formatIssues } from "./decode/issue-formatter.js";
+import { openStruct } from "./open-struct.js";
 import {
   CANONICAL_ENV_NAMES,
   EnvName,
@@ -51,6 +52,7 @@ import {
 
 export * from "./closed-record.js";
 export * from "./closed-struct.js";
+export * from "./open-struct.js";
 export * from "./decode/error.js";
 export * from "./decode/ast-describer.js";
 export * from "./decode/issue-formatter.js";
@@ -68,6 +70,7 @@ export const HeraSchema = {
   brandedId,
   closedRecord,
   closedStruct,
+  openStruct,
   formatIssues,
   decode,
   decodeUnknownEffect,

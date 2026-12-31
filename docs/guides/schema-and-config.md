@@ -162,6 +162,21 @@ const ok = HeraSchema.decodeResult(Request, { id: "1", pack: { source: "s", extr
 const bad = HeraSchema.decodeResult(Request, { id: "1", pack: { source: "s" }, typo: 1 });
 ```
 
+### Open Structs (`HeraSchema.openStruct`)
+
+`HeraSchema.openStruct(fields)` (also exported from `@sibylline-labs/hera/schema`) is the opposite of `closedStruct`: that one struct keeps the string keys it does not declare, with their values untouched, under every decoder. Use it for a reply you pass on or print whole while checking only the fields you read. Structs around it and structs nested in `fields` still follow the caller's `onExcessProperty`, so nest `openStruct` at each level that should stay open. An undeclared symbol key is not kept: `decode*` strips it and `decode*Strict` refuses it. `Schema.toJsonSchemaDocument` and `HeraOpenApi.document` describe the declared fields and allow additional properties.
+
+```ts
+import * as Schema from "effect/Schema";
+import { HeraSchema } from "@sibylline-labs/hera/schema";
+
+const Member = HeraSchema.openStruct({ id: Schema.String });
+const Reply = Schema.Struct({ member: Member });
+
+// { member: { id: "1", plan: "pro" } }: `plan` is kept, `trace` is stripped
+const reply = HeraSchema.decodeResult(Reply, { member: { id: "1", plan: "pro" }, trace: "t" });
+```
+
 ---
 
 ## 2. 3-State Secret & Keyring Configuration (`@sibylline-labs/hera/config`)
@@ -315,6 +330,8 @@ declare const env: { readonly BATCH_CONCURRENCY?: string; readonly BATCH_TIMEOUT
 export const concurrency = HeraConfig.positiveInt(env.BATCH_CONCURRENCY, 8);
 export const timeoutMs = HeraConfig.positiveSecondsMs(env.BATCH_TIMEOUT, 60); // 60_000 when unset
 ```
+
+`/config` loads `effect`. A module on a CLI's start-up path can import `positiveInt` and `positiveSecondsMs` from `@sibylline-labs/hera/config/positive-int`, a single file that imports nothing.
 
 ## 3. Wire Contracts Live Outside the Framework
 

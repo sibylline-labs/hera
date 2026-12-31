@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process"
-import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { Miniflare } from "miniflare"
 import { expect } from "vitest"
 import type { Params } from "./fixture/conformance/scenarios.js"
+import { bundleWorkerFixtures } from "./bundle"
 
 const repoRoot = join(import.meta.dirname, "..", "..")
 const outDir = join(repoRoot, "data", "scratch", "workerd-conformance")
@@ -20,26 +19,7 @@ export interface Seen {
 
 /** The conformance worker on workerd's Workflows engine. */
 export async function startConformance() {
-  mkdirSync(outDir, { recursive: true })
-  const build = spawnSync(
-    "bun",
-    [
-      "build",
-      join(import.meta.dirname, "fixture", "conformance", "worker.ts"),
-      "--outdir",
-      outDir,
-      "--target",
-      "browser",
-      "--format",
-      "esm",
-      "--external",
-      "cloudflare:workers",
-      "--external",
-      "cloudflare:workflows",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  )
-  expect(build.status, build.stderr).toBe(0)
+  bundleWorkerFixtures(["conformance/worker.ts"], outDir, { external: ["cloudflare:workflows"] })
   const mf = new Miniflare({
     modules: true,
     scriptPath: join(outDir, "worker.js"),
