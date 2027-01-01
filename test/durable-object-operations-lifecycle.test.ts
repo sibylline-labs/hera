@@ -221,3 +221,114 @@ describe("deployVersion", () => {
     expect(count("_hera_operation_memos")).toBe(0)
   })
 })
+
+describe("cancelOperation and monotonic drainStatus", () => {
+  // admits: integration: cancelling an in-flight operation must abort its signal, block further memoize steps, and keep drainStatus un-drained until its lease expires
+  it("aborts an in-flight attempt, stops further memoize hops, and holds drainStatus until lease expiry", async () => {
+    let secondHopRan = false
+    let signalAborted = false
+    let releaseAttempt!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      releaseAttempt = resolve
+    })
+    let started!: () => void
+    const atHop1 = new Promise<void>((resolve) => {
+      started = resolve
+    })
+
+    const { harness, wake } = setup({
+      work: op(
+        (_payload, ctx) =>
+          Effect.gen(function* () {
+            yield* ctx.memoize(
+              "hop-1",
+              Schema.String,
+              Effect.promise(async () => {
+                ctx.signal.addEventListener("abort", () => {
+                  signalAborted = true
+                })
+                started()
+                await blocked
+                return "v1"
+              })
+            )
+            yield* ctx.memoize(
+              "hop-2",
+              Schema.String,
+              Effect.sync(() => {
+                secondHopRan = true
+                return "v2"
+              })
+            )
+            return "done"
+          }),
+        { attemptTimeoutMs: 30_000 }
+      ),
+    })
+
+    const tenant = wake()
+    await enqueue(tenant, "op-cancel")
+    const running = tenant.alarm()
+    await atHop1
+
+    const cancelled = await Effect.runPromise(tenant.operations.cancelOperation("op-cancel"))
+    expect(cancelled).toBe(true)
+    expect(signalAborted).toBe(true)
+    expect(tenant.operations.getOperationResult("work", "op-cancel")).toMatchObject({
+      status: "failed",
+      cancelled: true,
+      drainUntil: T0 + 30_000,
+    })
+    expect(tenant.operations.getDrainStatus("work", "op-cancel")).toEqual({
+      drained: false,
+      waitUntilMs: T0 + 30_000,
+    })
+
+    releaseAttempt()
+    await running
+    expect(secondHopRan).toBe(false)
+
+    // Still waiting until T0 + 30_000, then drained.
+    harness.setClock(T0 + 29_999)
+    expect(tenant.operations.getDrainStatus("work", "op-cancel")).toEqual({
+      drained: false,
+      waitUntilMs: T0 + 30_000,
+    })
+    harness.setClock(T0 + 30_000)
+    expect(tenant.operations.getDrainStatus("work", "op-cancel")).toEqual({ drained: true })
+  })
+
+  // admits: integration: a later attempt failing cleanly must never clear an earlier timed-out attempt's monotonic drainUntil
+  it("preserves monotonic drainUntil across a subsequent clean failure", async () => {
+    let calls = 0
+    const { harness, wake } = setup({
+      work: op(
+        () => {
+          calls += 1
+          if (calls === 1) return Effect.never
+          return Effect.fail(new HeraOperationFatalError({ reason: "no-template" }))
+        },
+        { attemptTimeoutMs: 50, backoff: { baseDelayMs: 10, maxDelayMs: 10 } }
+      ),
+    })
+
+    const tenant = wake()
+    await enqueue(tenant, "op-mono")
+    // Attempt 1 times out against real sleep(50) while virtual clock stays at T0 (leaseUntil = T0 + 50).
+    await tenant.alarm()
+    expect(tenant.operations.getOperationResult("work", "op-mono").status).toBe("pending")
+
+    // Advance virtual clock by 15ms (inside Attempt 1's T0 + 50 lease window) so Attempt 2 runs and fails fatally.
+    harness.setClock(T0 + 15)
+    await tenant.alarm()
+    const res = tenant.operations.getOperationResult("work", "op-mono")
+    expect(res).toMatchObject({ status: "failed", drainUntil: T0 + 50 })
+    expect(tenant.operations.getDrainStatus("work", "op-mono")).toEqual({
+      drained: false,
+      waitUntilMs: T0 + 50,
+    })
+
+    harness.setClock(T0 + 50)
+    expect(tenant.operations.getDrainStatus("work", "op-mono")).toEqual({ drained: true })
+  })
+})

@@ -1,12 +1,13 @@
 import { SyncTx } from "../sql/sync-tx.js"
 import type { HeraKeyedSyncTx, HeraSqlError, SyncEffect } from "../types.js"
-import { buildInsertSql, buildTransitionSql } from "./sql.js"
+import { buildInsertSql, buildTombstoneSql, buildTransitionSql } from "./sql.js"
 import {
   HeraStateMachineError,
   type HeraSqlValue,
   type HeraStateKeyColumns,
   type HeraStateMachineDefinition,
   type HeraStateMachineSpec,
+  type HeraStateTombstoneResult,
   type HeraStateTransitionResult,
 } from "./types.js"
 import {
@@ -87,6 +88,33 @@ function runInsert(
   return SyncTx.map(tx.exec(sql, entries.map(([, value]) => value)), () => undefined)
 }
 
+function runTombstone(
+  graph: StateGraph,
+  tx: HeraKeyedSyncTx<string>,
+  row: Readonly<Record<string, HeraSqlValue>>
+): SyncEffect<HeraStateTombstoneResult, HeraSqlError> {
+  const entries = Object.entries(row)
+  const stateSpellings = entries.filter(([name]) => name.toLowerCase() === graph.column.toLowerCase())
+  if (stateSpellings.length > 1) {
+    return refuse(graph, `the row names ${graph.column} twice`)
+  }
+  const state = row[graph.column]
+  if (typeof state !== "string" || !graph.terminal.has(state)) {
+    return refuse(graph, `tombstone must write a terminal state, got ${String(state)}`)
+  }
+  const present = new Set(entries.map(([name]) => name.toLowerCase()))
+  const missingKey = graph.keyColumns.find((key) => !present.has(key.toLowerCase()))
+  if (missingKey !== undefined) {
+    return refuse(graph, `tombstone row must include key column ${missingKey}`)
+  }
+  const columnRefusal = columnsRefusal(graph, entries.map(([name]) => name), true)
+  if (columnRefusal !== undefined) return refuse(graph, columnRefusal)
+  const sql = buildTombstoneSql(graph.table, graph.keyColumns, entries.map(([name]) => name))
+  return SyncTx.map(tx.exec(sql, entries.map(([, value]) => value)), (result) => ({
+    inserted: result.rows.length > 0,
+  }))
+}
+
 function frozenCopy<A>(value: A): A {
   if (Array.isArray(value)) return Object.freeze([...value]) as A
   if (typeof value === "object" && value !== null) {
@@ -126,6 +154,7 @@ export function defineStateMachine<
     transition: (tx, key, options) =>
       runTransition(graph, tx, key, options as UntypedTransition),
     insert: (tx, row) => runInsert(graph, tx, row),
+    tombstone: (tx, row) => runTombstone(graph, tx, row),
   }
   return Object.freeze(machine)
 }

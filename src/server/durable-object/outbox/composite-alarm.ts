@@ -6,6 +6,7 @@ import { HeraSqlError, type SyncEffect } from "../types.js"
 import { type HeraOutboxDrainResult, type HeraOutboxOrdering } from "./types.js"
 import { clampAlarmAt, computeCompositeAlarmAt } from "./alarm-slot.js"
 import { runCallback } from "../../../core/fn/callback-result.js"
+import { pruneExpiredRevocations } from "../revocation/schema.js"
 import { clearDomainAlarmMeta, readDomainAlarmAt } from "./store.js"
 
 /**
@@ -88,6 +89,7 @@ export function runCompositeAlarmEffect(options: {
     if (!options.isInitialized()) {
       return
     }
+    pruneExpiredRevocations(storage.sql, nowMs)
     if (hookFailure !== undefined) {
       return yield* Effect.failCause(hookFailure)
     }

@@ -10,7 +10,7 @@ import { createMemoize } from "./memo.js"
 import { logRenewed, renewExhausted, type RenewalDeps } from "./renewal.js"
 import { expiryAt } from "./retention.js"
 import { DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS, DEFAULT_OPERATION_MAX_ATTEMPTS } from "./schema.js"
-import { type AttemptSettlement, claimAttempt, type OperationRow, settleAttempt } from "./store.js"
+import { type AttemptSettlement, claimAttempt, type OperationRow, raiseOperationDrainUntil, settleAttempt } from "./store.js"
 import {
   type HeraOperationDefinition,
   HeraOperationError,
@@ -21,7 +21,11 @@ import {
 export interface AttemptDeps extends RenewalDeps {
   readonly registry: HeraOperationRegistry
   readonly self: () => unknown
+  /** Live in-memory abort controllers keyed by `${channel}\0${id}`, aborted on `cancelOperation`. */
+  readonly activeControllers?: Map<string, Set<AbortController>> | undefined
 }
+
+export const operationControllerKey = (channel: string, id: string): string => `${channel}\0${id}`
 
 class AttemptTimeout extends Error {}
 
@@ -46,6 +50,12 @@ function runHandler(
   const controller = new AbortController()
   const { signal } = controller
   const { channel, generation, id } = attempt
+  const key = operationControllerKey(channel, id)
+  const bucket = deps.activeControllers?.get(key) ?? new Set<AbortController>()
+  if (deps.activeControllers !== undefined) {
+    bucket.add(controller)
+    deps.activeControllers.set(key, bucket)
+  }
   const memoize = createMemoize({ ...deps, sql: deps.storage.sql, attempt, signal })
   const work = runCallback<unknown>(() =>
     definition.run(
@@ -62,7 +72,15 @@ function runHandler(
     Effect.andThen(Effect.sync(() => controller.abort())),
     Effect.andThen(Effect.fail(new AttemptTimeout(`The attempt timed out after ${timeoutMs} ms`)))
   )
-  return Effect.raceFirst(work, timeout)
+  return Effect.raceFirst(work, timeout).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (deps.activeControllers === undefined) return
+        bucket.delete(controller)
+        if (bucket.size === 0) deps.activeControllers.delete(key)
+      })
+    )
+  )
 }
 
 /**
@@ -90,7 +108,14 @@ export function runAttempt(deps: AttemptDeps, due: OperationRow): Effect.Effect<
   const settle = (attempt: OperationRow, settlement: AttemptSettlement) =>
     Effect.gen(function* () {
       const renewed = yield* storageStep("operations.settle", () => {
-        if (!deps.isInitialized() || !settleAttempt(deps.storage, attempt, settlement, deps.now())) return null
+        if (!deps.isInitialized()) return null
+        const nowMs = deps.now()
+        if (!settleAttempt(deps.storage, attempt, settlement, nowMs)) {
+          if (settlement.status !== "completed" && settlement.abandonedUntil !== undefined) {
+            raiseOperationDrainUntil(deps.storage.sql, attempt.channel, attempt.id, attempt.generation, settlement.abandonedUntil, nowMs)
+          }
+          return null
+        }
         return settlement.status === "failed" && settlement.exhausted ? renewExhausted(deps) : []
       })
       if (renewed === null || settlement.status === "completed") return
@@ -111,23 +136,27 @@ export function runAttempt(deps: AttemptDeps, due: OperationRow): Effect.Effect<
       }
     })
 
-  const failed = (reason: string, spent: boolean): AttemptSettlement => ({
+  const failed = (reason: string, spent: boolean, abandonedUntil?: number): AttemptSettlement => ({
     status: "failed",
     reason,
     exhausted: spent && deps.deployVersion !== undefined,
+    ...(abandonedUntil === undefined ? {} : { abandonedUntil }),
   })
 
   const afterFailure = (attempt: OperationRow, err: unknown): AttemptSettlement => {
     const reason = reasonOf(err)
+    const timedOut = err instanceof AttemptTimeout
+    const abandonedUntil = timedOut ? (attempt.nextAttemptAt ?? deps.now()) : undefined
     const retryable =
-      err instanceof AttemptTimeout || (!HeraOperationFatalError.is(err) && (definition?.isRetryable?.(err) ?? true))
+      timedOut || (!HeraOperationFatalError.is(err) && (definition?.isRetryable?.(err) ?? true))
     return retryable && attempt.attempt < maxAttempts
       ? {
           status: "pending",
           reason,
           nextAttemptAt: deps.now() + computeOutboxBackoffMs(attempt.attempt, definition?.backoff),
+          ...(abandonedUntil === undefined ? {} : { abandonedUntil }),
         }
-      : failed(reason, retryable)
+      : failed(reason, retryable, abandonedUntil)
   }
 
   return Effect.gen(function* () {

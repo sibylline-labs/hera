@@ -6,7 +6,8 @@ import { sha256HexSync } from "./sha256.js";
 export type ObligationKind = "private-field-non-interference" | "custody-taint-and-injection-containment" | "value-conservation"
   | "envoy-actor-turn-fencing"
   | "errand-idempotent-crash-recovery"
-  | "external-webhook-lifecycle";
+  | "external-webhook-lifecycle"
+  | "external-resource-lifecycle";
 
 const UNKNOWN_COMMIT = "0".repeat(40);
 

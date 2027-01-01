@@ -7,6 +7,16 @@ the version is 0.x, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
+### Added
+
+- `HeraStateMachine.tombstone(tx, row)` inserts a declared terminal state with `ON CONFLICT(<pk>) DO NOTHING RETURNING <pk>`, resolving `{ inserted }`, so out-of-order revocations persist without inserting a placeholder initial row or overwriting an existing live row ([guide](docs/guides/durable-objects.md#9-state-machines-herastatemachinedefine)).
+- `HeraRevocationLedger` (`@sibylline-labs/hera/durable-object`, `/server`, and the root): credential-free pre-provision revocation tombstones (`_hera_revocations`) with monotonic retention, `SyncTx` composition, creating-door compatibility, and automatic composite-alarm expiry ([guide](docs/guides/durable-objects.md#15-commutative-revocation-tombstones-herarevocationledger)).
+- `HeraResourceFence` (`@sibylline-labs/hera/durable-object`, `/server`, and the root): SQLite-backed in-flight attempt leases and strictly monotonic abandoned-RPC drain fences (`acquire`, `renew`, `isHeld`, `finish`, `abandon`, `close`, `closeAll`, `drainStatus`, `drainStatusAll`) for Durable Objects provisioning external resources across open input gates ([guide](docs/guides/durable-objects.md#16-monotonic-resource-fences-heraresourcefence)).
+- `cancelOperation(id, channel?)` and `getDrainStatus(op, id, channel?)` on `this.operations`: cancels pending durable operations, aborts live attempt `AbortSignal`s, and keeps a strictly monotonic `drainUntil` floor across timed-out and cancelled in-flight attempts ([guide](docs/guides/durable-objects.md#12-durable-operations-txenqueueoperation-static-operations)).
+- `runExternalResourceLifecycleDst` (`@sibylline-labs/hera/testing/dst/obligations`, `external-resource-lifecycle`): deterministic simulation obligation with five mutants covering scalar-hold clearing, missing/cold revocation tombstones, early purge, and missing inter-hop fence rechecks ([guide](docs/guides/testing.md#71-obligations-sibylline-labsheratestingdstobligations)).
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

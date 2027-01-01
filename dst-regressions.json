@@ -84,6 +84,20 @@
         "seed": 5,
         "invariant": "each-item-filed-once"
       }
+    ],
+    "external-resource-lifecycle": [
+      {
+        "seed": 143,
+        "invariant": "no-orphan-compute-after-settle"
+      },
+      {
+        "seed": 1,
+        "invariant": "no-late-provision-after-revoke"
+      },
+      {
+        "seed": 9,
+        "invariant": "no-second-hop-after-cancel"
+      }
     ]
   }
 }

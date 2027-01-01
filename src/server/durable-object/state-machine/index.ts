@@ -13,6 +13,8 @@ export {
   type HeraStateSetColumns,
   type HeraStateSources,
   type HeraStateTargets,
+  type HeraStateTombstoneResult,
+  type HeraStateTombstoneRow,
   type HeraStateTransitionOptions,
   type HeraStateTransitionResult,
   type NoDeadEndNonTerminal,

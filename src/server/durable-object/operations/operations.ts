@@ -3,16 +3,24 @@ import { runDueRows } from "../run-due.js"
 import { wrapSqlError } from "../sql/storage-adapter.js"
 import { SyncTx } from "../sql/sync-effect.js"
 import { HeraSqlError, type SyncEffect } from "../types.js"
-import { type AttemptDeps, runAttempt } from "./attempt.js"
+import { type AttemptDeps, operationControllerKey, runAttempt } from "./attempt.js"
 import { canonicalJson } from "./canonical-json.js"
 import { decodeStored } from "./codec.js"
 import { isSameInput, toOperationInput } from "./input.js"
 import { renewOnWake, toDeployVersion } from "./renewal.js"
 import { deleteExpired, deleteSettledBefore, restartRetention } from "./retention.js"
 import { DEFAULT_OPERATION_CHANNEL } from "./schema.js"
-import { insertOperation, readDueOperations, readOperation, toHandle } from "./store.js"
+import {
+  cancelOperationRow,
+  insertOperation,
+  readDueOperations,
+  readOperation,
+  readOperationDrainStatus,
+  toHandle,
+} from "./store.js"
 import {
   type HeraOperationDefinition,
+  type HeraOperationDrainStatus,
   type HeraEnqueueOperation,
   HeraOperationConflictError,
   HeraOperationError,
@@ -45,7 +53,8 @@ function requireName(field: "channel" | "id", value: unknown): string {
 
 /** Built once per instance, as the object wakes: operations another deploy version left exhausted are renewed here. */
 export function createOperations(options: OperationsDeps): OperationsRuntime {
-  const deps: OperationsDeps = { ...options, deployVersion: toDeployVersion(options.deployVersion) }
+  const activeControllers = new Map<string, Set<AbortController>>()
+  const deps: OperationsDeps = { ...options, deployVersion: toDeployVersion(options.deployVersion), activeControllers }
   const { sql } = deps.storage
 
   const definitionOf = (operation: string, op: string): HeraOperationDefinition<any, any> => {
@@ -102,7 +111,12 @@ export function createOperations(options: OperationsDeps): OperationsRuntime {
           lastError: row.lastError,
         }
       case "failed":
-        return { status: "failed", error: row.lastError ?? "" }
+        return {
+          status: "failed",
+          error: row.lastError ?? "",
+          ...(row.cancelledAt !== null ? { cancelled: true } : {}),
+          ...(row.drainUntil !== null ? { drainUntil: row.drainUntil } : {}),
+        }
       case "completed": {
         const { result } = definitionOf("getOperationResult", op)
         return {
@@ -112,6 +126,34 @@ export function createOperations(options: OperationsDeps): OperationsRuntime {
       }
     }
   }
+
+  const cancelOperation = (
+    id: string,
+    channel: string = DEFAULT_OPERATION_CHANNEL
+  ): SyncEffect<boolean, HeraSqlError> =>
+    SyncTx.try({
+      try: () => {
+        requireName("channel", channel)
+        requireName("id", id)
+        if (!deps.isInitialized()) return false
+        const cancelled = cancelOperationRow(deps.storage, channel, id, deps.now())
+        if (cancelled) {
+          const live = activeControllers.get(operationControllerKey(channel, id))
+          if (live !== undefined) {
+            for (const controller of live) controller.abort()
+          }
+        }
+        return cancelled
+      },
+      catch: wrapSqlError("cancelOperation", "Failed to cancel operation"),
+    })
+
+  const getDrainStatus = (
+    op: string,
+    id: string,
+    channel: string = DEFAULT_OPERATION_CHANNEL
+  ): HeraOperationDrainStatus =>
+    deps.isInitialized() ? readOperationDrainStatus(sql, op, id, channel, deps.now()) : { drained: true }
 
   const purgeOperationsBefore = (
     cutoffMs: number,
@@ -138,7 +180,7 @@ export function createOperations(options: OperationsDeps): OperationsRuntime {
   renewOnWake(deps)
 
   return {
-    operations: { getOperationResult, purgeOperationsBefore } as HeraOperations,
+    operations: { getOperationResult, cancelOperation, getDrainStatus, purgeOperationsBefore } as HeraOperations,
     enqueue,
     runDue: (nowMs) =>
       Effect.suspend(() =>

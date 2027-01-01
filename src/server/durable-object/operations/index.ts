@@ -5,6 +5,7 @@ export {
   HeraOperationConflictError,
   type HeraOperationContext,
   type HeraOperationDefinition,
+  type HeraOperationDrainStatus,
   HeraOperationError,
   HeraOperationFatalError,
   type HeraOperationHandle,

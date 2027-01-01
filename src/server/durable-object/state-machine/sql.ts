@@ -74,3 +74,16 @@ export function buildTransitionSql(input: {
 export function buildInsertSql(table: string, columns: ReadonlyArray<string>): string {
   return `INSERT INTO ${quote(table)} (${columns.map(quote).join(", ")}) VALUES (${placeholders(columns.length)})`
 }
+
+/**
+ * `INSERT INTO <table> (<columns>) VALUES (?, …) ON CONFLICT(<pk>) DO NOTHING RETURNING <firstPk>`:
+ * writes a terminal tombstone only when no row already holds the primary key.
+ */
+export function buildTombstoneSql(
+  table: string,
+  keyColumns: ReadonlyArray<string>,
+  columns: ReadonlyArray<string>
+): string {
+  const returning = quote(keyColumns[0] ?? columns[0] ?? "rowid")
+  return `${buildInsertSql(table, columns)} ON CONFLICT(${keyColumns.map(quote).join(", ")}) DO NOTHING RETURNING ${returning}`
+}

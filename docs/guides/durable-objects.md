@@ -767,7 +767,7 @@ UPDATE "tickets" SET "state" = ?, "notice" = ? WHERE "id" = ? AND "state" IN (?)
 It resolves `{ matched, count }`, the rows it moved, counted from `RETURNING` (on workerd, a
 cursor's `rowsWritten` also counts index writes). A row that already left `from` is not touched and
 the result is `{ matched: false, count: 0 }`: the caller lost the race and decides what that means.
-`insert(tx, row)` is `INSERT INTO "<table>" (…) VALUES (…)`. Identifiers are checked against
+`insert(tx, row)` is `INSERT INTO "<table>" (…) VALUES (…)`. `tombstone(tx, row)` writes a declared **terminal** state with `INSERT INTO "<table>" (…) VALUES (…) ON CONFLICT(<pk>) DO NOTHING RETURNING <pk>`, resolving `{ inserted }`: use it when a revocation or cancellation can arrive before the initial insert, so the terminal row persists without overwriting an existing live row. Identifiers are checked against
 `[A-Za-z_][A-Za-z0-9_]*`, compared case-insensitively and quoted; every value is a bound parameter.
 `where` is a literal SQL fragment ANDed into the `WHERE` as `(<where>)`; it must be one balanced
 predicate (no `;`, comments, or a `)` that closes the wrapper) whose only placeholders are bare `?`
@@ -1047,7 +1047,8 @@ export class OrgDO extends TenantDurableObject.configure<Env>({
 - **A deploy can renew a spent budget.** Give the object the version of its code, `deployVersion: env.CF_VERSION_METADATA?.id` with a version metadata binding, and an operation that failed only because `maxAttempts` ran out is tried again when that version changes. It gets a full budget and a new `ctx.generation`, keeps its finished steps, and logs `hera.operations.renewed` at warn. This happens on the object's next wake, or at once when the budget began under an earlier version. A restart under the same version renews nothing, so a crash loop stays bounded. A fatal or non-retryable failure is never renewed, and neither is one that ran out while no `deployVersion` was set. An operation still pending when you first set `deployVersion` counts as begun under an earlier version, so it gets one more budget. An object nothing calls does not wake for a deploy.
 - **A large payload is stored apart.** Below 2 KiB the canonical JSON (RFC 8785) sits in the operation's row. From 2 KiB the row holds its SHA-256 digest, and the bytes go in chunks of up to 1 MiB, so a payload may exceed SQLite's 2 MB limit on one value. A repeated id is then compared by digest. The digest is checked before each run, and a mismatch fails the operation without calling the handler. The chunks are deleted with the row and never before it.
 - **What is stored and logged.** The payload, result and step values are stored as JSON and never logged. A failure's reason is redacted, then stored and logged. The channel and id are logged, so keep secrets out of them.
-- **Results.** `this.operations.getOperationResult(op, id, channel?)` answers `{ status: "not_found" }`, `{ status: "pending", attempt, nextAttemptAt, lastError }`, `{ status: "completed", result }` or `{ status: "failed", error }`. An id held by another `op` is `not_found`. The `declare` line above types the names and results.
+- **Results.** `this.operations.getOperationResult(op, id, channel?)` answers `{ status: "not_found" }`, `{ status: "pending", attempt, nextAttemptAt, lastError }`, `{ status: "completed", result }` or `{ status: "failed", error, cancelled?, drainUntil? }`. An id held by another `op` is `not_found`. The `declare` line above types the names and results.
+- **Cancellation and monotonic draining.** `this.operations.cancelOperation(id, channel?)` is a `SyncEffect` that settles a pending operation as failed (`cancelled: true`), deletes its memos, aborts any live attempt's `ctx.signal`, and preserves any in-flight attempt lease in a strictly monotonic `drainUntil` floor (also raised whenever an attempt times out and never lowered by a later attempt). `this.operations.getDrainStatus(op, id, channel?)` answers `{ drained: true }` once the operation is no longer pending and the clock is past `drainUntil`, or `{ drained: false, waitUntilMs }` while an abandoned remote call may still land.
 - **Retention.** A completed operation whose definition sets `retentionMs` deletes itself on the alarm once that long has passed since it completed or was last enqueued again, whichever is later. After that the same id runs anew, so set it longer than any caller keeps retrying. The window is written when the operation completes or is enqueued again, so adding, changing or removing `retentionMs` does not touch the rows already completed until then: purge an old backlog. Failed operations, and completed ones without `retentionMs`, stay until you purge them. `this.operations.purgeOperationsBefore(cutoffMs, channel?)` deletes one channel's operations that settled before the cutoff and answers how many; without a channel it purges `default`. A pending operation is never purged. Run it from a cron job (§7). A purged id can be registered again, which is also how a failed operation is run afresh.
 - **Order.** A pass runs operations last, longest due first, `alarmJobConcurrency` at a time and at most `outboxBatchSize` a pass.
 - **Use it inside `transactWithOutbox`,** which arms the alarm for it. An operation registered in a plain `transactSync` waits for the next arm or wake.
@@ -1215,3 +1216,84 @@ When the buffer no longer holds everything after that cursor, the client gets `{
 - **`replay(ws, cursor)`** does the same on an open socket. Events the client already received are sent again, so it should drop a `seq` it has seen.
 - **A purge starts again at 1.** A client that kept a cursor from before it is told to resync only while its cursor is past the new `head`.
 - **Cost.** A resume reads one row per event it sends, so one of 250 events or more can log `hera.sql_hot_query` (§11).
+
+## 15. Commutative Revocation Tombstones (`HeraRevocationLedger`)
+
+When a caller picks an id before provisioning a grant or route, a `revoke(id)` can arrive before `provision(id)` — including on a cold object whose tables do not exist yet. `HeraRevocationLedger` keeps credential-free tombstones in `_hera_revocations` inside the caller's `SyncTx` transaction, with strictly monotonic retention and automatic composite-alarm expiry:
+
+```ts
+import * as Effect from "effect/Effect";
+import { HeraRevocationLedger, TenantDurableObject } from "@sibylline-labs/hera/durable-object";
+
+export class GrantDO extends TenantDurableObject.configure({
+  service: "grant-do",
+  storageCreation: "creating-doors",
+}) {
+  provision(id: string): Promise<"active" | "revoked"> {
+    const now = this.now();
+    return this.runDoor(
+      "grants.provision",
+      [],
+      (within) =>
+        this.runWithTenantCtx(
+          within(
+            this.db.transactSync(function* (tx) {
+              if (yield* HeraRevocationLedger.isRevoked(tx, "grants", id, now)) return "revoked" as const;
+              return "active" as const;
+            }),
+          ),
+        ),
+      { creates: true },
+    );
+  }
+
+  revoke(id: string): Promise<void> {
+    const now = this.now();
+    return this.runDoor(
+      "grants.revoke",
+      [],
+      (within) =>
+        this.runWithTenantCtx(
+          within(
+            this.db
+              .transactWithOutbox(function* (tx) {
+                yield* HeraRevocationLedger.record(tx, "grants", id, { nowMs: now, retentionMs: 86_400_000 });
+              })
+              .pipe(Effect.asVoid),
+          ),
+        ),
+      { creates: true },
+    );
+  }
+}
+```
+
+- **Monotonic retention.** Repeating `record` never shortens an existing `expiresAt`, and omitting `retentionMs` (or passing `null`) keeps the tombstone until explicit deletion or `purgeStorage()`.
+- **Creating-door revokes.** Mark authenticated internal `revoke` doors `{ creates: true }` alongside `provision`, while keeping public `authorize` doors `{ uninitialized: () => ... }` so unauthenticated reads never initialise storage.
+- **Alarm pruning.** Calling `record` inside `transactWithOutbox` arms the composite alarm for the earliest finite expiry, and the alarm prunes expired rows automatically; `prune(tx, nowMs, namespace?)` and `nextExpiryAt(tx, afterMs?)` are available for domain alarms.
+
+## 16. Monotonic Resource Fences (`HeraResourceFence`)
+
+When a Durable Object provisions external compute or remote grants across open input gates, timing out an attempt does not cancel the remote RPC already on the wire. `HeraResourceFence` separates live attempt leases (`_hera_resource_fence_attempts`) from strictly monotonic abandoned-attempt drain windows (`_hera_resource_fences.abandoned_until`), so a later attempt finishing cleanly never clears an earlier timed-out attempt's hold:
+
+```ts
+import { HeraResourceFence, TenantDurableObject } from "@sibylline-labs/hera/durable-object";
+
+export class RunDO extends TenantDurableObject.configure({ service: "run-do" }) {
+  canPurge(): Promise<boolean> {
+    const now = this.now();
+    return this.runWithTenantCtx(
+      this.db.transactSync(function* (tx) {
+        yield* HeraResourceFence.closeAll(tx, now);
+        return (yield* HeraResourceFence.drainStatusAll(tx, now)).drained;
+      }),
+    );
+  }
+}
+```
+
+- **`acquire(tx, fenceKey, { attemptId, leaseMs, nowMs, singleFlight? })`** claims a live attempt lease (refusing if `fenceKey` is closed, or `"busy"` when `singleFlight: true` and another attempt is live).
+- **`renew(tx, fenceKey, attemptId, { leaseMs, nowMs })`** / **`isHeld(...)`** re-checks before every subsequent external hop that the fence is still open and the attempt lease has not lapsed.
+- **`finish(tx, fenceKey, attemptId)`** releases only that attempt's row and never shrinks `abandoned_until`.
+- **`abandon(tx, fenceKey, attemptId, { fenceUntil, nowMs })`** releases the attempt and raises `abandoned_until` monotonically to `max(abandoned_until, fenceUntil, attempt.leaseUntil)`.
+- **`close` / `closeAll`** irreversibly closes fence keys, and **`drainStatus` / `drainStatusAll`** reports `{ drained: true }` only once every live lease and abandoned drain window has elapsed.

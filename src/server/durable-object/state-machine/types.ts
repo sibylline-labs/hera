@@ -108,6 +108,11 @@ export interface HeraStateTransitionResult {
   readonly count: number
 }
 
+/** The outcome of one terminal tombstone insert: `inserted` is true when no row already held the key. */
+export interface HeraStateTombstoneResult {
+  readonly inserted: boolean
+}
+
 /**
  * `W` when it is a non-empty string literal type. `never` for the wide `string` and for a template
  * literal type (`${string} OR 1=1`): both carry a runtime value. `{} extends Record<W, 1>` holds
@@ -150,6 +155,20 @@ export type HeraStateInsertRow<Row, Col extends string, I extends string> = {
         : HeraSqlValue
       : never
 } & { readonly [K in Col]: I }
+
+/**
+ * A `tombstone` row: the state column under its declared spelling in a terminal state, and no other
+ * key spelling the state column in another case.
+ */
+export type HeraStateTombstoneRow<Row, Col extends string, Term extends string> = {
+  readonly [K in keyof Row]: K extends Col
+    ? Term
+    : K extends string
+      ? Lowercase<K> extends Lowercase<Col>
+        ? never
+        : HeraSqlValue
+      : never
+} & { readonly [K in Col]: Term }
 
 export interface HeraStateTransitionOptions<
   From extends string,
@@ -210,4 +229,13 @@ export interface HeraStateMachineDefinition<
     tx: HeraKeyedSyncTx<Owner>,
     row: Row & HeraStateInsertRow<Row, Col, I>
   ) => SyncEffect<void, HeraSqlError>
+  /**
+   * `INSERT INTO <table> (…) VALUES (…) ON CONFLICT(<pk>) DO NOTHING RETURNING <pk>` with the state
+   * column in a terminal state, so a revocation arriving before creation leaves a terminal row and
+   * never overwrites an existing row.
+   */
+  readonly tombstone: <Owner extends string, Row extends Readonly<Record<string, HeraSqlValue>>>(
+    tx: HeraKeyedSyncTx<Owner>,
+    row: Row & HeraStateTombstoneRow<Row, Col, Term>
+  ) => SyncEffect<HeraStateTombstoneResult, HeraSqlError>
 }

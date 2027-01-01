@@ -27,6 +27,19 @@ export {
   runErrandCrashRecoveryReport,
 } from "./errand-crash-recovery/index.js";
 export {
+  ATTEMPT_TIMEOUT_MS,
+  EXTERNAL_RESOURCE_LIFECYCLE_KIND,
+  EXTERNAL_RESOURCE_LIFECYCLE_OBLIGATION_ID,
+  type ExternalResourceLifecycleDstOptions,
+  externalResourceLifecycleObligationId,
+  externalResourceLifecycleSuite,
+  type ExternalResourceLifecycleSuiteOptions,
+  FENCE_LEASE_MS,
+  type ResourceFenceAdapter,
+  runExternalResourceLifecycleDst,
+  runExternalResourceLifecycleReport,
+} from "./external-resource-lifecycle/index.js";
+export {
   ENTITY_LIFECYCLE,
   EXTERNAL_WEBHOOK_LIFECYCLE_KIND,
   EXTERNAL_WEBHOOK_LIFECYCLE_OBLIGATION_ID,

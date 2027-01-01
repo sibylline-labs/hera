@@ -1,8 +1,8 @@
 import { type OperationInput, writeInputChunks } from "./input.js"
-import type { HeraOperationHandle, HeraOperationStatus } from "./types.js"
+import type { HeraOperationDrainStatus, HeraOperationHandle, HeraOperationStatus } from "./types.js"
 
 export const COLUMNS =
-  "channel, id, op_name, payload_json, payload_digest, generation, attempt, status, next_attempt_at, result_json, last_error, budget_version, expires_at"
+  "channel, id, op_name, payload_json, payload_digest, generation, attempt, status, next_attempt_at, result_json, last_error, budget_version, expires_at, cancelled_at, drain_until"
 
 /** One stored operation. */
 export interface OperationRow {
@@ -23,6 +23,10 @@ export interface OperationRow {
   readonly budgetVersion: string | null
   /** When a completed operation deletes itself; `null` keeps it. */
   readonly expiresAt: number | null
+  /** When the operation was cancelled, or `null`. */
+  readonly cancelledAt: number | null
+  /** Strictly monotonic upper bound of timed-out or cancelled-in-flight attempt windows, or `null`. */
+  readonly drainUntil: number | null
 }
 
 function rows(sql: SqlStorage, query: string, ...params: ReadonlyArray<unknown>) {
@@ -47,6 +51,8 @@ export function toOperationRow(row: Record<string, unknown>): OperationRow {
     lastError: textOrNull(row.last_error),
     budgetVersion: textOrNull(row.budget_version),
     expiresAt: numberOrNull(row.expires_at),
+    cancelledAt: numberOrNull(row.cancelled_at),
+    drainUntil: numberOrNull(row.drain_until),
   }
 }
 
@@ -156,12 +162,13 @@ export function claimAttempt(sql: SqlStorage, due: OperationRow, nowMs: number, 
 export type AttemptSettlement =
   | { readonly status: "completed"; readonly resultJson: string; readonly expiresAt: number | null }
   /** `exhausted`: only its retry budget ran out, so another deploy version may renew it. */
-  | { readonly status: "failed"; readonly reason: string; readonly exhausted: boolean }
-  | { readonly status: "pending"; readonly reason: string; readonly nextAttemptAt: number }
+  | { readonly status: "failed"; readonly reason: string; readonly exhausted: boolean; readonly abandonedUntil?: number | undefined }
+  | { readonly status: "pending"; readonly reason: string; readonly nextAttemptAt: number; readonly abandonedUntil?: number | undefined }
 
 /**
  * Settles an attempt, and deletes the operation's memos unless a renewal may need them, in one transaction.
  * Answers false, having written nothing, when the attempt is no longer the current one.
+ * `drain_until` is strictly monotonic: a clean later settlement never lowers an earlier timeout's drain window.
  */
 export function settleAttempt(
   storage: DurableObjectStorage,
@@ -170,11 +177,14 @@ export function settleAttempt(
   nowMs: number
 ): boolean {
   const exhausted = settlement.status === "failed" && settlement.exhausted
+  const abandonedUntil = settlement.status === "completed" ? null : (settlement.abandonedUntil ?? null)
   return storage.transactionSync(() => {
     const matched = rows(
       storage.sql,
       `UPDATE _hera_operations SET status = ?, next_attempt_at = ?, result_json = ?, last_error = ?,
-         exhausted = ?, expires_at = ?, updated_at = ?
+         exhausted = ?, expires_at = ?,
+         drain_until = CASE WHEN ? IS NULL THEN drain_until ELSE MAX(COALESCE(drain_until, 0), ?) END,
+         updated_at = ?
        WHERE ${CURRENT_ATTEMPT} RETURNING id`,
       settlement.status,
       settlement.status === "pending" ? settlement.nextAttemptAt : null,
@@ -182,6 +192,8 @@ export function settleAttempt(
       settlement.status === "completed" ? null : settlement.reason,
       exhausted ? 1 : 0,
       settlement.status === "completed" ? settlement.expiresAt : null,
+      abandonedUntil,
+      abandonedUntil,
       nowMs,
       ...currentAttemptParams(claimed)
     )
@@ -196,4 +208,81 @@ export function settleAttempt(
     }
     return matched.length > 0
   })
+}
+
+/** Monotonically raises `drain_until` when a timed-out attempt was already superseded before settling. */
+export function raiseOperationDrainUntil(
+  sql: SqlStorage,
+  channel: string,
+  id: string,
+  generation: number,
+  fenceUntil: number,
+  nowMs: number
+): void {
+  rows(
+    sql,
+    `UPDATE _hera_operations
+     SET drain_until = MAX(COALESCE(drain_until, 0), ?), updated_at = ?
+     WHERE channel = ? AND id = ? AND generation = ?`,
+    fenceUntil,
+    nowMs,
+    channel,
+    id,
+    generation
+  )
+}
+
+/** Cancels a pending operation, clearing its memos and preserving any live attempt lease in `drain_until`. */
+export function cancelOperationRow(storage: DurableObjectStorage, channel: string, id: string, nowMs: number): boolean {
+  return storage.transactionSync(() => {
+    const existing = readOperation(storage.sql, channel, id)
+    if (existing === null || existing.status !== "pending") return false
+    const liveLease =
+      existing.attempt > 0 && existing.nextAttemptAt !== null && existing.nextAttemptAt > nowMs
+        ? existing.nextAttemptAt
+        : null
+    const matched = rows(
+      storage.sql,
+      `UPDATE _hera_operations
+       SET status = 'failed', next_attempt_at = NULL, last_error = 'Operation cancelled',
+           exhausted = 0, cancelled_at = ?,
+           drain_until = CASE WHEN ? IS NULL THEN drain_until ELSE MAX(COALESCE(drain_until, 0), ?) END,
+           updated_at = ?
+       WHERE channel = ? AND id = ? AND status = 'pending' RETURNING id`,
+      nowMs,
+      liveLease,
+      liveLease,
+      nowMs,
+      channel,
+      id
+    )
+    if (matched.length > 0) {
+      rows(
+        storage.sql,
+        "DELETE FROM _hera_operation_memos WHERE channel = ? AND op_id = ? AND generation = ?",
+        existing.channel,
+        existing.id,
+        existing.generation
+      )
+    }
+    return matched.length > 0
+  })
+}
+
+/** Whether `(channel, id)` of `op` is settled and past every abandoned/cancelled attempt lease at `nowMs`. */
+export function readOperationDrainStatus(
+  sql: SqlStorage,
+  op: string,
+  id: string,
+  channel: string,
+  nowMs: number
+): HeraOperationDrainStatus {
+  const row = readOperation(sql, channel, id)
+  if (row === null || row.op !== op) return { drained: true }
+  const abandoned = row.drainUntil !== null && row.drainUntil > nowMs ? row.drainUntil : 0
+  if (row.status === "pending") {
+    const pendingUntil = Math.max(row.nextAttemptAt ?? nowMs, nowMs)
+    return { drained: false, waitUntilMs: Math.max(pendingUntil, abandoned) }
+  }
+  return abandoned > 0 ? { drained: false, waitUntilMs: abandoned } : { drained: true }
 }

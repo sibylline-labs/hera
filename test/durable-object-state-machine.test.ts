@@ -334,3 +334,59 @@ describe("HeraStateMachine.define refusals", () => {
     expect(LABEL_PINS.pk).toEqual(["team_id", "slot"])
   })
 })
+
+describe("HeraStateMachine.tombstone", () => {
+  // admits: integration: a terminal tombstone arriving before insert must persist cleanly and never overwrite an existing row
+  it("inserts a terminal tombstone when absent and is a no-op when a row already holds the key", () => {
+    const object = makeObject()
+    const first = Effect.runSync(
+      object.db.transactSync((tx) => ASKS.tombstone(tx, { id: "t1", state: "withdrawn", door: null }))
+    )
+    expect(first).toEqual({ inserted: true })
+    expect(askRow(object, "t1")).toMatchObject({ id: "t1", state: "withdrawn" })
+
+    const repeat = Effect.runSync(
+      object.db.transactSync((tx) => ASKS.tombstone(tx, { id: "t1", state: "answered", door: "late" }))
+    )
+    expect(repeat).toEqual({ inserted: false })
+    expect(askRow(object, "t1")).toMatchObject({ id: "t1", state: "withdrawn", door: null })
+
+    // Existing open row is never overwritten by tombstone.
+    seedAsk(object, "a-live")
+    const overLive = Effect.runSync(
+      object.db.transactSync((tx) => ASKS.tombstone(tx, { id: "a-live", state: "withdrawn", door: null }))
+    )
+    expect(overLive).toEqual({ inserted: false })
+    expect(askRow(object, "a-live")).toMatchObject({ id: "a-live", state: "open" })
+  })
+
+  // admits: integration: composite PK tombstones use all key columns in ON CONFLICT
+  it("supports composite primary keys", () => {
+    const object = makeObject()
+    const res = Effect.runSync(
+      object.db.transactSync((tx) => LABEL_PINS.tombstone(tx, { team_id: "t1", slot: "s1", status: "pinned" }))
+    )
+    expect(res).toEqual({ inserted: true })
+    const dup = Effect.runSync(
+      object.db.transactSync((tx) => LABEL_PINS.tombstone(tx, { team_id: "t1", slot: "s1", status: "pinned" }))
+    )
+    expect(dup).toEqual({ inserted: false })
+  })
+
+  // admits: boundary-io: untyped callers passing a non-terminal state or missing key column must fail closed
+  it("refuses a non-terminal state or missing key column at runtime", () => {
+    const object = makeObject()
+    const untyped = ASKS as unknown as {
+      tombstone: (tx: HeraKeyedSyncTx, row: Record<string, string>) => SyncEffect<unknown, HeraSqlError>
+    }
+    const nonTerm = Effect.runSyncExit(
+      object.db.transactSync((tx) => untyped.tombstone(tx, { id: "bad", state: "open" }))
+    )
+    expect(HeraStateMachineError.is(refusalOf(nonTerm))).toBe(true)
+
+    const noKey = Effect.runSyncExit(
+      object.db.transactSync((tx) => untyped.tombstone(tx, { state: "withdrawn" }))
+    )
+    expect(HeraStateMachineError.is(refusalOf(noKey))).toBe(true)
+  })
+})

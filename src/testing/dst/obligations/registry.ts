@@ -4,6 +4,11 @@ import { type ActorTurnFencingDstOptions, runActorTurnFencingDst, runActorTurnFe
 import { type CustodyDstOptions, runCustodyDst, runCustodyReport } from "./custody/index.js";
 import { type ErrandCrashRecoveryDstOptions, runErrandCrashRecoveryDst, runErrandCrashRecoveryReport } from "./errand-crash-recovery/index.js";
 import {
+  type ExternalResourceLifecycleDstOptions,
+  runExternalResourceLifecycleDst,
+  runExternalResourceLifecycleReport,
+} from "./external-resource-lifecycle/index.js";
+import {
   type ExternalWebhookLifecycleDstOptions,
   runExternalWebhookLifecycleDst,
   runExternalWebhookLifecycleReport,
@@ -118,6 +123,31 @@ export const DST_OBLIGATION_SUITES: ReadonlyArray<DstObligationEntry> = [
       mutant("stale-run-close", "only-the-holder-closes", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "stale-run-close" })),
       mutant("failed-run-settles", "settles-only-when-closed-outside", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "failed-run-settles" })),
       mutant("early-item-check", "each-item-filed-once", (o) => runExternalWebhookLifecycleReport({ ...o, mode: "early-item-check" })),
+    ],
+  },
+  {
+    name: "external-resource-lifecycle",
+    kind: "external-resource-lifecycle",
+    mode: "hardened-fence",
+    report: (o) =>
+      runExternalResourceLifecycleReport({ ...o, mode: "hardened-fence" } satisfies ExternalResourceLifecycleDstOptions) as DstReport<DstMessage>,
+    attest: (o) => runExternalResourceLifecycleDst({ ...o, mode: "hardened-fence" }),
+    mutants: [
+      mutant("scalar-hold-clear-bug", "no-orphan-compute-after-settle", (o) =>
+        runExternalResourceLifecycleReport({ ...o, mode: "scalar-hold-clear-bug" })
+      ),
+      mutant("missing-revoke-tombstone-bug", "no-late-provision-after-revoke", (o) =>
+        runExternalResourceLifecycleReport({ ...o, mode: "missing-revoke-tombstone-bug" })
+      ),
+      mutant("cold-revoke-skip-bug", "no-late-provision-after-revoke", (o) =>
+        runExternalResourceLifecycleReport({ ...o, mode: "cold-revoke-skip-bug" })
+      ),
+      mutant("early-purge-bug", "no-purge-while-fence-open", (o) =>
+        runExternalResourceLifecycleReport({ ...o, mode: "early-purge-bug" })
+      ),
+      mutant("missing-hop-recheck-bug", "no-second-hop-after-cancel", (o) =>
+        runExternalResourceLifecycleReport({ ...o, mode: "missing-hop-recheck-bug" })
+      ),
     ],
   },
 ];

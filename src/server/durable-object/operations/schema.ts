@@ -23,6 +23,8 @@ export const HERA_OPERATIONS_DDL = [
     budget_version TEXT,
     exhausted INTEGER NOT NULL DEFAULT 0,
     expires_at INTEGER,
+    cancelled_at INTEGER,
+    drain_until INTEGER,
     PRIMARY KEY (channel, id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_hera_operations_due ON _hera_operations (next_attempt_at) WHERE status = 'pending'`,
@@ -59,6 +61,8 @@ export function ensureOperationColumns(sql: SqlStorage): void {
     budget_version: "TEXT",
     exhausted: "INTEGER NOT NULL DEFAULT 0",
     expires_at: "INTEGER",
+    cancelled_at: "INTEGER",
+    drain_until: "INTEGER",
   })
   sql.exec("CREATE INDEX IF NOT EXISTS idx_hera_operations_expiry ON _hera_operations (expires_at) WHERE expires_at IS NOT NULL").toArray()
   sql.exec("CREATE INDEX IF NOT EXISTS idx_hera_operations_exhausted ON _hera_operations (budget_version) WHERE exhausted = 1").toArray()

@@ -11,6 +11,7 @@ import {
 } from "./store.js"
 import { readEarliestJobAt } from "../jobs/store.js"
 import { readNextOperationAt } from "../operations/store.js"
+import { readNextRevocationExpiryAt } from "../revocation/schema.js"
 import { readNextStateOutboxRetryAt } from "./state-store.js"
 import type { AlarmDriver } from "../alarm-driver.js"
 import type { HeraOutboxOrdering } from "./types.js"
@@ -41,6 +42,7 @@ export function computeCompositeAlarmAt(
     readDomainAlarmAt(sqlStorage),
     readEarliestJobAt(sqlStorage),
     readNextOperationAt(sqlStorage, afterMs),
+    readNextRevocationExpiryAt(sqlStorage, afterMs),
   ].filter((at): at is number => at !== null && at > afterMs)
   return times.length === 0 ? null : Math.min(...times)
 }

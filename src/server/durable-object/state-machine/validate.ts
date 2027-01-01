@@ -8,6 +8,7 @@ export interface StateGraph {
   readonly column: string
   readonly states: ReadonlySet<string>
   readonly initial: ReadonlySet<string>
+  readonly terminal: ReadonlySet<string>
   readonly exits: ReadonlyMap<string, ReadonlySet<string>>
 }
 
@@ -106,6 +107,7 @@ export function validateStateMachineSpec(spec: UntypedSpec): StateGraph {
     column: spec.column as string,
     states: new Set(spec.states as ReadonlyArray<string>),
     initial: new Set(spec.initial as ReadonlyArray<string>),
+    terminal: new Set(spec.terminal as ReadonlyArray<string>),
     exits,
   }
 }

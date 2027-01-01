@@ -1,5 +1,7 @@
+import { HERA_FENCES_DDL } from "../fence/schema.js"
 import { HERA_JOBS_DDL } from "../jobs/store.js"
 import { HERA_OPERATIONS_DDL } from "../operations/schema.js"
+import { HERA_REVOCATIONS_DDL } from "../revocation/schema.js"
 import { HERA_OUTBOX_SEQ_DDL } from "./sequence.js"
 import { HERA_STATE_OUTBOX_DDL } from "./state-schema.js"
 import {
@@ -61,6 +63,8 @@ export const HERA_INTERNAL_DDL = [
   ...HERA_JOBS_DDL,
   ...HERA_STATE_OUTBOX_DDL,
   ...HERA_OPERATIONS_DDL,
+  ...HERA_REVOCATIONS_DDL,
+  ...HERA_FENCES_DDL,
 ] as const
 
 export interface RawOutboxSqlRow {

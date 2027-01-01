@@ -527,6 +527,13 @@ console.log(leaks.results[0]?.status, held.results[0]?.status, followed.results[
   | `early-item-check` | whether an item is filed is asked before the lookup only | `each-item-filed-once` |
 
   At rest, `mirror-converges` also asks that the object knows what the third party knows. The suite imports no effect, so its lifecycle is a pure compare-and-set over `ENTITY_LIFECYCLE`, a declaration `HeraStateMachine.define` takes as it is. `externalWebhookLifecycleSuite({ mode, storage, funnel })` runs it over your own `LifecycleFunnel`, such as one built on the real machine.
+- **`runExternalResourceLifecycleDst`** (`external-resource-lifecycle`): a Durable Object provisioning a two-hop external resource (compute without a pre-create tombstone plus a grant object with commutative revocation tombstones) under wire stalls past timeout, follow-up retries, concurrent cancels, and purges. `hardened-fence` passes. Each mutant plants one defect:
+  - `scalar-hold-clear-bug` (a later clean attempt clears an earlier timed-out attempt's drain hold → `no-orphan-compute-after-settle`),
+  - `missing-revoke-tombstone-bug` (revoking an unknown id writes no tombstone → `no-late-provision-after-revoke`),
+  - `cold-revoke-skip-bug` (revoking on an uninitialised object skips tombstoning → `no-late-provision-after-revoke`),
+  - `early-purge-bug` (`purge` wipes storage before open fences drain → `no-purge-while-fence-open`),
+  - `missing-hop-recheck-bug` (a multi-hop attempt starts hop 2 after its fence closed → `no-second-hop-after-cancel`).
+  `externalResourceLifecycleSuite({ mode, fenceFactory })` also accepts a `ResourceFenceAdapter` backed by the real SQLite `HeraResourceFence`.
 
 A `mode` is a fixture, not a deployment: the obligations prove the fuzzer finds each leak class and stays quiet on the hardened shape, so a verifier can trust a pass.
 

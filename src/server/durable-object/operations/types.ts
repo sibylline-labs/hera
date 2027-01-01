@@ -134,6 +134,10 @@ export type HeraEnqueueOperation = <Payload = unknown>(
   input: HeraOperationInput<Payload>
 ) => SyncEffect<HeraOperationHandle, HeraOperationConflictError | HeraOperationError | HeraSqlError>
 
+export type HeraOperationDrainStatus =
+  | { readonly drained: true }
+  | { readonly drained: false; readonly waitUntilMs: number }
+
 export type HeraOperationResult<Result = unknown> =
   | { readonly status: "not_found" }
   | {
@@ -144,7 +148,12 @@ export type HeraOperationResult<Result = unknown> =
     }
   | { readonly status: "completed"; readonly result: Result }
   /** `error` is the last attempt's redacted reason. */
-  | { readonly status: "failed"; readonly error: string }
+  | {
+      readonly status: "failed"
+      readonly error: string
+      readonly cancelled?: boolean | undefined
+      readonly drainUntil?: number | null | undefined
+    }
 
 /** `this.operations`; narrow it with `declare readonly operations: HeraOperations<typeof MyDO.operations>`. */
 export interface HeraOperations<
@@ -156,6 +165,18 @@ export interface HeraOperations<
     id: string,
     channel?: string
   ): HeraOperationResult<Registry[Name] extends HeraOperationDefinition<any, infer Result, any> ? Result : never>
+  /**
+   * Cancels a pending operation inside a transaction, aborting any live attempt's `AbortSignal` and
+   * keeping a monotonic `drainUntil` floor when an attempt was in flight or previously timed out.
+   * Answers true when a pending operation was cancelled.
+   */
+  cancelOperation(id: string, channel?: string): SyncEffect<boolean, HeraSqlError>
+  /** Whether the operation is no longer pending and every timed-out/cancelled attempt window has elapsed. */
+  getDrainStatus<Name extends keyof Registry & string>(
+    op: Name,
+    id: string,
+    channel?: string
+  ): HeraOperationDrainStatus
   /**
    * Deletes the operations of one channel (default `default`) that settled before `cutoffMs`, and
    * answers how many. A pending operation is never deleted. A purged id can be registered again.
