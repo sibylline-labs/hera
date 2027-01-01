@@ -160,11 +160,12 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
    - `nextFlushAt` and `nextExpiryAt` feed the object's own jobs; nothing here arms an alarm
    - `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider`, `AmbientEscalator`: types for the pipeline, with trust and privacy left to the consumer
 
-18. [**Signed Tokens (`HeraJws`)**](guides/jws.md)
+18. [**Signed Tokens (`HeraJws`, `HeraOidc`)**](guides/jws.md)
    - `HeraJws.signer(status)`: compact ES256 JWS under the highest version of a `HeraConfig.keyring` of P-256 keys, with `kid` = the version
    - `signer.jwks`: the public key set of every version, so a token signed before a rotation still verifies
    - `HeraJws.rs256JwtSigner(status, { lifetimeSeconds })`: short-lived RS256 JWTs over `{ iat, exp, iss }` from an RSA private key PEM (PKCS#1 or PKCS#8), as a GitHub App signs them
    - WebCrypto only; a failure is `HeraConfigError` (`unconfigured` or `invalid`) and never holds key material.
+   - `HeraOidc.checkJwt` and `HeraOidc.makeKeySets`: verify a JWT someone else signed, with every rule pinned and one lookup per window for an unknown `kid`
 19. [**Typed Boundary Primitives (`HeraV1`, `@sibylline-labs/hera/v1`, `@sibylline-labs/hera/v1/descriptors`)**](guides/v1-boundaries.md)
    - Flat 8-scheme SRN grammar (`svc`, `door`, `res`, `obj`, `wire`, `secret`, `flag`, `config`) including `srn:wire:` envelopes and `srn:obj:http/raw@1` (`OPAQUE_HTTP_RAW_SRN`, `wrapOpaqueHttpRaw`)
    - Unforgeable phantom brands (`ObjValue`, `EnvelopeValue`, `OpaqueHttpRaw`), `defineObject` (with `terminal?: boolean`, `independent?: boolean`, `order`, `alias`, `derived_from`, entry-only `.wrap`), and `defineEnvelope` (with typed `refusals`)
@@ -182,6 +183,10 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
    - A Cloudflare Workflow whose `run` and steps are Effects: `step.do`, `step.waitForEvent`, `step.sleep`, `step.sleepUntil`
    - A 4xx refusal or `Hera.nonRetryable(error)` ends a step at its first attempt; `run` reads the failed step's `reason`, on a replay too
    - A result or event over 1 MiB, a result that is not plain data and a malformed event type are refused locally as in production
+22. [**External Clients (`ClientRegistry`, `OAuthGrants`, `@sibylline-labs/hera/edge`, `/oauth`)**](guides/external-clients.md)
+   - `exactOriginCors` and `originFreeEdgeCache`: other sites may read a reply only from a registered origin, and no stored reply names one
+   - `ClientRegistry.configure`: app lifecycle, contact codes, daily quotas, origin standing, ids that are never used again
+   - `OAuthGrants.configure`: PKCE codes, `listGrants` / `revokeGrant`, rotating refresh tokens whose replay ends the grant, `jti` replay
 
 ---
 
@@ -209,6 +214,8 @@ Welcome to the documentation for `@sibylline-labs/hera`, the shared Effect v4 LT
 | `@sibylline-labs/hera/hal` | Core | `HeraHal` (`shapeResponse`, `shapeLinks`, `decodeLinks`, `parseLinksMode`, `resolveNext`), `shapeHalResponse`, `shapeHalLinks`, `resolveHalNext`, `HalLinks`, `HalActionLink`, `LinksMode` | HAL `_links` steering contract shaped to a `LinksMode` budget |
 | `@sibylline-labs/hera/server` | Server | `publicRoute`, `authedRoute`, `tenantRoute`, `router`, `prefixRouter`, `bffPassthrough`, `defineEntrypoint`, `HeraWebhook`, `rpcMethod`, `rpcClient`, `queueConsumer`, `queueProducer`, `queueSend`, `defineEventProducer`, `defineEventConsumer`, `TenantDurableObject`, `KeyedDurableObject`, `SyncTx`, `HeraStateMachine` | Full Cloudflare Worker & Durable Object server barrel |
 | `@sibylline-labs/hera/routes` | Server | `publicRoute`, `authedRoute`, `tenantRoute`, `router`, `prefixRouter`, `bffPassthrough`, `defineEntrypoint`, `matchRoutePath`, `matchPrefixRoute`, `resolveRequestId`, `HeraWebhook` | HTTP route builders, authority guard, body caps, routers, door descriptors, and HMAC/Stripe webhook verification |
+| `@sibylline-labs/hera/edge` | Server | `exactOriginCors`, `registeredOrigin`, `withCors`, `originFreeEdgeCache`, `readThrough`, `AppOrigin`, `isLoopbackOrigin` | Exact-origin CORS on every exit, and an edge cache that stores nothing of the caller |
+| `@sibylline-labs/hera/oauth` | Server | `ClientRegistry` (`configure`, `client`, `originStanding`, `migrations`), `OAuthGrants` (`configure`, `user`, `client`, `migrations`), `ClientAccessCodes` | Configurable Durable Objects for other people's apps and the grants users give them |
 | `@sibylline-labs/hera/rpc` | Server | `rpcMethod`, `rpcClient`, `HeraRpcFailOf`, `httpRpcMethod`, `httpRpcClient`, `HttpRpcRequest`, `HttpRpcReply`, `toHttpRpcRequest`, `fromHttpRpcRequest`, `toHttpRpcReply`, `fromHttpRpcReply`, `MAX_HTTP_RPC_BYTES`, `propagatingStub`, `HeraFilledStub`, `givenOptional`, `parseTraceparent`, `formatTraceparent` | Typed Worker-to-Worker RPC boundaries with `{ ok }` envelopes, opt-in retry, W3C trace propagation, and HTTP over RPC as structured-clone envelopes (no stream crosses the binding) |
 | `@sibylline-labs/hera/durable-object` (`./worker`) | Server | `TenantDurableObject`, `KeyedDurableObject`, `SyncTx`, `HeraJobScheduler`, `HeraOutbox`, `HeraOperation`, `HeraDurableCache`, `HeraDurableSocket`, `AlarmDriver`, `HeraStateMachine`, `HeraRevocationLedger`, `HeraResourceFence`, `runDoor`, `runDoorSync`, `hasSqlTable`, `hasSqlTableTx`, `withJurisdiction` | Multi-tenant and keyed SQLite DOs, lazy migrations, transactional outbox + ordered sequences, latest-state outbox, composite alarm jobs, keyed durable operations (with cancellation and monotonic draining), revocation tombstones, monotonic resource fences, a SQLite cache tier, hibernating WebSockets, state machines, and plain-stub doors |
 | `@sibylline-labs/hera/ambient` | Server | `HeraAmbient`, `HeraBurstWindow`, `HeraAmbientPermit`, `HeraAmbientParams`, `defineAmbientParams`, `paramsToolContracts`, `HeraAmbientConfigError`, `HeraAmbientParamError`, `AmbientConsumer`, `AmbientContextualiser`, `AmbientDecider`, `AmbientEscalator` | Durable Object burst coalescing and progressive-trust permit and closed control settings for ambient agents, plus pure pipeline types (no `cloudflare:workers` import, no optional peer) |
@@ -244,7 +251,7 @@ The npm package is compiled JavaScript, so plain Node imports it with no bundler
 |---|---|---|
 | Every subpath not listed below | Yes | `effect` |
 | `/testing/agent` | Yes | the optional peers above |
-| `.`, `/server`, `/durable-object` (`/worker`), `/testing/durable-object` | No | `cloudflare:workers`: workerd, or the `/testing/cloudflare-workers` stub |
+| `.`, `/server`, `/durable-object` (`/worker`), `/oauth`, `/testing/durable-object` | No | `cloudflare:workers`: workerd, or the `/testing/cloudflare-workers` stub |
 | `/agent` | No | `cloudflare:workers` and the optional peers |
 | `/workflow` | No | `cloudflare:workers` and `cloudflare:workflows`: workerd, or the `/testing` stubs |
 
@@ -256,8 +263,8 @@ An npm install carries declarations (`.d.ts`), read under `moduleResolution: "bu
 
 | Subpath | Ambient types it needs |
 |---|---|
-| `/core`, `/schema`, `/config`, `/config/positive-int`, `/context` (`/ctx`), `/errors` (`/error`), `/fn`, `/logger`, `/http`, `/object-store`, `/openapi`, `/authority`, `/flags`, `/telemetry`, `/routes`, `/rpc`, `/agent/models`, `/v1/descriptors` | None (pure TypeScript) |
-| `.` (root barrel), `/server`, `/durable-object` (`/worker`), `/ambient`, `/workflow`, `/agent`, `/agent/telemetry`, `/v1` | `@cloudflare/workers-types` |
+| `/core`, `/schema`, `/config`, `/config/positive-int`, `/context` (`/ctx`), `/errors` (`/error`), `/fn`, `/logger`, `/http`, `/object-store`, `/openapi`, `/authority`, `/flags`, `/telemetry`, `/routes`, `/edge`, `/rpc`, `/agent/models`, `/v1/descriptors` | None (pure TypeScript) |
+| `.` (root barrel), `/server`, `/durable-object` (`/worker`), `/oauth`, `/ambient`, `/workflow`, `/agent`, `/agent/telemetry`, `/v1` | `@cloudflare/workers-types` |
 | `/cli`, `/cli/errors`, `/cli/fs`, `/cli/process`, `/cli/pool`, `/cli/runtime` | Node types (`@types/node` or `bun-types`) |
 | `/mcp` | None (pure TypeScript) |
 | `/cli/manifest` | None (imports only its own siblings) |

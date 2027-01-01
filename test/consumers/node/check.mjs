@@ -15,7 +15,7 @@ const PACKAGE = "@sibylline-labs/hera";
 const have = { peers: process.argv.includes("--peers"), workerd: process.argv.includes("--stub") };
 
 const NEEDS = {
-  workerd: [".", "./server", "./durable-object", "./worker", "./agent", "./workflow", "./testing/durable-object"],
+  workerd: [".", "./server", "./durable-object", "./worker", "./agent", "./workflow", "./oauth", "./testing/durable-object"],
   peers: ["./agent", "./testing/agent"],
 };
 const REFUSAL = {

@@ -7,6 +7,15 @@ the version is 0.x, a minor release may break the API.
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-01
+
+### Added
+
+- `@sibylline-labs/hera/edge`: `exactOriginCors` reflects a caller's exact `Origin` only when a registry knows it, on every exit (replies, refusals, defects, preflights), and `originFreeEdgeCache.readThrough` keeps public data in `caches.default` with nothing of the caller in it ([guide](docs/guides/external-clients.md#3-letting-a-page-read-the-reply)).
+- `HeraOidc` (`@sibylline-labs/hera` and `/core`): `checkJwt` verifies a JWT against pinned algorithms, issuer, audience and claims, and `makeKeySets` holds looked-up key sets, looking again for an unknown `kid` at most once per window and keeping its keys through an outage ([guide](docs/guides/jws.md#4-verifying-heraoidc)).
+- `ClientRegistry` (`@sibylline-labs/hera/oauth`): a configurable Durable Object for other people's apps, with a lifecycle that never reuses a retired id, a single-use contact code, daily quotas with one warning in 24 hours, and origin standing ([guide](docs/guides/external-clients.md#2-an-apps-life)).
+- `OAuthGrants` (`@sibylline-labs/hera/oauth`): a configurable Durable Object for single-use PKCE `S256` codes, grants with `listGrants` and an atomic `revokeGrant`, rotating refresh tokens whose replay ends the grant, and the `jti` window of `private_key_jwt` ([guide](docs/guides/external-clients.md#4-signing-a-user-in)).
+
 ## [0.7.1] - 2027-01-01
 
 ### Added

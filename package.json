@@ -115,6 +115,14 @@
       "types": "./src/server/ambient/index.ts",
       "default": "./src/server/ambient/index.ts"
     },
+    "./edge": {
+      "types": "./src/server/edge/index.ts",
+      "default": "./src/server/edge/index.ts"
+    },
+    "./oauth": {
+      "types": "./src/server/oauth/index.ts",
+      "default": "./src/server/oauth/index.ts"
+    },
     "./routes": {
       "types": "./src/server/routes/index.ts",
       "default": "./src/server/routes/index.ts"

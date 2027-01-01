@@ -194,6 +194,7 @@ describe("SDK repository layout & documentation hygiene", () => {
       "docs/guides/telemetry.md",
       "docs/guides/hal.md",
       "docs/guides/ambient.md",
+      "docs/guides/external-clients.md",
       "docs/guides/v1-boundaries.md",
     ];
 

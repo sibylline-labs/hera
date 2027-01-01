@@ -1,8 +1,8 @@
-# Signed Tokens: `HeraJws`
+# Signed Tokens: `HeraJws` and `HeraOidc`
 
 `HeraJws` (`src/core/jws/`, exported from `@sibylline-labs/hera` and `/core`) signs compact ES256 JWS tokens under the current version of a [`HeraConfig.keyring`](schema-and-config.md#2-3-state-secret--keyring-configuration-sibylline-labsheraconfig), and gives the public key set that verifies them. It runs on WebCrypto and adds no dependency.
 
-To sign a short-lived RS256 JWT with an RSA key someone else issued, such as a GitHub App's, use [`HeraJws.rs256JwtSigner`](#5-rs256-jwts-from-a-pem-herajwsrs256jwtsigner).
+To check a token someone else signed, use [`HeraOidc`](#4-verifying-heraoidc). To sign a short-lived RS256 JWT with an RSA key someone else issued, such as a GitHub App's, use [`HeraJws.rs256JwtSigner`](#5-rs256-jwts-from-a-pem-herajwsrs256jwtsigner).
 
 ## 1. Usage
 
@@ -56,9 +56,45 @@ Give each issuer its own keyring, so a token from one never verifies as another'
 
 One bad entry fails the whole signer, even when it is not the one that signs: a set without it would refuse tokens it signed. The reason names the secret and the version. It never holds key material, and the runtime's own error is not attached.
 
-## 4. Verifying
+## 4. Verifying: `HeraOidc`
 
-Hera has no verify. A relying party uses its own JOSE library with the published set, and must pin `alg` to `ES256` and check `iss`, `aud`, `exp` and `typ`.
+`HeraOidc` checks a JWT someone else signed: an identity provider's token, or an assertion from an app that registered its key.
+
+```ts
+import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import { HeraHttp, HeraOidc } from "@sibylline-labs/hera"
+
+const issuers = HeraOidc.makeKeySets({
+  lookup: (jwksUri) =>
+    HeraHttp.request({ url: jwksUri, schema: HeraOidc.KeySet, redirect: "refuse", timeoutMs: 5_000 }).pipe(
+      Effect.map(({ data }) => data)
+    ),
+  ttlMs: 10 * 60_000,
+  againAfterMs: 30_000,
+  maxEntries: 50,
+})
+
+export const signedInAs = (token: string) =>
+  issuers
+    .check("https://login.example/.well-known/jwks.json", token, {
+      claims: Schema.Struct({ email: Schema.String }),
+      algorithms: ["RS256"],
+      issuer: "https://login.example",
+      audience: "https://api.example",
+      required: ["exp", "sub"],
+      toleranceMs: 30_000,
+    })
+    .pipe(Effect.map(({ claims, registered }) => ({ userId: registered.sub, email: claims.email })))
+```
+
+- Every rule is required. An empty algorithm list, issuer or audience, or a `toleranceMs` over five minutes, dies with a `RangeError`, so an unset env value becomes a 503 and never a token that passes.
+- A refusal is `"unknown_key"` or `"refused"`, and says nothing of the token. A failed `lookup` fails with its own error.
+- `checkJwt(token, keys, rules)` is the same check against keys you already hold.
+- `makeKeySets` holds each set for `ttlMs`. A token that names a key the set lacks causes one new lookup per `againAfterMs`, however many arrive together. If that lookup fails, the held keys stay.
+- Hold `makeKeySets` at module scope, where it lasts as long as the isolate. Take the key set's address from configuration and never from the token, and make it `https`: whoever can change the keys on the way can sign as the issuer.
+- A token with no `exp` is always refused, named in `required` or not. `nbf` is checked when it is present.
+- `audience` is one of the token's audiences. If it must be the only one, check `registered.aud`.
 
 ## 5. RS256 JWTs from a PEM: `HeraJws.rs256JwtSigner`
 

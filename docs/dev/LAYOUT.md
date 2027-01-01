@@ -98,13 +98,16 @@ src/
 │   │   ├── s3-xml.ts                         # ListObjectsV2 and <Error><Code> parsers
 │   │   ├── metadata.ts                       # key / customMetadata checks, x-amz-meta-* mapping, etag quoting
 │   │   └── errors.ts                         # upstream failures → precondition_failed / rate_limited / upstream_error
-│   ├── jws/                                  # HeraJws
-│   │   ├── index.ts                          # HeraJws namespace
+│   ├── jws/                                  # HeraJws, HeraOidc
+│   │   ├── index.ts                          # HeraJws and HeraOidc namespaces
 │   │   ├── types.ts                          # HeraJwsSigner, HeraJwsSignInput, HeraJwks, HeraJwsPublicJwk, HeraJwtSigner, HeraJwtSignerOptions, HeraJwtClaims
 │   │   ├── signer.ts                         # HeraJws.signer: keyring status → kid, jwks, sign
 │   │   ├── jwt-signer.ts                     # HeraJws.rs256JwtSigner: PEM secret status → iat / exp / iss, sign
 │   │   ├── es256.ts                          # A door to effect/jose: P-256 PKCS#8 import, public JWK, compact ES256 signer
-│   │   └── rs256.ts                          # A door to effect/jose: RSA PEM (PKCS#1 / PKCS#8) import, compact RS256 JWT signer
+│   │   ├── rs256.ts                          # A door to effect/jose: RSA PEM (PKCS#1 / PKCS#8) import, compact RS256 JWT signer
+│   │   ├── oidc.ts                           # A door to effect/jose: HeraOidc.checkJwt, KeySet
+│   │   ├── oidc-key-sets.ts                  # HeraOidc.makeKeySets: held key sets, one lookup per window for an unknown kid
+│   │   └── oidc-types.ts                     # HeraOidcRules, HeraOidcVerified, HeraOidcKeySets
 │   ├── crypto/                               # Token hashing, compare and message HMAC, exported from the root and /core
 │   │   ├── index.ts                          # barrel: HeraMac, HeraMacKey, sha256Hex, constantTimeEqual
 │   │   ├── hera-crypto.ts                    # The door to effect/crypto (internal): SHA-256, HMAC chain, HMAC verify, sealed()
@@ -187,6 +190,19 @@ src/
 │   │   ├── burst-window/                     # define, schema (DDL), stage (dedup, claim, flushTime, buffer), drain (claimDue, settle, purge), types
 │   │   ├── params/                           # define, specs (checks, bounds, formatPromptBlock), store (SQL, resolution), tool-contracts, errors, types
 │   │   └── permit/                           # define, schema (DDL, post state machine), calibrate (pure), scopes (posture, feedback), posts (reserve, expire), proposals (claim, settle), types
+│   ├── edge/
+│   │   ├── index.ts                          # @sibylline-labs/hera/edge (not in the root barrel)
+│   │   ├── app-origin.ts                     # AppOrigin: an origin as a browser sends it
+│   │   ├── exact-origin-cors.ts              # exactOriginCors, registeredOrigin, withCors
+│   │   └── origin-free-edge-cache.ts         # readThrough over caches.default
+│   ├── oauth/
+│   │   ├── index.ts                          # @sibylline-labs/hera/oauth (not in the root barrel): ClientRegistry, OAuthGrants
+│   │   ├── answer.ts                         # Builds each RPC method: object kind, input decode, one line per failure
+│   │   ├── codes.ts                          # ClientAccessCodes
+│   │   ├── inputs.ts                         # Ids, hashes and the key codec both objects share
+│   │   ├── stubs.ts                          # Typed clients, pinned to the consumer's jurisdiction
+│   │   ├── grants/                           # index (configure, user, client), object (the RPC methods), inputs, options, schema (DDL), statements (SQL)
+│   │   └── registry/                         # index (configure, client), object (the RPC methods), app (what they do), lifecycle (state machine), rows (reads and lifecycle writes), contact (one-time codes), quota, settle (jobs), standing (originStanding), options, schema (DDL)
 │   ├── durable-object/
 │   │   ├── index.ts
 │   │   ├── types.ts                          # HeraMigration, HeraOutboxRecord, HeraSyncTx, SyncEffect

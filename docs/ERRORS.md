@@ -206,6 +206,28 @@ and, when `retry` is set, `fields.attempts` and `fields.timedOut`. No new code i
 
 ---
 
+### External client codes (`ClientAccessCodes`)
+
+`ClientRegistry` and `OAuthGrants` (`@sibylline-labs/hera/oauth`) refuse with these. Each renders as
+`urn:hera:error:<code>` ([guide](guides/external-clients.md#6-errors)).
+
+| Code | Status | When | Fix |
+|---|---|---|---|
+| `invalid_client` | 401 | a call or an operator names an app that is unknown or retired | check the client id |
+| `contact_unverified` | 403 | `spend` on an app whose contact address is not confirmed | the owner redeems a contact code |
+| `client_suspended` | 403 | `spend` or `update` on a suspended app | the operator reinstates it |
+| `app_not_found` | 404 | the app is unknown, retired or someone else's, which it does not say | check the id and the owner |
+| `app_not_active` | 409 | `addHolder`, or `suspend` / `reinstate` from a state that has no such step | read `standing` first |
+| `client_id_taken` | 409 | `register` under an id that holds an app or a retired one | mint a new id |
+| `details_fixed` | 409 | `mayReplace` refused the update | register another app |
+| `contact_confirmed` | 409 | `issueCode` on an app past `pending_contact` | nothing is owed |
+| `contact_refused` | 422 | the code is wrong, used, expired or guessed out | issue a new one |
+| `consent_refused` | 422 | `storeCode` for a retired app or a closed account | start again from the app |
+| `wrong_object` | 400 | a method asked of an object of another kind | use the typed clients |
+
+A day's quota or an hour's codes used up is `rate_limited` (429) with `retryAfter`. An unset or short
+`otpKey` is `secret_unconfigured` (503).
+
 ## 2. Error Envelope Wire Format
 
 Route boundaries (`publicRoute`, `authedRoute`, `tenantRoute`) answer every expected `HeraError`, decode failure and caught defect through `HeraError.toResponse(error, { requestId })`. The body is an RFC 7807 problem details object. The response is `Content-Type: application/problem+json; charset=utf-8` with `Cache-Control: no-store` and `X-Request-Id`, plus `WWW-Authenticate: Bearer` on a 401 and `Retry-After` when `retry_after` is set. A `POST` whose body fails `Schema.Struct({ orgId: OrgId })` returns:
